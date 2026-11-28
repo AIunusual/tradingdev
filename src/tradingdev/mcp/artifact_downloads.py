@@ -119,8 +119,10 @@ class ArtifactDownloads:
             return ErrorResponse(
                 success=False,
                 error=(
-                    "HTTP delivery is unavailable over stdio; use verified client "
-                    "file delivery or get_artifact text pages."
+                    "HTTP delivery is unavailable over stdio. If the reader can "
+                    "open the exact saved file, link that path. Otherwise deliver "
+                    "a verified client copy, or explain the access limitation. "
+                    "For text artifacts, get_artifact provides content pages."
                 ),
                 code="artifact_delivery_unavailable",
             )

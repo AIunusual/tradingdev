@@ -58,8 +58,9 @@ def register(
         call again to refresh.
         HTML opens inline; ZIP requires full extraction/opening index.html.
         Refreshing does not extend plan expiry or approve execution.
-        Stdio returns artifact_delivery_unavailable: use verified host file delivery
-        via get_artifact. Missing/changed/unsupported files fail; do not invent URLs.
+        Stdio returns artifact_delivery_unavailable. Link the saved path if the
+        reader can access that file, or deliver a verified client copy.
+        Missing/changed/unsupported files fail.
         """
         return downloads.for_context(artifact_id, expected_sha256, ctx)
 

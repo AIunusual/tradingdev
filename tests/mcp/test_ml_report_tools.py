@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -60,9 +61,15 @@ async def _call(server: MCPServer, arguments: dict[str, Any]) -> dict[str, Any]:
     return response
 
 
-def _record(workspace: WorkspacePaths) -> list[str]:
+def _record(
+    workspace: WorkspacePaths,
+    scores: tuple[tuple[str, float | None], ...] = (
+        ("candidate", 0.2),
+        ("unavailable", None),
+    ),
+) -> list[str]:
     board = LeaderboardStore(workspace.ml_leaderboard)
-    for entry_id, score in (("candidate", 0.2), ("unavailable", None)):
+    for entry_id, score in scores:
         board.record(
             LeaderboardEntry(
                 entry_id=entry_id,
@@ -90,7 +97,7 @@ def _record(workspace: WorkspacePaths) -> list[str]:
                 ),
             )
         )
-    return ["candidate", "unavailable"]
+    return [entry_id for entry_id, _ in scores]
 
 
 def test_ml_report_schema_discovers_selection_and_limits(
@@ -344,5 +351,61 @@ def test_mcp_horizon_check_is_frozen_in_the_report(
         assert rejected["code"] == "report_ml_evidence_invalid"
         assert html_path.read_text() == original
         assert json.loads(manifest_path.read_text()) == manifest
+
+    asyncio.run(workflow())
+
+
+def test_rank_candidates_and_report_agree_on_the_same_saved_set(
+    context: tuple[WorkspacePaths, SQLiteStore, MCPServer, ReportService],
+) -> None:
+    workspace, _, server, _ = context
+    entry_ids = _record(
+        workspace,
+        (("second", 0.2), ("unavailable", None), ("third", 0.1), ("first", 0.2)),
+    )
+    ml.register(server, MLService(workspace))
+
+    async def workflow() -> None:
+        board = await server.call_tool(
+            "rank_candidates", {"metric": "signal.ic_mean", "limit": 50}
+        )
+        assert isinstance(board, CallToolResult)
+        assert isinstance(board.structured_content, dict)
+        ranking = board.structured_content.get("result", board.structured_content)
+        assert ranking["success"], ranking
+        report = await _call(server, {"ml_entry_ids": entry_ids})
+        assert report["success"], report
+        manifest = json.loads(
+            (Path(report["path"]).parent / "manifest.json").read_text(encoding="utf-8")
+        )
+        block = manifest["ml"]
+        expected_ranks = {"first": 1, "second": 1, "third": 3}
+        assert {
+            row["entry_id"]: row["rank"] for row in ranking["ranked"]
+        } == expected_ranks
+        html = Path(report["path"]).read_text(encoding="utf-8")
+        table = html.split("<h3>候選排名與未排名原因</h3>", 1)[1].split("</table>", 1)[
+            0
+        ]
+        assert re.findall(
+            r"<tr><td>([^<]+)</td><th><a[^>]*>[^<]*</a>"
+            r"<code class='ml-id'>([^<]+)</code>",
+            table,
+        ) == [
+            ("1", "first"),
+            ("1", "second"),
+            ("3", "third"),
+            ("未排名", "unavailable"),
+        ]
+        assert block["ranking"]["rank_by_scope_id"] == expected_ranks
+        assert block["market_comparison"] is ranking["market_comparison"] is None
+        assert [row["entry_id"] for row in ranking["ranked"]] == block["ranking"][
+            "ranked_scope_ids"
+        ]
+        assert [(row["entry_id"], row["reason"]) for row in ranking["skipped"]] == [
+            (row["scope_id"], row["reason"]) for row in block["ranking"]["skipped"]
+        ]
+        assert ranking["caveats"] == block["caveats"]
+        assert ranking["n_candidates"] == len(block["scopes"])
 
     asyncio.run(workflow())

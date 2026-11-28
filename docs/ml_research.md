@@ -1039,22 +1039,24 @@ legitimately contain a key of the same name, and merging would silently
 overwrite one of them. `parameters` retains the model artifact settings or
 caller-declared method settings, distinguished by `method_family`.
 `metadata.producer_source` preserves the stored origin, including `unknown`,
-without consulting the current model registry. The ML report block uses schema 2
-and records `metadata.raw_market_version`; `null` means the entry has no saved raw
+without consulting the current model registry. The ML report block
+records `metadata.raw_market_version`; `null` means the entry has no saved raw
 evidence binding. Non-finite scores become `null`, as in leaderboard storage,
-while absent metric keys remain absent. `ml_report_block` collects the whole candidate set,
-including candidates that failed to rank, with block-level definitions, the
-observed parameter axes, the skipped rows and their coordinates, and the ranking
-caveats. It accepts the complete candidate list and a ranking metric, computing
-the ranking and selection caveats together from those candidates rather than
-accepting an independent or truncated ranking. `alpha` sets the family-wise
-significance level. Duplicate entry IDs raise `ValueError`. Comparability uses
-the leaderboard rules: settings must match by default; pass
+while absent metric keys remain absent.
+
+The report ranks the full set of selected entry IDs. Every saved metric on those
+entries must have a catalog definition. MCP can still rank by a known metric
+when another saved metric is unknown. For report-eligible selections and the same
+ranking settings, both give the same ranks (including ties), reasons for skipped
+candidates and caveats. MCP paging only limits the rows in a response.
+The report keeps metric definitions, parameter axes and the coordinates of
+skipped candidates. Duplicate IDs, unknown IDs and selections over the report
+limit are rejected. Both surfaces use a fixed `alpha` of 0.05.
+Candidates must have comparable settings by default. Pass
 `allow_parameter_axes=True` for a surface, which still requires one research
 identity and one dataset version per horizon. `allow_mixed=True` permits
 otherwise incompatible candidates and adds a caveat when their settings fail
-the comparison rules. The application freezes the separate `market_comparison`
-verdict in the report and renders both checks.
+the comparison rules. The report preserves the separate `market_comparison` verdict.
 
 Signal metric definitions now carry the two fields a portfolio metric definition
 already had, `modes` and `requires_annualization`, so one definition shape

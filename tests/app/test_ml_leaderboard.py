@@ -378,6 +378,9 @@ class TestRanking:
         self, service: MLService, two_candidates: str
     ) -> None:
         assert len(service.leaderboard("ic_mean", top_k=1)["ranked"]) == 1
+        for invalid_limit in (0, -1):
+            with pytest.raises(ValueError, match="top_k must be at least 1"):
+                service.leaderboard("ic_mean", top_k=invalid_limit)
 
     def test_quantile_metrics_are_ranked_too(
         self, service: MLService, two_candidates: str
