@@ -166,7 +166,7 @@ def ml_report_block(ranking: SignalRanking) -> dict[str, Any]:
     produced ``ranking`` owns those decisions, so the report cannot drift from
     the MCP answer for the same selected candidates.
     """
-    block: dict[str, Any] = {
+    return {
         "schema_version": ML_REPORT_SCHEMA_VERSION,
         "kind": ML_SIGNAL_KIND,
         "scopes": [ml_signal_scope(entry) for entry in ranking.entries],
@@ -198,7 +198,5 @@ def ml_report_block(ranking: SignalRanking) -> dict[str, Any]:
             ],
         },
         "caveats": list(ranking.caveats),
+        "market_comparison": ranking.market_comparison,
     }
-    if ranking.market_comparison is not None:
-        block["market_comparison"] = ranking.market_comparison
-    return block

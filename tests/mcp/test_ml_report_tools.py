@@ -398,6 +398,7 @@ def test_rank_candidates_and_report_agree_on_the_same_saved_set(
             ("未排名", "unavailable"),
         ]
         assert block["ranking"]["rank_by_scope_id"] == expected_ranks
+        assert block["market_comparison"] is ranking["market_comparison"] is None
         assert [row["entry_id"] for row in ranking["ranked"]] == block["ranking"][
             "ranked_scope_ids"
         ]
