@@ -284,6 +284,18 @@ def test_no_rankable_candidate_keeps_available_evidence(
     assert _embedded(document) == payload
 
 
+def test_legacy_ranking_shows_saved_positions_for_equal_scores() -> None:
+    block = _payload(_entry("b", ic_mean=0.2), _entry("a", ic_mean=0.2))["ml"]
+    block["schema_version"] = 2
+    del block["ranking"]["rank_by_scope_id"]
+    table = render_ml_report(block, has_runs=False).split(
+        "候選排名與未排名原因</h3>", 1
+    )[1]
+    table = table.split("</table>", 1)[0]
+    assert "<th>排序位置</th>" in table
+    assert re.findall(r"<tr><td>(\d+)</td><th>", table) == ["1", "2"]
+
+
 def test_cross_horizon_caveats_and_selection_limits_are_visible() -> None:
     first = _entry(ic_mean=0.2)
     second = replace(
@@ -302,7 +314,7 @@ def test_cross_horizon_caveats_and_selection_limits_are_visible() -> None:
     assert "實際評估列一致性" in body
     assert "mismatch · row origins differ" in body
     assert "排名本身不證明樣本外有效性" in body
-    assert "排序位置依保存的排序順序；同分先後不代表顯著差異" in body
+    assert "同分先後不代表顯著差異" in body
     for caveat in payload["ml"]["caveats"]:
         assert f"<li>{escape(caveat)}</li>" in body
 

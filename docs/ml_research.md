@@ -1039,13 +1039,13 @@ legitimately contain a key of the same name, and merging would silently
 overwrite one of them. `parameters` retains the model artifact settings or
 caller-declared method settings, distinguished by `method_family`.
 `metadata.producer_source` preserves the stored origin, including `unknown`,
-without consulting the current model registry. The ML report block uses schema 2
-and records `metadata.raw_market_version`; `null` means the entry has no saved raw
+without consulting the current model registry. The ML report block
+records `metadata.raw_market_version`; `null` means the entry has no saved raw
 evidence binding. Non-finite scores become `null`, as in leaderboard storage,
 while absent metric keys remain absent.
 
 The report ranks the full set of selected entry IDs. For the same candidates
-and settings, MCP and the report give the same order, reasons for skipped
+and settings, MCP and the report give the same ranks (including ties), reasons for skipped
 candidates and caveats. MCP paging only limits the rows in a response.
 The report keeps metric definitions, parameter axes and the coordinates of
 skipped candidates. Duplicate IDs, unknown IDs and selections over the report

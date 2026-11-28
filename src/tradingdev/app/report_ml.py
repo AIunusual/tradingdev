@@ -21,7 +21,7 @@ _RANKING_ERROR_CODES = {
     "signal_entry_not_found": "ml_entry_not_found",
     "signal_store_invalid": "report_ml_evidence_invalid",
 }
-ML_REPORT_TEMPLATE_VERSION = "9"
+ML_REPORT_TEMPLATE_VERSION = "10"
 
 
 class MLReportError(ValueError):

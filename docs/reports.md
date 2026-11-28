@@ -386,6 +386,8 @@ That hash identifies the content read for this report, not proof of external dat
 provenance. The block contains all candidate metrics, parameters and context,
 including the saved `producer_source`. Candidate tables and details display that
 source so same-name evaluations from different origins remain distinguishable.
+In ML block schema 3, `ranking.rank_by_scope_id` preserves shared ranks for ties.
+Earlier blocks record only display order.
 Legacy origin stays unknown; report generation does not consult the current model
 registry to fill it in. Interpret the model's training dataset with the saved
 source under the [ML evaluation contract](ml_research.md#recorded-signal-evaluations).
