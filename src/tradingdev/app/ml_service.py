@@ -938,6 +938,7 @@ class MLService:
         *,
         allow_parameter_axes: bool,
         allow_mixed: bool,
+        require_complete_definitions: bool = False,
         manifest: dict[str, Any] | None = None,
         require_verified_baseline: bool = False,
     ) -> SignalRanking:
@@ -961,7 +962,14 @@ class MLService:
             manifest=manifest,
         )
         result = rank_entries(ordered, metric)
-        metric_ids = sorted({key for entry in ordered for key in entry.metrics})
+        measured = {key for entry in ordered for key in entry.metrics}
+        known = measured.intersection(SIGNAL_METRIC_CATALOG)
+        if require_complete_definitions and known != measured:
+            unknown = ", ".join(sorted(measured - known))
+            raise RankingSelectionError(
+                "signal_store_invalid", f"Unknown saved signal metrics: {unknown}"
+            )
+        metric_ids = sorted(known)
         axes = parameter_axes(ordered)
         caveats = list(result.caveats)
         caveats.extend(
@@ -1034,6 +1042,7 @@ class MLService:
             metric,
             allow_parameter_axes=allow_parameter_axes,
             allow_mixed=allow_mixed,
+            require_complete_definitions=True,
             require_verified_baseline=require_verified_baseline,
         )
 
@@ -1070,6 +1079,8 @@ class MLService:
         fitted model and a rule chosen by hand are not equal evidence for the
         same score.
         """
+        if top_k is not None and top_k < 1:
+            raise ValueError("top_k must be at least 1")
         if family is not None and family not in METHOD_FAMILIES:
             raise ValueError(
                 f"family must be one of {list(METHOD_FAMILIES)}, got {family!r}"

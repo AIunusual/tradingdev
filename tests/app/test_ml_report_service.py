@@ -428,6 +428,10 @@ def test_invalid_saved_evidence_is_not_silently_skipped(
             stream.write(json.dumps(entry.to_record()) + "\n")
     else:
         leaderboard.record(replace(entry, metrics={"ic_mean": 0.2, "invented": 1.0}))
+        ranking = MLService(workspace).rank_signal_candidates("ic_mean")
+        assert [(row["entry_id"], row["value"]) for row in ranking["ranked"]] == [
+            (entry.entry_id, 0.2)
+        ]
     result = service.generate_report(ml_entry_ids=["first"])
     assert result["code"] == "report_ml_evidence_invalid"
     assert not list((workspace.root / "reports").glob("**/*"))
