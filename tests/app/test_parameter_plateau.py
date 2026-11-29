@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -15,7 +16,11 @@ from tradingdev.adapters.storage.sqlite import SQLiteStore
 from tradingdev.app.ml_surface import dataset_context
 from tradingdev.app.plateau_service import PlateauService
 from tradingdev.domain.data.cache import DataIdentity
-from tradingdev.domain.ml.leaderboard import EvaluationContext, LeaderboardEntry
+from tradingdev.domain.ml.leaderboard import (
+    EvaluationContext,
+    LeaderboardEntry,
+    signal_fingerprint,
+)
 from tradingdev.domain.ml.market_evidence import raw_market_series
 from tradingdev.domain.ml.registry.leaderboard_store import LeaderboardStore
 
@@ -442,11 +447,11 @@ def test_unknown_horizon_evidence_and_data_mismatch(collection: Collection) -> N
 def test_evaluation_window_requires_consistent_saved_signals(
     collection: Collection,
 ) -> None:
-    workspace, _, service = collection
+    workspace, sql, service = collection
     ids = _record(workspace, [0.5, 0.6])
     store = LeaderboardStore(workspace.ml_leaderboard)
     first, second = store.entries()
-    first = replace(first, signal_fingerprint="first-signal")
+    first = replace(first, signal_fingerprint=signal_fingerprint([1.0, 2.0]))
     second = replace(
         second, context=replace(first.context, window=30), parameters=first.parameters
     )
@@ -456,9 +461,23 @@ def test_evaluation_window_requires_consistent_saved_signals(
         "axes": {"window": [30, 60]},
         "entry_ids": ids,
     }
-    store.record(replace(second, signal_fingerprint="second-signal"))
-    refused = service.analyze(**request)
-    assert not refused["success"] and "signal fingerprint" in refused["error"]
+    for fingerprint in (signal_fingerprint([2.0, 1.0]), ""):
+        store.record(replace(second, signal_fingerprint=fingerprint))
+        refused = service.analyze(**request)
+        assert not refused["success"] and "signal fingerprint" in refused["error"]
+    # Old writers could turn JSON null into the literal string "None" on rewrite.
+    for missing in ({}, {"signal_fingerprint": None}, {"signal_fingerprint": "None"}):
+        records = [first.to_record(), second.to_record()]
+        for record in records:
+            del record["signal_fingerprint"]
+            record.update(missing)
+        store.path.write_text(
+            "".join(json.dumps(record) + "\n" for record in records), encoding="utf-8"
+        )
+        refused = service.analyze(**request)
+        assert not refused["success"] and "signal fingerprint" in refused["error"]
+    assert sql.list_artifacts() == []
+    store.record(first)
     store.record(replace(second, signal_fingerprint=first.signal_fingerprint))
     assert service.analyze(**request)["success"]
 

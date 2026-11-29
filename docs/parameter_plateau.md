@@ -46,8 +46,8 @@ metric definitions. The derived artifact freezes that chosen definition.
   identical. Within one horizon the processed content must also match. Recorded method names and producer identities remain
   declarations and evidence of the saved path, not proof of signal correctness.
   Distinct model IDs need a known shared training dataset. When only evaluation
-  settings vary on the same data with the same method parameters, conflicting
-  saved signal fingerprints disqualify the selection.
+  settings vary on the same data with the same method parameters, every entry
+  in that comparison must have a saved signal fingerprint and they must all match.
   Backend threshold-rule names are checked against the saved numeric threshold
   using the producer's `ThresholdRule.name` format; column and comparison side
   stay fixed while the threshold can vary. Arbitrary caller method names are not

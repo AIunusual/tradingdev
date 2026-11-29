@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -155,7 +156,6 @@ def signal_collection(
     datasets = MLDatasetStore(workspace.ml_datasets)
     manifests: dict[str, dict[str, Any]] = {}
     conditions: list[bytes] = []
-    signals: dict[tuple[str, int, bytes], LeaderboardEntry] = {}
     rows: list[dict[str, Any]] = []
     for entry in entries:
         if not entry.context.data_fingerprint or not entry.dataset_id:
@@ -167,22 +167,6 @@ def signal_collection(
             raise ValueError(
                 f"Saved raw market evidence is unavailable: {entry.entry_id}"
             )
-        if entry.signal_fingerprint:
-            key = (
-                entry.context.data_fingerprint,
-                entry.context.horizon,
-                canonical(dict(entry.parameters)),
-            )
-            previous = signals.setdefault(key, entry)
-            if (
-                entry.signal_fingerprint != previous.signal_fingerprint
-                and entry.context.tunable_parameters
-                != previous.context.tunable_parameters
-            ):
-                raise ValueError(
-                    "Saved signal fingerprints differ with the same data and method "
-                    f"parameters: {previous.entry_id}, {entry.entry_id}"
-                )
         parameters = {
             **parameter_leaves(dict(entry.parameters)),
             **entry.context.tunable_parameters,
@@ -221,6 +205,7 @@ def signal_collection(
             "Incompatible data/method/evaluation conditions or undeclared "
             "varying parameters"
         )
+    _verify_evaluation_signals(entries)
     comparison = (
         compare_market_manifests(
             list(manifests.values()), missing=0, require_verified_baseline=True
@@ -250,6 +235,32 @@ def signal_collection(
             "market_comparison": comparison,
         },
     )
+
+
+def _verify_evaluation_signals(entries: list[LeaderboardEntry]) -> None:
+    """Evaluation settings can vary only on a shared, identifiable signal."""
+    groups: dict[tuple[str, int, bytes], list[LeaderboardEntry]] = {}
+    for entry in entries:
+        key = (
+            entry.context.data_fingerprint,
+            entry.context.horizon,
+            canonical(dict(entry.parameters)),
+        )
+        groups.setdefault(key, []).append(entry)
+    for group in groups.values():
+        if len({(item.context.window, item.context.n_quantiles) for item in group}) < 2:
+            continue
+        first = group[0]
+        for item in group:
+            if not re.fullmatch(r"[0-9a-f]{16}", item.signal_fingerprint):
+                raise ValueError(
+                    f"Missing or invalid saved signal fingerprint: {item.entry_id}"
+                )
+            if item.signal_fingerprint != first.signal_fingerprint:
+                raise ValueError(
+                    "Saved signal fingerprints differ with the same data and method "
+                    f"parameters: {first.entry_id}, {item.entry_id}"
+                )
 
 
 def _method_condition(entry: LeaderboardEntry) -> object:

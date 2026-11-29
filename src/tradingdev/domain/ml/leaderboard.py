@@ -352,6 +352,7 @@ class LeaderboardEntry:
         raw_parameters = record.get("parameters")
         if raw_parameters is not None and not isinstance(raw_parameters, Mapping):
             raise ValueError("leaderboard record has malformed parameters")
+        fingerprint = record.get("signal_fingerprint")
         family = str(record.get("method_family", "") or "")
         if family and family not in METHOD_FAMILIES:
             raise ValueError(
@@ -363,7 +364,7 @@ class LeaderboardEntry:
             model_id=str(record.get("model_id", "")),
             dataset_id=str(record.get("dataset_id", "")),
             parameters=dict(raw_parameters or {}),
-            signal_fingerprint=str(record.get("signal_fingerprint", "")),
+            signal_fingerprint=fingerprint if isinstance(fingerprint, str) else "",
             # An empty family stays empty rather than being rewritten to the
             # inferred value, so a read-write cycle does not add evidence the
             # row never carried. ``family`` performs the inference on access.
