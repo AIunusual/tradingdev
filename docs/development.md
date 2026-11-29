@@ -768,7 +768,8 @@ uv run --no-sync python -m tooling.git.change_scope --base origin/main --tree HE
 仍只要求其分流需要的工具。環境確認不取代候選內容、版本與執行結果驗證。
 
 須有乾淨且已提交的工作樹、可存取 repository 的 `gh`，以及開啟且指向主線的 PR。
-工具在隔離 repository 檢查合併候選，不切換開發分支：
+工具在隔離 repository 檢查合併候選，不切換開發分支。同一 PR 或同組本機 refs
+已有文件審查執行時，待其結束再重試。
 
 | 候選變更 | 執行檢查 |
 | --- | --- |
@@ -788,8 +789,9 @@ snapshot 執行完整檢查；成功後由工具保存紀錄。手動要求完�
 可重用紀錄。兩個 scripts 可加 `--timeout-seconds <正整數>` 設定期限，預設 5400 秒；
 PR snapshot 仍使用 PR 命令自己的期限。
 
-PR 與本機合併候選先按整體差異決定檢查範圍，文件語意審查照常執行。隨後由
-[候選檢查](../tooling/git/candidates.py) 核對所需分流的最新紀錄：
+PR 與本機合併候選先按整體差異決定檢查範圍。文件複查只沿用審查責任與原文相同的通過紀錄。
+若 reviewer 身分（Codex 執行檔與版本、審查設定、工具及政策）有變或無法核實，所有批次重新送審。
+隨後由[候選檢查](../tooling/git/candidates.py) 核對所需測試分流的最新紀錄：
 
 - 測試輸入的路徑、Git blob 與 mode 全部相同，只有已登錄的一般文件改變時，
   沿用測試結果並補做文件格式、連結及 SRS 結構檢查。
@@ -798,8 +800,8 @@ PR 與本機合併候選先按整體差異決定檢查範圍，文件語意審�
 - 紀錄缺失、無法解析、執行中、失敗或不完整時不重用；不以最後一個文件 commit
   掩蓋更早的未驗證程式修改，也不退回較舊的成功紀錄。
 
-[紀錄工具](../tooling/git/receipts.py) 將每個分流的最新狀態保存於 Git common directory
-下的 `tradingdev-checks/`，不加入版本控制；同分流使用鎖避免同時寫入。每次先保存
+Git common directory 下的 `tradingdev-checks/` 保存[測試紀錄](../tooling/git/receipts.py)，
+文件審查紀錄位於其中的 `review-batches/`。各測試分流使用鎖，每次先保存
 執行中狀態，才探查環境或補做檢查，避免後續磁碟寫入失敗時留下舊成功紀錄。
 一般文件品質失敗仍阻擋候選；確認清理與環境正常後，可保留原測試 tree 的成功紀錄，
 修正文件後只需補驗證文件。逾時、中斷或清理未確認則不恢復該紀錄。紀錄綁定實際
@@ -863,7 +865,7 @@ uv run --no-sync python -m tooling.review_docs \
 | 為何選到這些文件？ | `behavior_contexts`、`requirement_contracts`、`development_contexts` 與各批 `document_sections` 列出責任及來源；`fallback_scope` 表示仍採該 owner 的保守背景。各 owner 批次都會承接同 owner 其他變更路徑的 registered behavior／development obligations，即使那些路徑在不同的 source units。 |
 | 必要來源是否在同一批？ | `source_contexts` 列出登錄來源及 Git 版本，再核對各批完整檔案與章節；交付清單或雜湊不等於原文，也不是審查通過證明。 |
 | 容量花在哪裡？ | `evidence_utf8_bytes` 是唯一原文；`delivered_original_*` 與 `repeated_original_*` 顯示交付及重複量，`prompt_overhead_*` 是指引與封裝成本。 |
-| 模型實際收到多少輸入？ | 查看各 `batches` 的 prompt 大小及 `total_prompt_*` 合計；`source_pool_utf8_bytes` 只是本機資料池，不是模型輸入。 |
+| 這次會送多少輸入？ | `total_prompt_utf8_bytes` 是完整計畫的輸入量，`source_pool_utf8_bytes` 是本機資料池大小。`Submitting` 顯示本次送審的批數與 UTF-8 bytes，跨範圍批次每次送審。`Reused batch` 列出沿用批次與先前通過的 tree。 |
 
 大小分別以 UTF-8 bytes 與 Unicode 字元計量，兩者都不是 tokens。若預設容量讓
 `--plan-only` 中止，可明示容量選項取得完整計畫；這不代表已核實模型容量。

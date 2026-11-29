@@ -137,13 +137,6 @@ def environment_fingerprint(root: Path, profile: str, env: dict[str, str]) -> st
             "image": image,
             "engine": {key: info[key] for key in engine_fields},
         }
-    controller = hashlib.sha256()
-    for source in sorted(Path(__file__).resolve().parents[1].rglob("*.py")):
-        if "node_modules" not in source.parts:
-            controller.update(
-                str(source.relative_to(Path(__file__).resolve().parents[2])).encode()
-            )
-            controller.update(source.read_bytes())
     return _digest(
         {
             "python": (sys.version, _file_identity(Path(sys.executable))),
@@ -154,7 +147,7 @@ def environment_fingerprint(root: Path, profile: str, env: dict[str, str]) -> st
                 os.process_cpu_count(),
             ),
             "packages": sorted(packages),
-            "controller": controller.hexdigest(),
+            "controller": controller_fingerprint(),
             "temporary_filesystem": Path(gettempdir()).stat().st_dev,
             "commands": binaries,
             "npm_lock": hashlib.sha256(npm_lock).hexdigest(),
@@ -170,9 +163,17 @@ def environment_fingerprint(root: Path, profile: str, env: dict[str, str]) -> st
     )
 
 
-def receipt_path(root: Path, profile: str) -> Path:
-    if profile not in {"full", "tooling"}:
-        raise ValueError(f"No reusable test profile: {profile}")
+def controller_fingerprint() -> str:
+    controller = hashlib.sha256()
+    root = Path(__file__).resolve().parents[2]
+    for source in sorted((root / "tooling").rglob("*.py")):
+        if "node_modules" not in source.parts:
+            controller.update(str(source.relative_to(root)).encode())
+            controller.update(source.read_bytes())
+    return controller.hexdigest()
+
+
+def receipt_directory(root: Path) -> Path:
     common = subprocess.check_output(
         [
             "git",
@@ -184,7 +185,13 @@ def receipt_path(root: Path, profile: str) -> Path:
         ],
         text=True,
     ).strip()
-    return Path(common) / "tradingdev-checks" / f"{profile}.json"
+    return Path(common) / "tradingdev-checks"
+
+
+def receipt_path(root: Path, profile: str) -> Path:
+    if profile not in {"full", "tooling"}:
+        raise ValueError(f"No reusable test profile: {profile}")
+    return receipt_directory(root) / f"{profile}.json"
 
 
 def read_receipt(path: Path) -> dict[str, object] | None:
@@ -240,6 +247,11 @@ def write_receipt(
         "command": ["bash", f"scripts/check-{profile}.sh"],
         "recorded_at": datetime.now(UTC).isoformat(),
     }
+    write_record(path, value)
+
+
+def write_record(path: Path, value: dict[str, object]) -> None:
+    """Replace a local evidence record atomically, including invalidations."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary: Path | None = None
     try:

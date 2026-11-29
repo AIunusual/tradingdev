@@ -867,6 +867,39 @@ class ReviewPlan:
     prompts: tuple[str, ...]
     manifest: dict[str, Any]
 
+    def scope_keys(self) -> list[str | None]:
+        """Identify verified scope inputs independently of snapshot provenance."""
+        keys: list[str | None] = []
+        prefix = REVIEW_INSTRUCTIONS + SCOPE_INSTRUCTIONS
+        for prompt, batch in zip(self.prompts, self.manifest["batches"], strict=True):
+            if batch["phase"] != "scope":
+                keys.append(None)  # Always submit the complete cross-scope diff.
+                continue
+            content = json.loads(prompt.removeprefix(prefix))
+            del content["candidate_tree"]
+            # Other owners can split their work and renumber this unit. Its
+            # assigned paths, sections and partition responsibilities stay bound.
+            del (
+                content["source_unit"],
+                content["batch"]["index"],
+                content["batch"]["count"],
+            )
+            for section in content["document_sections"]:
+                # Unselected lines share this blob. Keep the exact selected text,
+                # path, version, headings, line range and assignment in the key.
+                del section["blob_oid"]
+            keys.append(
+                _digest(
+                    [
+                        prefix,
+                        content,
+                        self.manifest["scope_policy_version"],
+                        self.manifest["candidate_policy_blob"],
+                    ]
+                )
+            )
+        return keys
+
     def verify(self) -> None:
         payload = {
             key: value for key, value in self.manifest.items() if key != "plan_hash"
@@ -953,7 +986,6 @@ class ReviewPlan:
                 "path_owners",
                 "excluded_from_content",
                 "exclusion_reasons",
-                "scoped_context_paths",
                 "presentation_context_paths",
                 "unchanged_presentation_context_paths",
                 "requirement_context_paths",
@@ -964,6 +996,13 @@ class ReviewPlan:
                 self.manifest["candidate_tree_inventory"]
             ):
                 raise ReviewError("Review candidate tree inventory changed.")
+            explicit_sources = self.manifest["scoped_context_paths"]
+            if batch["phase"] == "scope":
+                explicit_sources = {
+                    k: v for k, v in explicit_sources.items() if k == batch["scope"]
+                }
+            if content.get("scoped_context_paths") != explicit_sources:
+                raise ReviewError("Review scoped context assignment changed.")
             if (
                 content.get("context_partition") != batch.get("context_partition")
                 or content.get("assigned_document_sections")
@@ -1710,6 +1749,9 @@ def build_review_plan(
         return common | {
             "phase": "scope",
             "scope": scope,
+            "scoped_context_paths": {scope: context_mapping[scope]}
+            if scope in context_mapping
+            else {},
             "assigned_paths": paths,
             "path_diffs": {p: diffs[p] for p in paths if p in diffs},
             "candidate_files": {p: files[p] for p in sorted(included) if p in files},
@@ -2110,6 +2152,7 @@ def build_review_plan(
         sum(size.characters for size in overhead_sizes),
     )
     manifest: dict[str, Any] = common | {
+        "candidate_policy_blob": raw["candidate_file_blobs"].get("AGENTS.md"),
         "schema_version": 3,
         "status": "planned_not_reviewed",
         "requested_scopes": review_scopes,

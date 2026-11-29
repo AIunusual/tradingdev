@@ -411,6 +411,7 @@ def validate_documentation_timeout(timeout_seconds: int) -> None:
 def verify_candidate(
     candidate: MergeCandidate,
     *,
+    review_series: str | None = None,
     max_evidence_bytes: int | None = None,
     review_scopes: tuple[str, ...] | None = None,
     review_context: tuple[str, ...] = (),
@@ -482,6 +483,12 @@ def verify_candidate(
             "--timeout-seconds",
             str(documentation_timeout_seconds),
         ]
+        if review_series is not None:
+            # Candidate Git objects are disposable. Evidence belongs to the
+            # checkout that requested the check, including linked worktrees.
+            command.extend(
+                ["--review-series", review_series, "--receipt-repo", str(Path.cwd())]
+            )
         if max_evidence_bytes is not None:
             print(
                 f"Documentation evidence budget: {max_evidence_bytes} bytes", flush=True

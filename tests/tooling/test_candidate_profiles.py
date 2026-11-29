@@ -287,6 +287,12 @@ def test_check_validates_both_sides_and_removes_candidate_and_snapshot(
             ):
                 assert flag not in command
             assert command[command.index("--base") + 1] == scenario.request.base_sha
+            assert Path(command[command.index("--receipt-repo") + 1]) == Path.cwd()
+            assert command[command.index("--review-series") + 1] == (
+                scenario.request.url
+                if runner == "pr"
+                else "local:refs/heads/main..refs/heads/feature/work"
+            )
             assert Path(command[command.index("--repo") + 1]).exists()
             if budget is None:
                 assert "--max-evidence-bytes" not in command

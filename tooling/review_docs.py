@@ -25,6 +25,7 @@ from tooling.process_guard import (
     report_cleanup_failure,
     terminate_tree,
 )
+from tooling.review_batches import BatchHistory, batch_attempt, reviewer_fingerprint
 from tooling.review_evidence import (
     MAX_EVIDENCE_BYTES as MAX_EVIDENCE_BYTES,
 )
@@ -69,6 +70,10 @@ SCHEMA = {
     "required": ["findings"],
     "additionalProperties": False,
 }
+
+
+class _DocumentationFindingsError(ReviewError):
+    """A validated verdict with actionable findings."""
 
 
 class _ReviewCancelledError(ReviewError):
@@ -314,7 +319,7 @@ def _validate_verdict(raw: str) -> None:
         ):
             raise ReviewError("Codex returned a malformed documentation finding.")
     if findings:
-        raise ReviewError(
+        raise _DocumentationFindingsError(
             "Documentation needs updates:\n"
             + "\n".join(
                 f"- {finding['file']}: {finding['explanation']}" for finding in findings
@@ -398,6 +403,8 @@ def review(
     review_context_for: tuple[tuple[str, str], ...] = (),
     max_prompt_bytes: int | None = None,
     max_total_prompt_bytes: int | None = None,
+    review_series: str | None = None,
+    receipt_repo: Path | None = None,
 ) -> None:
     """Reject incomplete reviews; propagate ProcessCleanupError to retain evidence."""
     if (
@@ -406,17 +413,24 @@ def review(
         or timeout_seconds <= 0
     ):
         raise ReviewError("Review timeout must be finite and positive.")
-    plan = prepare_review(
-        base,
-        tree,
-        repo=repo,
-        max_evidence_bytes=max_evidence_bytes,
-        review_scopes=review_scopes,
-        review_context=review_context,
-        review_context_for=review_context_for,
-        max_prompt_bytes=max_prompt_bytes,
-        max_total_prompt_bytes=max_total_prompt_bytes,
-    )
+    with batch_attempt(review_series, receipt_repo or repo or Path.cwd()) as history:
+        plan = prepare_review(
+            base,
+            tree,
+            repo=repo,
+            max_evidence_bytes=max_evidence_bytes,
+            review_scopes=review_scopes,
+            review_context=review_context,
+            review_context_for=review_context_for,
+            max_prompt_bytes=max_prompt_bytes,
+            max_total_prompt_bytes=max_total_prompt_bytes,
+        )
+        _review_plan(plan, timeout_seconds, history)
+
+
+def _review_plan(
+    plan: ReviewPlan, timeout_seconds: float, history: BatchHistory
+) -> None:
     plan.verify()
     model, effort = reviewer_settings()
     try:
@@ -441,6 +455,41 @@ def review(
         f"{max(map(len, prompts))} characters. These are not token counts.",
         flush=True,
     )
+
+    def identify_reviewer() -> str:
+        return reviewer_fingerprint(_command(Path("/review-workspace")), SCHEMA)
+
+    reviewer = None
+    if history.path is not None:
+        try:
+            reviewer = identify_reviewer()
+        except ProcessCleanupError:
+            raise
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(
+                f"Cannot reuse documentation review evidence: {type(exc).__name__}.",
+                flush=True,
+            )
+    previous = history.matches(reviewer) if reviewer is not None else {}
+    keys = plan.scope_keys() if reviewer is not None else [None] * len(prompts)
+    passed: dict[str, str] = {}
+    pending: list[int] = []
+    for index, key in enumerate(keys):
+        if key is not None and key in previous:
+            passed[key] = previous[key]
+            scope = plan.manifest["batches"][index]["scope"]
+            print(
+                f"Reused batch {index + 1}/{len(prompts)} "
+                f"({scope}) from tree {passed[key]}.",
+                flush=True,
+            )
+        else:
+            pending.append(index)
+    print(
+        f"Submitting {len(pending)}/{len(prompts)} batches, "
+        f"{sum(len(prompts[i].encode()) for i in pending)} prompt bytes.",
+        flush=True,
+    )
     deadline = time.monotonic() + timeout_seconds
     cancelled = Event()
 
@@ -458,19 +507,26 @@ def review(
 
     try:
         errors: list[str] = []
+        completed_verdicts = True
         cleanup_failures: list[ProcessCleanupError] = []
         with ThreadPoolExecutor(max_workers=MAX_PARALLEL_REVIEWS) as executor:
-            futures: list[Future[None]] = []
+            futures: dict[int, Future[None]] = {}
             try:
-                for prompt in prompts:
-                    futures.append(executor.submit(run_batch, prompt))
-                for index, future in enumerate(futures, start=1):
+                for i in pending:
+                    futures[i + 1] = executor.submit(run_batch, prompts[i])
+                for index, future in futures.items():
                     try:
                         future.result()
+                        key = keys[index - 1]
+                        if key is not None:
+                            passed[key] = plan.manifest["candidate_tree"]
+                    except _DocumentationFindingsError as exc:
+                        errors.append(f"Batch {index}/{len(prompts)}: {exc}")
                     except ProcessCleanupError as exc:
                         cleanup_failures.append(exc)
                         errors.append(f"Batch {index}/{len(prompts)}: {exc}")
                     except ReviewError as exc:
+                        completed_verdicts = False
                         errors.append(f"Batch {index}/{len(prompts)}: {exc}")
                     except (
                         OSError,
@@ -478,20 +534,21 @@ def review(
                         RuntimeError,
                         subprocess.SubprocessError,
                     ) as exc:
+                        completed_verdicts = False
                         errors.append(
                             f"Batch {index}/{len(prompts)}: Documentation review "
                             f"could not complete: {exc}"
                         )
             except BaseException as interrupted:
                 cancelled.set()
-                for future in futures:
+                for future in futures.values():
                     future.cancel()
                 executor.shutdown(wait=True, cancel_futures=True)
                 # Joining alone hides failures held by the running futures.
                 # Preserve the interrupt and report any cleanup/execution error.
                 cleanup_errors: list[str] = []
                 interrupted_cleanups: list[ProcessCleanupError] = []
-                for index, future in enumerate(futures, start=1):
+                for index, future in futures.items():
                     if future.cancelled():
                         continue
                     error = future.exception()
@@ -521,21 +578,23 @@ def review(
                         interrupted=True,
                     ) from interrupted
                 raise
-        if errors:
-            if cleanup_failures:
-                raise ProcessCleanupError(
-                    "Documentation review cleanup unverified:\n" + "\n".join(errors),
-                    retained_workspaces=(
-                        root
-                        for failure in cleanup_failures
-                        for root in failure.retained_workspaces
-                    ),
-                    interrupted=any(
-                        failure.interrupted for failure in cleanup_failures
-                    ),
-                )
-            raise ReviewError("Documentation review failed:\n" + "\n".join(errors))
+        if cleanup_failures:
+            raise ProcessCleanupError(
+                "Documentation review cleanup unverified:\n" + "\n".join(errors),
+                retained_workspaces=(
+                    root
+                    for failure in cleanup_failures
+                    for root in failure.retained_workspaces
+                ),
+                interrupted=any(failure.interrupted for failure in cleanup_failures),
+            )
         plan.verify()
+        if completed_verdicts and reviewer is not None:
+            if identify_reviewer() != reviewer:
+                raise ReviewError("Documentation reviewer changed during this attempt.")
+            history.save(reviewer, passed)
+        if errors:
+            raise ReviewError("Documentation review failed:\n" + "\n".join(errors))
     except ProcessCleanupError:
         raise
     except ReviewError:
@@ -550,6 +609,8 @@ def main() -> int:
     parser.add_argument("--base")
     parser.add_argument("--tree")
     parser.add_argument("--list-scopes", action="store_true")
+    parser.add_argument("--review-series", help=argparse.SUPPRESS)
+    parser.add_argument("--receipt-repo", type=Path, help=argparse.SUPPRESS)
     parser.add_argument(
         "--plan-only",
         action="store_true",
@@ -594,6 +655,8 @@ def main() -> int:
             args.tree,
             repo=args.repo,
             timeout_seconds=args.timeout_seconds,
+            review_series=args.review_series,
+            receipt_repo=args.receipt_repo,
             max_evidence_bytes=args.max_evidence_bytes,
             **options,
         )
