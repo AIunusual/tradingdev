@@ -18,6 +18,7 @@ MCP 是主要產品介面；CLI 與 dashboard 共用 application services 的執
 | [執行計畫](docs/execution_plans.md) | 確認文件、使用者決策與提交狀態 |
 | [績效產物](docs/performance_artifacts.md)、[報告](docs/reports.md) | 指標與觀察值、離線呈現及匯出契約 |
 | [單一結果統計分析](docs/statistics_analysis.md) | 已保存 run/scope 的摘要、推論限制與衍生分析檔契約 |
+| [參數平臺分析](docs/parameter_plateau.md) | 讀取已保存最佳化或訊號候選的來源條件、網格解讀與分析產物查詢 |
 | [開發指南](docs/development.md) | 開發環境、品質檢查、測試及 Git／PR 流程 |
 | [代理開發政策](AGENTS.md) | 代理修改 repository 時遵循的政策 |
 
