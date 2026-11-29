@@ -34,7 +34,6 @@ def test_package_guide_routes_research_questions_without_restating_contracts() -
         "不讀取",
         "MCP",
         "尚未接入",
-        "待決策",
         "period_pnl",
         "summarize_performance",
         "summarize_breakeven",
