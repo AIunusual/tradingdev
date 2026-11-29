@@ -5,6 +5,9 @@ MCP `analyze_run_statistics` 與 CLI `tradingdev-statistics` 共用這項服務�
 原始報告、引擎指標、排名及最佳化目標均保持原樣。
 MCP 用戶端可從工具清單的 `analyze_run_statistics.outputSchema` 查詢結果欄位與限制；
 開發者可查[回覆契約](../src/tradingdev/app/contracts/statistics.py)。
+方法選擇與證據邊界見[Sharpe 推論方法](statistics_bootstrap_methods.md)；
+排名或報告結果何時能接到統計分析見[整合開發者導覽](statistics_leaderboard_integration.md)。
+兩份導覽不重複本契約的欄位與錯誤碼。
 
 ## 輸入與來源綁定
 

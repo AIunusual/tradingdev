@@ -1,0 +1,100 @@
+# 排名結果接到統計分析：整合開發者導覽
+
+讀者是要把已保存候選接到排名與統計分析的整合開發者。本文只描述最新主線可查的接線，以及尚未接入或待決策的部分；正式欄位與錯誤碼由實作與契約維護，檔案格式留在[績效產物契約](performance_artifacts.md)，方法選擇與證據分界見[Sharpe 推論方法](statistics_bootstrap_methods.md)，單一保存 run/scope 的產品語意見[統計分析契約](statistics_analysis.md)。
+
+## 已實作於最新主線
+
+- 共用排序核心是 [`domain/ranking.py`](../src/tradingdev/domain/ranking.py) 的 `rank_candidates`：方向由 metric definition 決定，同分共用名次，缺值保留原因且不補零。`signal:` 與 `run:` 是候選 id 的來源前綴，不是兩種不同的排序規則。
+- [`RankingService.rank_candidates`](../src/tradingdev/app/ranking_service.py) 依指標前綴選來源：`signal.<metric>` 用篩選條件讀取已記錄的訊號評估；`run.<metric>` 讀取已保存回測 scope。兩種來源不能同表，彼此的參數會被明確拒絕而不是被忽略。
+- 回測排名可直接指定 run/scope，也可用 `representative_id` 與 `version` 固定使用者選定的策略代表；代表身分是成對的，重複解析到同一個保存結果會被拒絕。納入評比不代表已證明樣本外表現。
+- [`RunService.compare_runs`](../src/tradingdev/app/run_service.py) 以 `(run_id, scope)` 為比較鍵，可比較同一 run 的不同 scope；它讀取保存值，不重跑，並回報每個指標的相容性與環境差異。
+- 固定候選的 ML 報告由 [`load_ml_report`](../src/tradingdev/app/report_ml.py) 呼叫 `RankingService.rank_signal_entries`，取得所選候選的完整排名，再交給 [`ml_report_block`](../src/tradingdev/domain/ml/report.py) 組裝；報告與排名共用同一次讀取，不另行推算。
+- 逐點評估序列有獨立的保存與分頁／匯出入口（`get_evaluation_series_page`、`export_evaluation_series`）；scalar 排名列只攜帶序列的參考，不是序列本身。
+- [`StatisticsService`](../src/tradingdev/app/statistics_service.py) 提供單一已保存 run/scope 的摘要與推論，MCP `analyze_run_statistics` 與 CLI 共用它；它不讀取 caches，也不重建歷史結果。
+
+## 候選身分與數值來源
+
+| 項目 | 已保存的事實 | 不能替代的事 |
+| --- | --- | --- |
+| 訊號候選 | `signal:<entry_id>`、評估 dataset 身分、指標定義與保存的 scalar 值。 | 逐點訊號／IC 序列、holdout 資格。 |
+| 回測候選 | `run:<run_id>#<scope>`、策略版本、參數、交易條件與保存的績效值。 | 另一 scope 的觀測、未保存的原始序列。 |
+| fingerprint 與 `training_dataset_id` | 來源或訓練資料的紀錄身分；不足時明確為未知。 | 證明評估資料未被使用、證明跨 horizon 使用同一來源行情。 |
+| 逐點序列 | 由原評估保存的序列 artifact，附上訓練／評估範圍與可用原因。 | 由 scalar 值或名稱重算、補齊缺失歷史。 |
+
+`market_comparison` 只能回報已驗證、不符或未知及原因；不同的 dataset id 可能重疊，相同的名稱也不證明資料來源一致。缺證據時要說不能分析，不能靠推定的來源補齊。
+
+## 比較兩個已保存候選：最小資料流
+
+在呼叫任何推論前，先把六件事寫清楚：
+
+| 檢查項 | 整合開發者要列出的內容 |
+| --- | --- |
+| 來源 | 候選 id 的前綴、指標前綴、數值是保存的 scalar 還是逐點序列；序列必須來自原評估。 |
+| 時間交集 | 共同 UTC 時間戳的交集與觀測數；交集不足就回報不可用，不補零、不對齊到近似時間。 |
+| 頻率 | K 棒頻率、日觀察是否完整、年化期數與無風險設定；不同定義不可放在同一欄。 |
+| 成本 | 訊號模擬帳戶是零成本，回測指標含當時的手續費與滑價；研究用價格基準不收成本，產品基準收進場與期末出場成本。 |
+| 缺失證據 | 缺值保留 `null` 與原因；沒有序列時不重新 predict、不從 fingerprint 推定 holdout。 |
+| 統計問題 | 排名回答「在給定定義下誰在前」；配對 bootstrap 才回答差額是否可分辨。排名本身不是顯著性檢定。 |
+
+下列例子只用公開 Python 入口與合成資料，示範共用排序核心如何保存缺值原因：
+
+```python
+from tradingdev.domain.ranking import Candidate, MetricDefinition, rank_candidates
+
+metric = "run.sharpe_ratio"
+definition = MetricDefinition(metric, "maximize", "ratio")
+conditions = "1d|365|fees-and-slippage-included"
+candidates = [
+    Candidate("run:demo#train", {metric: 1.20}, conditions, None),
+    Candidate("run:demo#test", {metric: None}, conditions, None),
+]
+result = rank_candidates(candidates, definition)
+assert result.ranked_total == 1
+assert result.skipped[0].reason
+```
+
+缺少逐點序列時，先讓對齊入口報告交集是否足夠，再決定能否分析：
+
+```python
+import pandas as pd
+from tradingdev.domain.statistics.comparison import align_returns
+
+idx = pd.date_range("2024-01-01", periods=3, freq="D", tz="UTC")
+aligned = align_returns(
+    {
+        "a": pd.Series([0.01, -0.02, 0.03], index=idx),
+        "b": pd.Series([0.00, -0.01, 0.02], index=idx[:2]),
+    }
+)
+assert aligned.overlap == 2
+assert not aligned.sufficient
+```
+
+`aligned.sufficient` 為假時，後續推論回報 `insufficient_observations` 或 `None`，並保留原因；不要把兩筆 scalar 指標湊成一條序列，也不要以最後一次重新訓練的模型預測替代原評估的 fold 預測。
+
+## 尚未接入主線
+
+以下是純 domain 計算或相鄰產品能力，**目前沒有可呼叫的 MCP／CLI 接線**，本文不提供看似可執行的呼叫範例：
+
+- `plateau.trials_from_metrics`、`plateau_summary` 與 `plateau_grid`：需要明確的試驗來源與完整網格；保存到 optimization snapshot 的服務尚未接入。
+- `comparison.align_returns`、`difference_interval` 與 `interval_table`：需要兩側逐點序列與共同時間戳；保存序列的配對比較工具尚未接入。
+- `benchmark.compare_to_benchmark`：研究用價格基準，不是產品已保存的買入持有結果。
+
+把這些標成「已接入」或引用舊文件的工具名稱，會讓讀者以為主線已經提供結果。
+
+## 待決策設計
+
+以下項目有討論但沒有主線契約，不能當成已有能力：
+
+- 逐點序列是否具備 holdout 資格：保存訓練／評估身分是記錄事實，不是獨立性證明；舊結果缺序列時直接回報不可取得。
+- 跨 horizon 的原始行情身分：dataset fingerprint 會隨 horizon 改變，不能替代原始 provider／行情來源的驗證。
+- 規則門檻或模型超參數的座標軸：不從已保存的多個候選等級反推出一個網格。
+- 最小觀測數與失敗試驗的處理門檻：尚未成為排名收錄或分析可用性規則。
+
+## 失敗路徑與讀者歸屬
+
+- `signal.` 指標搭配 run/scope 參數，或 `run.` 指標搭配訊號篩選，服務會拒絕；不要靠忽略參數讓它「看起來可以」。
+- 代表版本重複解析到同一保存結果、缺少連帶參數或定義不符時，排名回報明確理由，不替換成其他試驗。
+- 缺值、非有限值與不適用是不同的跳過原因；這裡不把它們轉成 0，也不把 fold 摘要冒充整段回測。
+- 時區混用、重複時間戳或非有限報酬會在對齊時拋出 `ValueError`；交集不足則回報不可用。
+- 需要欄位定義時查實作與其契約；需要使用者操作限制時查 README；需要方法與覆蓋率邊界時查方法導覽。本文不承擔這些文件的責任。
