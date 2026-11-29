@@ -12,9 +12,11 @@
 | 兩條序列的差額是否可分辨？ | `difference_interval` / `difference_interval_outcome` | 先對齊共同 index 標籤（保存時間序列時即 UTC 時間戳），再由配對差值本身估計區塊長度，並用同一組抽樣索引重抽兩側。 | p 值由同一組 percentile 分位數反推，不是獨立的顯著性檢定；不處理多重比較。 |
 | 只是描述這段期間嗎？ | `summarize_performance` | 期間損益描述 std 用 `ddof=0`，Sharpe 的樣本 std 用 `ddof=1`。 | 兩者用途不同，不可互換；描述標準差不是區間推論。 |
 
-是否能把配對 bootstrap 套到兩個已保存候選，是方法問題而不是排名問題：需要兩側逐點
-序列、共同 UTC 時間戳，以及一致的頻率與成本口徑；缺一項就回報不可用。排名只回答
-給定定義下的先後，不是顯著性檢定。操作入口與失敗路徑見[整合開發者導覽](statistics_leaderboard_integration.md)。
+是否能把配對 bootstrap 套到兩個已保存候選，是方法問題而不是排名問題：呼叫端必須
+自行確認兩側逐點序列、共同 index 標籤（保存時間序列時即 UTC 時間戳），以及一致的
+頻率與成本口徑。目前的 domain 函式只檢查傳入序列與共同標籤，沒有工具會自動拒絕
+不符合這些條件的已保存候選。排名只回答給定定義下的先後，不是顯著性檢定。操作入口
+與失敗路徑見[整合開發者導覽](statistics_leaderboard_integration.md)。
 
 Domain 層的設定邊界要分開看：`sharpe_ratio`、`sharpe_interval_outcome` 與
 `deflated_sharpe_ratio` 要求正且有限的 `periods_per_year`，但它們不接收頻率或
