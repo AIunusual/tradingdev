@@ -4,13 +4,13 @@
 
 ## 已實作於最新主線
 
-- 共用排序核心是 [`domain/ranking.py`](../src/tradingdev/domain/ranking.py) 的 `rank_candidates`：方向由 metric definition 決定，同分共用名次，缺值保留原因且不補零。`signal:` 與 `run:` 是候選 id 的來源前綴，不是兩種不同的排序規則。
+- 共用排序核心是 [`domain/ranking.py`](../src/tradingdev/domain/ranking.py) 的 `rank_candidates`：統計整合端只消費排名結果，不重建排序規則。`signal:` 與 `run:` 是候選 id 的來源前綴，不是兩種不同的排序規則；完整規則見[保存結果排名](run_artifacts.md#ranking-saved-run-scopes)。
 - [`RankingService.rank_candidates`](../src/tradingdev/app/ranking_service.py) 依指標前綴選來源：`signal.<metric>` 用篩選條件讀取已記錄的訊號評估；`run.<metric>` 讀取已保存回測 scope。兩種來源不能同表，彼此的參數會被明確拒絕而不是被忽略。
-- 回測排名可直接指定 run/scope，也可用 `representative_id` 與 `version` 固定使用者選定的策略代表；代表身分是成對的，重複解析到同一個保存結果會被拒絕。納入評比不代表已證明樣本外表現。
+- 回測排名可直接指定 run/scope，也可用 `representative_id` 與 `version` 固定策略代表；代表解析與重複選擇的契約由[保存結果排名](run_artifacts.md#ranking-saved-run-scopes)維護。代表納入評比不代表已證明樣本外表現。
 - [`RunService.compare_runs`](../src/tradingdev/app/run_service.py) 以 `(run_id, scope)` 為比較鍵，可比較同一 run 的不同 scope；它讀取保存值，不重跑，並回報每個指標的相容性與環境差異。
 - 固定候選的 ML 報告由 [`load_ml_report`](../src/tradingdev/app/report_ml.py) 呼叫 `RankingService.rank_signal_entries`，取得所選候選的完整排名，再交給 [`ml_report_block`](../src/tradingdev/domain/ml/report.py) 組裝；報告與排名共用同一次讀取，不另行推算。
 - 逐點評估序列有獨立的保存與分頁／匯出入口（`get_evaluation_series_page`、`export_evaluation_series`）；scalar 排名列只攜帶序列的參考，不是序列本身。
-- [`StatisticsService`](../src/tradingdev/app/statistics_service.py) 提供單一已保存 run/scope 的摘要與推論，MCP `analyze_run_statistics` 與 CLI 共用它；它不讀取 caches，也不重建歷史結果。
+- [`StatisticsService`](../src/tradingdev/app/statistics_service.py) 提供單一已保存 run/scope 的摘要與推論；MCP `analyze_run_statistics` 與 [`statistics` CLI](../src/tradingdev/adapters/cli/statistics.py) 都呼叫它，不讀取 caches，也不重建歷史結果。
 
 ## 候選身分與數值來源
 
@@ -89,7 +89,7 @@ assert not aligned.sufficient
 ## 失敗路徑與讀者歸屬
 
 - `signal.` 指標搭配 run/scope 參數，或 `run.` 指標搭配訊號篩選，服務會拒絕；不要靠忽略參數讓它「看起來可以」。
-- 代表版本重複解析到同一保存結果、缺少連帶參數或定義不符時，排名回報明確理由，不替換成其他試驗。
-- domain 核心保留兩種 skip reason：metric 完全未記錄，以及值為 `null` 或非有限；run 排名把後兩者映射到同一個 unavailable 理由。volume 模式的 not-applicable 由產品分析層回報，不是排名核心的第三種 skip reason；任何一種都不補零，也不把 fold 摘要冒充整段回測。
+- 代表解析、重複選擇、scope 資格、skip reason 與最佳化試驗證據的正式定義見[保存結果排名](run_artifacts.md#ranking-saved-run-scopes)；整合端只要求原樣保留回傳理由，不補零、不以 fold 摘要冒充整段回測。
+- volume 模式的 not-applicable 由產品分析層回報，不屬於排名核心的 skip reason。
 - 時區混用、重複時間戳或非有限報酬會在對齊時拋出 `ValueError`；交集不足則回報不可用。
 - 需要欄位定義時查實作與其契約；需要使用者操作限制時查 README；需要方法與覆蓋率邊界時查方法導覽。本文不承擔這些文件的責任。
