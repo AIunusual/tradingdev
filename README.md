@@ -513,12 +513,8 @@ HTML 報告，方便交給同仁閱讀。自動診斷依固定規則提供提示
   週線、月線等粗於日頻的資料不提供年化及日／月損益統計。
 - Volume 模式沒有初始資金基準，應查看金額損益、成交量與回撤金額。
   交易數、勝率等交易統計只計算已平倉交易。
-- 統計分析使用該次執行已保存且完整性核驗的證據與設定，包括績效 bundle、
-  原始 observations；DSR 另使用保存的 optimization selection 與 trial evidence。
-  它使用該次執行的本金、頻率、年化與無風險利率，不會重新回測或下載行情。
-  描述摘要可能可用而推論不可用；缺少設定、時間缺口、粗於日頻、樣本過短或缺少
-  可驗證的搜尋履歷時，會說明原因，不會補零。可另存獨立的衍生分析檔，
-  原結果與舊報告保持不變。
+- 分析已保存的結果時，系統沿用該次回測的設定。即使資料有缺口、樣本太短或
+  缺少完整搜尋紀錄，仍可查看能計算的摘要，以及各項推論不可用的原因。
 - Walk-forward 摘要是各測試區間的統計分布，不能當成整段期間的單一績效；
   比較時可要求逐區間查看。最佳化則應確認查看的是訓練或樣本外測試結果。
 
@@ -833,14 +829,10 @@ uv run --locked tradingdev-statistics \
   --save-artifact
 ```
 
-`--run-id` 必要；省略 `--scope` 時使用該 run 的預設 scope；
-若要分析 optimization 的特定 trial，可加 `--scope trial/1/train`（前提是該 run 有此 scope）。
-`--save-artifact` 會另外保存一份衍生分析檔。命令在終端機輸出 JSON，
-讀取並核驗該 run 已保存的證據與設定：績效 bundle、原始 observations、
-run／manifest 資料與凍結設定；DSR 另使用已保存的 trial observations 與
-optimization selection。它不重跑策略或下載行情。
-最外層 `success: false` 時 process 以狀態 1 結束；個別分析 unavailable 而整體
-`success: true` 仍以狀態 0 結束，腳本應同時檢查 JSON 內容。
+`--run-id` 指定已保存的回測。預設分析該次回測的預設範圍，也可用
+`--scope trial/1/train` 指定已保存的訓練範圍。命令直接讀取保存結果，無須重跑或下載行情。
+結果以 JSON 輸出，加上 `--save-artifact` 可另存 Markdown 分析檔，原始報告保持原樣。
+用腳本呼叫時，結束碼 1 表示整體查詢失敗；結束碼 0 時仍需檢查個別分析的可用狀態。
 結果欄位、限制與不可用原因見[統計分析契約](docs/statistics_analysis.md)。
 
 ### 從終端機操作研究筆記

@@ -355,11 +355,6 @@ HTML 的 ML 章節與回測證據分開呈現，不推定模型與 run 的來源
 | RunService／JobService | 摘要、探索與詳細查詢；摘要大小不決定保存哪些指標 |
 | `app/statistics_service.py`、`mcp/tools/runs.py`、`adapters/cli/statistics.py` | 單一 saved run/scope 統計分析；透過 `TradeHistoryService.load_run` 取得已核驗 snapshot，呼叫 domain 統計函式，MCP 與 CLI 共用同一結果，可出版衍生 artifact |
 
-表中 `domain/statistics/` 純函式本身仍不讀取 runs／artifacts，也不自行註冊 MCP 工具；
-新增的 `StatisticsService` 是產品整合入口，讀取完整保存觀察值與凍結設定後呼叫
-`summarize_performance`、`summarize_breakeven` 與 Sharpe 推論函式。此路徑只新增分析回覆
-與衍生 artifact，不改寫原始績效指標或舊報告，也不把推論登錄為排名指標。
-
 QuantStats 提供報酬／風險統計，VectorBT 提供已平倉交易統計，專案負責成本記帳與資料轉換。
 不可用值保留原因，不能以零代替。解讀使用當次保存的定義、單位與設定；詳細查詢不重跑策略
 或載入 pickle。Walk-forward 摘要是分折分布，最佳化區分 trial 與樣本外結果。
@@ -381,8 +376,8 @@ QuantStats 提供報酬／風險統計，VectorBT 提供已平倉交易統計，
 `return_information_ratio` 欄位另保留未扣無風險報酬的比率；底層
 `sharpe.sharpe_ratio` 只計算傳入的報酬序列，不自行扣除無風險報酬。
 已平倉與包含未平倉市值的交易統計分組提供，不將未發生成交的出場費假設為已扣除。
-純統計函式依賴呼叫端提供輸入。查詢單一保存結果時，`StatisticsService` 負責取得
-同一份已核驗的觀察值與設定。績效指標與原始觀察值的保存仍由績效產物流程負責。
+純統計函式依賴呼叫端提供輸入。績效產物流程負責保存原始觀察值與引擎指標，
+衍生統計分析的結果與排名指標分開。
 
 ### 診斷擴充與替換
 
