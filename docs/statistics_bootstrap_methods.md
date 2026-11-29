@@ -42,7 +42,7 @@ Domain 層的設定邊界要分開看：`sharpe_ratio`、`sharpe_interval_outcom
 
 ## 實測範圍
 
-離線入口 `tooling.sharpe_calibration`（原始碼見 [`tooling/sharpe_calibration.py`](../tooling/sharpe_calibration.py)）是固定、預先登錄的矩陣：程序族、參數、seeds、重抽樣數、區塊長度與樣本長度都寫在模組內，不因結果調整。它分別報告區間、PSR 與 DSR 在 iid、AR(1)、波動度持續、厚尾與體制切換等命名過程下的表現，以及獨立／相關試驗的差異。執行方式與 `--profile full`／`--profile smoke` 的期限見[開發指南的常用命令表](development.md#環境與常用命令)；輸出只寫到 checkout 外的絕對路徑。
+離線入口 `tooling.sharpe_calibration`（原始碼見 [`tooling/sharpe_calibration.py`](../tooling/sharpe_calibration.py)）是固定、預先登錄的矩陣：程序族、參數、seeds、重抽樣數、區塊長度與樣本長度都寫在模組內，不因結果調整。它對 iid、AR(1)、波動度持續、厚尾與體制切換等命名過程報告區間與 PSR；DSR 另以固定 Gaussian trials 比較獨立與 0.7 相關試驗，拒絕率標為 `descriptive_only`，不是上述過程矩陣的覆蓋率結果。執行方式與 `--profile full`／`--profile smoke` 的期限見[開發指南的常用命令表](development.md#環境與常用命令)；輸出只寫到 checkout 外的絕對路徑。
 
 **校準結果由這個驗證來源維護**；本文不另存一份數值表，避免兩份資料過期不一致。要引用數字時，請重新執行並引用該次 JSON 與[校準測試](../tests/domain/statistics/test_statistics_sharpe_calibration.py)的判讀規則。
 
