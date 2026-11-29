@@ -820,7 +820,7 @@ uv run --locked tradingdev-report --workspace /absolute/path/to/tradingdev-works
 
 ### 分析已保存的單一結果
 
-不透過助手也可對一個已保存的 run/scope 做統計分析：
+從終端機讀取已保存的回測並另存 Markdown 分析檔：
 
 ```bash
 uv run --locked tradingdev-statistics \
@@ -829,13 +829,13 @@ uv run --locked tradingdev-statistics \
   --save-artifact
 ```
 
-省略 `--scope` 時會使用該 run 的預設範圍。分析需要保存原始觀察值的個別回測範圍，
-例如最佳化的 `--scope trial/1/train`。若預設是 walk-forward 彙總 `test_summary`，
-請從錯誤回覆的 `available_scopes` 選一個範圍，以 `--scope` 重試；清單為空時，改選有原始觀察值的 run。
-命令直接讀取保存結果，無須重跑或下載行情。
-結果以 JSON 輸出，加上 `--save-artifact` 可另存 Markdown 分析檔，原始報告保持原樣。
-用腳本呼叫時，結束碼 1 表示整體查詢失敗；結束碼 0 時仍需檢查個別分析的可用狀態。
-結果欄位、限制與不可用原因見[統計分析契約](docs/statistics_analysis.md)。
+命令輸出 JSON，沿用已保存的資料與設定。省略 `--save-artifact` 可只看結果。
+預設分析該 run 的預設範圍，也可指定個別回測，例如 `--scope trial/1/train`。
+若預設是 walk-forward 彙總 `test_summary`，請從 `available_scopes` 選一個有原始觀察值的範圍重試；
+清單為空時改選其他 run。
+
+腳本可用結束碼 1 判斷整體查詢失敗。結束碼 0 時，個別指標仍可能無法計算；
+原因與結果的讀法見[統計分析契約](docs/statistics_analysis.md)。
 
 ### 從終端機操作研究筆記
 
