@@ -85,8 +85,9 @@ observation-count filter, and the neighborhood threshold is not a statistical
 reliability claim.
 
 The axes retain undefined intermediate levels and whole undefined layers. Available
-neighbors exclude the point itself; scores use only available neighbors, with the
-actual count exposed. Nonuniform grid spacing changes the meaning of one step.
+neighbors exclude the point itself. A cell with a usable metric stays `available`
+when it has no available neighbors. Its `neighborhood_size` is zero and its
+`plateau_score` is null. Nonuniform grid spacing changes the meaning of one step.
 Results warn when dimension makes the neighborhood less local. Tied metrics use
 saved trial-index order for optimization and ascending entry ID for signals;
 plateau-score ties retain the domain relative tolerance.
@@ -131,8 +132,10 @@ timeout. Artifact file publication and SQLite registration are separate operatio
 may leave a valid unregistered file, and an identical retry can register it. Reads
 refuse absent or inconsistent registration, missing files and changed bytes.
 
-Failure responses give an explanation and a next step. Resolve selection or saved
-evidence first; failure never authorizes a new experiment automatically.
+Analysis and page-read failures reported by the service include an explanation
+and a `next_step`. Inputs that violate the tool schema produce an MCP tool error
+before the service runs. Correct the request or resolve the missing evidence
+before retrying.
 
 ## MCP workflow and delivery
 
