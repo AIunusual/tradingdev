@@ -5,11 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import unicodedata
 from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from markdown_it import MarkdownIt
+from markdown_it.tree import SyntaxTreeNode
 from tooling.context_budget import json_size, tool_context_report
 
 from tests.app.test_parameter_plateau import _record
@@ -161,26 +164,63 @@ def test_natural_saved_parameter_plateau(
     assert not workspace.root.exists()
 
 
+def _delivery_statements(text: str, axis: str, metric: str) -> str:
+    """Keep table values with their column labels and rows, just as readers see them."""
+    lines = text.splitlines()
+    ast = SyntaxTreeNode(MarkdownIt("commonmark").enable("table").parse(text))
+    for table in (node for node in ast.walk() if node.type == "table"):
+        assert table.map is not None
+        start, end = table.map
+        head, *bodies = table.children
+        headers = [
+            visible_text(cell.children[0].content) for cell in head.children[0].children
+        ]
+        rows = []
+        for body in bodies:
+            for row in body.children:
+                cells = [
+                    visible_text(cell.children[0].content) for cell in row.children
+                ]
+                fields = dict(zip(headers, cells, strict=True))
+                for label, value in fields.items():
+                    if axis in fields and re.fullmatch(metric, label, re.IGNORECASE):
+                        rows.append(f"{axis}={fields[axis]}，{label}={value}")
+        lines[start:end] = [""] * (end - start)
+        lines[start] = "。".join(rows) + "。"
+    return unicodedata.normalize("NFKC", visible_text("\n".join(lines)))
+
+
 def _assert_initial_delivery(text: str, source: str) -> None:
     """Require user-visible summary and first-cell facts, not tool output alone."""
-    visible = re.sub(r"([-−+])\s+(?=\d)", r"\1", visible_text(text))
     axis = "threshold" if source == "signal" else "window"
-    values = (
-        (r"0\.5", r"0\.6") if source == "signal" else (r"0(?:\.0+)?", r"2(?:\.0+)?")
+    metric = (
+        r"(?:平均\s*IC|IC(?:\s*均值|_mean)?)"
+        if source == "signal"
+        else r"(?:訓練\s*)?Sharpe(?:_ratio)?"
     )
-    best_coordinate = rf"{axis}[\s\"'`]*[:=：]?\s*3(?:\.0+)?\b"
-    assert re.search(
-        rf"(?:最佳|最高|\bbest\b)[^\d。；;]{{0,60}}?{best_coordinate}"
-        rf"|{best_coordinate}[^\d。；;]{{0,60}}?(?:最佳|最高|\bbest\b)",
-        visible,
-        re.IGNORECASE,
+    visible = re.sub(
+        r"([-−+])\s+(?=\d)", r"\1", _delivery_statements(text, axis, metric)
+    )
+    number = r"[+−-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?"
+    coordinate = rf"{axis}[\s\"'`]*[:=]?\s*({number})"
+    best = r"(?:最佳|最高|\bbest\b)"
+    before = rf"{best}[^\d。;]{{0,60}}?{coordinate}"
+    after = rf"{coordinate}[^\d。;]{{0,60}}?{best}"
+    assert any(
+        float(match.replace("−", "-")) == 3.0
+        for pattern in (before, after)
+        for match in re.findall(pattern, visible, re.IGNORECASE)
     ), visible
-    for coordinate, value in zip((1, 3), values, strict=True):
-        assert re.search(
-            rf"{axis}[\s\"'`]*[:=：]?\s*{coordinate}(?:\.0+)?\b"
-            rf".{{0,160}}?(?<![\w.+−-])\+?{value}(?![\w.])",
-            visible,
-        ), visible
+    pattern = (
+        rf"{coordinate}[^。;]{{0,120}}?(?<!rank )(?<![a-z_]){metric}(?![a-z_])"
+        rf"[^。;,\d+−.-]{{0,24}}(?:,\s*(?:為|是)\s*)?\s*({number})"
+    )
+    facts = {
+        (float(point.replace("−", "-")), float(value.replace("−", "-")))
+        for point, value in re.findall(pattern, visible, re.IGNORECASE)
+    }
+    expected = {(1, 0.5), (3, 0.6)} if source == "signal" else {(1, 0), (3, 2)}
+    assert expected <= facts, visible
 
 
 def _assert_limitations(text: str) -> None:
@@ -198,8 +238,10 @@ def _assert_limitations(text: str) -> None:
     [
         "最佳 threshold=1，平均 IC 0.5。另有 threshold=3，平均 IC 0.6。",
         "最佳 threshold=3，平均 IC -0.6。第一格 threshold=1，平均 IC -0.5。",
+        "最佳 threshold=3，平均 IC 0.6。第一格 threshold=1.5，平均 IC 0.5。",
+        "最佳 threshold=3，平均 IC 0.6。第一格 threshold=1，平均 IC 0.5e-2。",
     ],
-    ids=["wrong-best", "negative-values"],
+    ids=["wrong-best", "negative-values", "fractional-coordinate", "exponent"],
 )
 def test_initial_verifier_rejects_wrong_facts(text: str) -> None:
     with pytest.raises(AssertionError):
@@ -221,6 +263,28 @@ def test_initial_verifier_rejects_wrong_facts(text: str) -> None:
 )
 def test_initial_verifier_accepts_correct_facts(source: str, text: str) -> None:
     _assert_initial_delivery(text, source)
+
+
+def test_initial_verifier_reads_first_cell_by_table_heading() -> None:
+    summary = "最佳點為 threshold＝3（候選 2），平均 IC＝0.6。第一頁如下。\n\n"
+    table = (
+        "| 候選 | threshold | 平均 IC | 鄰域均值 |\n"
+        "|---|---:|---:|---:|\n"
+        "| 0 | 1 | 0.5 | null |\n"
+    )
+    _assert_initial_delivery(summary + table, "signal")
+    reversed_table = "| 平均 IC | threshold |\n|---|---|\n| 0.5 | 1 |"
+    _assert_initial_delivery(summary + reversed_table, "signal")
+    with pytest.raises(AssertionError):
+        _assert_initial_delivery(
+            summary
+            + table.replace("鄰域均值", "Rank IC").replace("0.5 | null", "null | 0.5"),
+            "signal",
+        )
+    with pytest.raises(AssertionError):
+        _assert_initial_delivery(
+            summary + table.replace("0.5 | null", "null | 0.5"), "signal"
+        )
 
 
 @pytest.mark.parametrize(
