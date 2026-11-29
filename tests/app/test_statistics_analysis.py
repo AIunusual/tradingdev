@@ -25,6 +25,7 @@ from tradingdev.app.contracts.statistics import (
     StatisticsQueryError,
 )
 from tradingdev.app.statistics_service import ALGORITHM_VERSION, StatisticsService
+from tradingdev.app.trade_history_service import TradeHistoryService
 from tradingdev.domain.execution import ExecutionManifest, OptimizationSpec
 from tradingdev.domain.performance.artifacts import (
     FoldStats,
@@ -102,7 +103,6 @@ def _publish(
     optimization: bool = False,
     trial_count: int = 3,
     summary: bool = False,
-    trial_slopes: dict[str, float] | None = None,
     trial_skip_days: dict[str, int] | None = None,
     trial_missing_timestamps: set[str] | None = None,
 ) -> None:
@@ -181,7 +181,7 @@ def _publish(
     scopes: dict[str, PerformanceScope] = {}
     raw: dict[str, ScopeObservations] = {}
     for name in names:
-        slope = (trial_slopes or {}).get(name, 2.0 if name == "trial/1/train" else 1.0)
+        slope = 2.0 if name == "trial/1/train" else 1.0
         scalars = _equity(len(equity), mode=mode, slope=slope)
         skip_day = (trial_skip_days or {}).get(name)
         scope_timestamps = (
@@ -704,26 +704,34 @@ def test_dsr_is_unavailable_when_a_non_selected_trial_has_a_gap(
     assert outcome.unavailable.reason == "observation_gap_unsupported"
 
 
-def test_source_hash_binds_trial_evidence_used_for_dsr(
+@pytest.mark.parametrize("change", ["trial_observation", "fold_metadata"])
+def test_source_hash_binds_unselected_evidence(
     storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
 ) -> None:
-    workspace, store, service = storage
-    _publish(workspace, store, run_id="run_a", optimization=True)
-    _publish(
-        workspace,
-        store,
-        run_id="run_b",
-        optimization=True,
-        trial_slopes={"trial/0/train": 3.0},
-    )
-    first = StatisticsAnalysisResponse.model_validate(
-        service.analyze("run_a", "trial/1/train")
-    )
-    second = StatisticsAnalysisResponse.model_validate(
-        service.analyze("run_b", "trial/1/train")
-    )
-    assert _dsr(first) is not None and _dsr(second) is not None
-    assert first.source.source_hash != second.source.source_hash
+    workspace, store, _ = storage
+    optimization = change == "trial_observation"
+    _publish(workspace, store, optimization=optimization, summary=not optimization)
+    history = TradeHistoryService(workspace=workspace, store=store)
+    snapshot = history.load_run("run")
+    monkeypatch.setattr(history, "load_run", lambda run_id: snapshot)
+    service = StatisticsService(workspace=workspace, store=store, history=history)
+    selected = "trial/1/train" if optimization else "full"
+    before = StatisticsAnalysisResponse.model_validate(service.analyze("run", selected))
+
+    # Keep the run identity and selected observations identical across both reads.
+    if optimization:
+        curve = snapshot.observations.scopes["trial/2/train"].equity_curve
+        assert curve[-1] is not None
+        curve[-1] += 1.0
+    else:
+        assert "test_summary" not in snapshot.observations.scopes
+        snapshot.performance.scopes["test_summary"].metadata["fold_count"] = 1
+
+    after = StatisticsAnalysisResponse.model_validate(service.analyze("run", selected))
+    assert after.summary == before.summary
+    assert after.source.source_hash != before.source.source_hash
 
 
 def test_derived_artifact_is_reproducible_and_source_bundle_unchanged(
