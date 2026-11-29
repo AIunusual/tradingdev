@@ -439,12 +439,62 @@ def test_unknown_horizon_evidence_and_data_mismatch(collection: Collection) -> N
     assert "context does not match" in result["error"]
 
 
+def test_evaluation_window_requires_consistent_saved_signals(
+    collection: Collection,
+) -> None:
+    workspace, _, service = collection
+    ids = _record(workspace, [0.5, 0.6])
+    store = LeaderboardStore(workspace.ml_leaderboard)
+    first, second = store.entries()
+    first = replace(first, signal_fingerprint="first-signal")
+    second = replace(
+        second, context=replace(first.context, window=30), parameters=first.parameters
+    )
+    store.record(first)
+    request: dict[str, Any] = {
+        "metric": "signal.ic_mean",
+        "axes": {"window": [30, 60]},
+        "entry_ids": ids,
+    }
+    store.record(replace(second, signal_fingerprint="second-signal"))
+    refused = service.analyze(**request)
+    assert not refused["success"] and "signal fingerprint" in refused["error"]
+    store.record(replace(second, signal_fingerprint=first.signal_fingerprint))
+    assert service.analyze(**request)["success"]
+
+
+def test_model_sweep_needs_shared_training_evidence(collection: Collection) -> None:
+    from tradingdev.domain.ml.leaderboard import ProducerSource
+
+    workspace, _, service = collection
+    ids = _record(workspace, [0.5, 0.6], parameter="n_estimators")
+    store = LeaderboardStore(workspace.ml_leaderboard)
+    for entry in store.entries():
+        store.record(
+            replace(
+                entry,
+                producer_source=ProducerSource.BACKEND_MODEL,
+                entry_id=f"fitted-{entry.entry_id}",
+                method_family="ml_model",
+                method_name="fitted",
+                model_id="model-" + entry.entry_id,
+            )
+        )
+    refused = service.analyze(
+        metric="signal.ic_mean",
+        axes={"/n_estimators": [1, 2]},
+        entry_ids=[f"fitted-{i}" for i in ids],
+    )
+    assert not refused["success"] and "training dataset" in refused["error"]
+
+
 def _dataset(
     workspace: WorkspacePaths,
     *,
     horizon: int = 1,
     shift: bool = False,
     raw_change: bool = False,
+    legacy: bool = False,
 ) -> tuple[EvaluationContext, str]:
     frame = _frame()
     if shift:
@@ -478,10 +528,40 @@ def _dataset(
             "kind": "single",
             "source": "binance_vision",
             "market_type": "spot",
-            "raw_market": {"version": 1, "series": [raw_market_series(raw, identity)]},
+            **(
+                {}
+                if legacy
+                else {
+                    "raw_market": {
+                        "version": 1,
+                        "series": [raw_market_series(raw, identity)],
+                    }
+                }
+            ),
         },
     )
     return dataset_context(manifest, window=60, n_quantiles=5), manifest["dataset_id"]
+
+
+@pytest.mark.parametrize(
+    "legacy", [False, True], ids=["revised-bars", "missing-evidence"]
+)
+def test_same_horizon_requires_matching_raw_bars(
+    collection: Collection, legacy: bool
+) -> None:
+    workspace, _, service = collection
+    ids = _record(workspace, [0.5, 0.6])
+    store = LeaderboardStore(workspace.ml_leaderboard)
+    first, second = store.entries()
+    context, dataset_id = _dataset(workspace, raw_change=True, legacy=legacy)
+    assert first.context.data_fingerprint == context.data_fingerprint
+    assert first.dataset_id != dataset_id
+    store.record(replace(second, context=context, dataset_id=dataset_id))
+    rejected = service.analyze(
+        metric="signal.ic_mean", axes={"/threshold": [1, 2]}, entry_ids=ids
+    )
+    assert not rejected["success"] and "raw market" in rejected["error"]
+    assert not service.artifacts.root.exists()
 
 
 @pytest.mark.parametrize(
@@ -639,6 +719,7 @@ def _publish_custom_optimization(
     invalid_reason: bool = False,
     different_grid: bool = False,
     timezone_alias: bool = False,
+    different_settings: bool = False,
 ) -> None:
     from tests.app.test_run_ranking import _manifest
     from tests.app.test_selection_evidence import _publish
@@ -667,6 +748,17 @@ def _publish_custom_optimization(
                 }
             }
         )
+    if different_settings:
+        for key, scope in list(scopes.items()):
+            original_settings = scope.metadata["settings"]
+            assert isinstance(original_settings, dict)
+            settings = {
+                **original_settings,
+                "return_std_ddof": int(key != "trial/0/train"),
+            }
+            scopes[key] = scope.model_copy(
+                update={"metadata": {**scope.metadata, "settings": settings}}
+            )
     if nested:
         base = _manifest()
         manifest = ExecutionManifest.create(
@@ -884,3 +976,15 @@ def test_optimization_grid_compares_utc_instants(collection: Collection) -> None
     )
     assert result["success"], result
     assert result["n_candidates"] == 3
+
+
+def test_optimization_refuses_inconsistent_metric_settings(
+    collection: Collection,
+) -> None:
+    workspace, sql, service = collection
+    _publish_custom_optimization(workspace, sql, different_settings=True)
+    result = service.analyze(
+        metric="run.sharpe_ratio", axes={"/window": [1, 2, 3]}, run_id="custom-grid"
+    )
+    assert not result["success"] and "metric settings" in result["error"]
+    assert not service.artifacts.root.exists()

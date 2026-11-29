@@ -127,6 +127,20 @@ def compare_market_evidence(
         validate_dataset_context(row, selected[row.dataset_id])
 
     saved_datasets = [selected[key] for key in sorted(selected)]
+    return compare_market_manifests(
+        saved_datasets,
+        missing=missing,
+        require_verified_baseline=require_verified_baseline,
+    )
+
+
+def compare_market_manifests(
+    saved_datasets: Sequence[dict[str, Any]],
+    *,
+    missing: int,
+    require_verified_baseline: bool,
+) -> MarketComparison:
+    """Compare the raw bars and evaluated rows from already verified manifests."""
     raw = _raw_differences(
         [
             {series["symbol"]: series for series in saved["raw_market"]["series"]}

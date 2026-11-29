@@ -29,7 +29,7 @@ metric definitions. The derived artifact freezes that chosen definition.
   Coordinates use the manifest's effective constructor overlay, including captured
   defaults and recursively merged objects, rather than raw trial overrides.
   All training scopes must share the complete timestamp sequence after UTC
-  normalization; equal bounds or row counts alone are insufficient. Changed
+  normalization and the same saved metric calculation settings. Changed
   interior timestamps reject the collection; equivalent timezone spellings do not.
 - Signal reads one complete atomic leaderboard generation, then selects all
   specified entries, including rows with undefined or unrecorded metrics. Dataset
@@ -39,12 +39,15 @@ metric definitions. The derived artifact freezes that chosen definition.
   never proof that no experiment was attempted elsewhere.
 - Non-axis data, method declarations, training dataset and evaluation settings
   must agree. A numeric model setting or rule threshold can be an axis. Different
-  dataset hashes across horizons alone establish neither comparability nor
-  incompatibility: both raw-market inputs and ordered evaluation-row evidence must
-  be verified. Missing evidence or a mismatch rejects this analysis, without
-  changing the ordinary ranking inclusion policy. Within one horizon the saved
-  dataset content must match. Recorded method names and producer identities remain
+  dataset IDs can still refer to the same raw bars. For every selected entry,
+  verify the recorded raw OHLCV inputs and ordered evaluation rows across all
+  datasets, including candidates with the same horizon. Missing evidence or a
+  mismatch rejects the analysis even when the processed evaluation tables are
+  identical. Within one horizon the processed content must also match. Recorded method names and producer identities remain
   declarations and evidence of the saved path, not proof of signal correctness.
+  Distinct model IDs need a known shared training dataset. When only evaluation
+  settings vary on the same data with the same method parameters, conflicting
+  saved signal fingerprints disqualify the selection.
   Backend threshold-rule names are checked against the saved numeric threshold
   using the producer's `ThresholdRule.name` format; column and comparison side
   stay fixed while the threshold can vary. Arbitrary caller method names are not

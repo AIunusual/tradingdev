@@ -11,7 +11,7 @@ import pandas as pd
 
 from tradingdev.adapters.storage.ml_datasets import MLDatasetStore
 from tradingdev.app.contracts.plateau import MAX_CANDIDATES
-from tradingdev.app.ml_surface import compare_market_evidence, validate_dataset_context
+from tradingdev.app.ml_surface import compare_market_manifests, validate_dataset_context
 from tradingdev.domain.ml.evaluation.catalog import SIGNAL_METRIC_CATALOG
 from tradingdev.domain.ml.leaderboard import ProducerSource
 from tradingdev.domain.ml.registry.leaderboard_store import LeaderboardStore
@@ -72,9 +72,12 @@ def optimization_collection(
         )
     rows: list[dict[str, Any]] = []
     training_grid: tuple[pd.Timestamp, ...] | None = None
+    first_scope = loaded.performance.scopes["trial/0/train"]
     for index in range(search.total_combinations):
         scope_id = f"trial/{index}/train"
         scope = loaded.performance.scopes[scope_id]
+        if scope.metadata.get("settings") != first_scope.metadata.get("settings"):
+            raise ValueError(f"Saved training metric settings differ: {scope_id}")
         timestamps = loaded.observations.scopes[scope_id].timestamps
         if not timestamps:
             raise ValueError(f"Training timestamps are unavailable: {scope_id}")
@@ -143,9 +146,16 @@ def signal_collection(
             "Selected entries are unavailable; read saved candidate identities again"
         )
     entries = [by_id[identity] for identity in sorted(entry_ids)]
+    if len({entry.model_id for entry in entries if entry.model_id}) > 1 and any(
+        not entry.training_dataset_id for entry in entries
+    ):
+        raise ValueError(
+            "Distinct saved models require a shared known training dataset"
+        )
     datasets = MLDatasetStore(workspace.ml_datasets)
     manifests: dict[str, dict[str, Any]] = {}
     conditions: list[bytes] = []
+    signals: dict[tuple[str, int, bytes], LeaderboardEntry] = {}
     rows: list[dict[str, Any]] = []
     for entry in entries:
         if not entry.context.data_fingerprint or not entry.dataset_id:
@@ -153,6 +163,26 @@ def signal_collection(
         if entry.dataset_id not in manifests:
             manifests[entry.dataset_id] = datasets.load(entry.dataset_id)[1]
         validate_dataset_context(entry, manifests[entry.dataset_id])
+        if entry.context.raw_market_version is None:
+            raise ValueError(
+                f"Saved raw market evidence is unavailable: {entry.entry_id}"
+            )
+        if entry.signal_fingerprint:
+            key = (
+                entry.context.data_fingerprint,
+                entry.context.horizon,
+                canonical(dict(entry.parameters)),
+            )
+            previous = signals.setdefault(key, entry)
+            if (
+                entry.signal_fingerprint != previous.signal_fingerprint
+                and entry.context.tunable_parameters
+                != previous.context.tunable_parameters
+            ):
+                raise ValueError(
+                    "Saved signal fingerprints differ with the same data and method "
+                    f"parameters: {previous.entry_id}, {entry.entry_id}"
+                )
         parameters = {
             **parameter_leaves(dict(entry.parameters)),
             **entry.context.tunable_parameters,
@@ -191,16 +221,16 @@ def signal_collection(
             "Incompatible data/method/evaluation conditions or undeclared "
             "varying parameters"
         )
-    cross_horizon = len({entry.context.horizon for entry in entries}) > 1
-    comparison = compare_market_evidence(
-        entries, datasets, require_verified_baseline=cross_horizon
+    comparison = (
+        compare_market_manifests(
+            list(manifests.values()), missing=0, require_verified_baseline=True
+        )
+        if manifests
+        else None
     )
-    if cross_horizon and (
-        comparison is None or comparison["evaluation_rows"]["status"] != "verified"
-    ):
+    if comparison and comparison["evaluation_rows"]["status"] != "verified":
         raise ValueError(
-            "Cross-horizon plateau requires verified evaluation rows as well "
-            "as raw market evidence"
+            "A signal plateau requires verified evaluation rows across datasets"
         )
     per_horizon: dict[int, set[str]] = {}
     for entry in entries:

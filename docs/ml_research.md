@@ -1002,7 +1002,8 @@ candidate per level, each carrying its level in `parameters`. Ranking's
 For a threshold or numeric model-parameter plateau, select the saved entry IDs
 and declare numeric axes through `analyze_parameter_plateau`; it reads all selected
 records, including undefined metrics, independently of ranking pages. Fixed
-method/evaluation conditions and cross-horizon evidence are checked before analysis.
+method and evaluation conditions, common raw bars and matching evaluation rows
+are checked across the selected datasets, including same-horizon sweeps.
 See [saved parameter plateau analysis](parameter_plateau.md) for source boundaries,
 duplicate-coordinate refusal, missing cells and fixed artifact continuation.
 
