@@ -886,6 +886,15 @@ assigned files。各 owner 批次的跨路徑承接會把同 owner 的 registere
 其他批次的結論不能代替原文。缺少來源時，以 `--review-context-for SCOPE:PATH`
 補入完整候選檔案；跨範圍比對使用 `cross_scope`。各批均須獨立通過。
 
+複查同一 PR 或同一組本機 refs 時，工具重新規劃完整候選，容量上限仍按完整計畫核對。
+責任批次的基準、指引、diff、來源、實際選取的章節及 reviewer 設定相同時，可沿用上輪
+已通過的批次。輸出列出沿用批次及其通過的 tree，`Submitting` 列出本次送審批數及
+UTF-8 bytes。跨範圍批次每次送審。舊版日誌不能建立紀錄，首次使用須完整審查。
+
+逐批紀錄存於 Git common directory 的 `tradingdev-checks/review-batches/`。
+同輪若只有文件意見，保留其他已通過的批次；中斷、執行失敗或清理未確認時，下次全部重跑。
+單獨執行 `tooling.review_docs` 預設重新送審，`--plan-only` 只量測完整計畫。
+
 補充及必要背景來源須為一般 UTF-8 文字檔，不接受符號連結。一般變更中的
 符號連結只審查連結自身，不讀取其目標內容。
 

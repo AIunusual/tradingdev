@@ -613,6 +613,7 @@ _DEVELOPMENT_CONTEXTS: dict[str, DevelopmentContext] = {
         "tooling/git/check_pr.py",
         "tooling/git/change_scope.py",
         "tooling/review_docs.py",
+        "tooling/review_batches.py",
         "tooling/review_options.py",
         "tooling/review_scope.py",
         "tooling/review_plan.py",

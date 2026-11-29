@@ -191,6 +191,33 @@ def test_manual_full_uses_explicit_base_and_preserves_source(
     _assert_cleaned(scenario)
 
 
+def test_local_review_series_resolves_head_across_branches_and_detached_checkout(
+    scenario: Scenario, monkeypatch: MonkeyPatch
+) -> None:
+    observed: list[str] = []
+
+    def capture(
+        _: candidates.MergeCandidate, *, review_series: str, **options: object
+    ) -> None:
+        observed.append(review_series)
+
+    monkeypatch.setattr(gate, "verify_candidate", capture)
+    for name in ("first", "second"):
+        _git(scenario.source, "switch", "-c", name, scenario.request.head_sha)
+        gate.check_full("main", "HEAD")
+    _git(scenario.source, "switch", "--detach", scenario.request.head_sha)
+    gate.check_full("main", "HEAD")
+    assert observed == [
+        f"local:refs/heads/main..{identity}"
+        for identity in (
+            "refs/heads/first",
+            "refs/heads/second",
+            scenario.request.head_sha,
+        )
+    ]
+    _assert_cleaned(scenario)
+
+
 @pytest.mark.parametrize("ref", ["main", "feature/work"])
 def test_manual_full_rejects_ref_movement(
     scenario: Scenario, monkeypatch: MonkeyPatch, ref: str

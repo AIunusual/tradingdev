@@ -147,6 +147,7 @@ def check_pr(
         )
         verify_candidate(
             candidate,
+            review_series=request.url,
             max_evidence_bytes=max_evidence_bytes,
             review_scopes=review_scopes,
             review_context=review_context,

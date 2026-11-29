@@ -44,6 +44,7 @@ _TOOLING_FILES = frozenset(
         "tooling/marp/presentation-url.mjs",
         "wrangler.jsonc",
         "tooling/review_docs.py",
+        "tooling/review_batches.py",
         "tooling/review_evidence.py",
         "tooling/review_options.py",
         "tooling/review_plan.py",
