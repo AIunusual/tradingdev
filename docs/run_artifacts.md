@@ -20,6 +20,7 @@ schemas through `tools/list` and use the [lookup tools](#mcp-lookup).
 | Runtime table columns and record updates | [SQLiteStore](../src/tradingdev/adapters/storage/sqlite.py), [ExecutionPlanStore](../src/tradingdev/adapters/storage/execution_plans.py) and [ResearchNoteStore](../src/tradingdev/adapters/storage/research_notes.py) |
 | Publishing run files and registering artifact types | [RunPublisher](../src/tradingdev/app/run_publisher.py) and [PerformanceStore](../src/tradingdev/adapters/storage/performance.py) |
 | Saved metrics, observations and reporting | [Performance Artifacts](performance_artifacts.md) and [Reports](reports.md) |
+| Representative record fields, size and version constraints | [RepresentativeRecord and RepresentativeSnapshot](../src/tradingdev/domain/representatives.py); [RepresentativeStore](../src/tradingdev/adapters/storage/representatives.py) owns their indexed SQLite versions |
 
 The following sections retain cross-file meaning and failure behavior; they are
 not a second field-by-field schema. A digest detects inconsistency only while its
@@ -146,6 +147,8 @@ fold checks do not reconstruct the original dataset or prove its split geometry.
 The core index stores jobs, completed runs, registered artifacts, job events and
 the per-job optimization ledger in `optimization_trials`. See
 [Optimization trial results](#optimization-trial-results) for ledger behavior.
+It also stores the current [representative selection](#ranking-saved-run-scopes)
+for each group and strategy, and indexes saved versions by their referenced run.
 Plans and editable notes have separate table-owning stores; use the
 [table definitions](#artifact-references) for exact columns and JSON payloads.
 Schema initialization is not permission to migrate old execution evidence.
@@ -607,6 +610,7 @@ the registered MCP schemas. Tool definitions and response models are maintained 
 | --- | --- |
 | Job progress or cancellation | `list_jobs`, `get_job_status`, `cancel_job` |
 | Saved result identity and scopes | `list_runs`, `get_run`, `find_runs` |
+| Choose, inspect or revise a [strategy representative](#ranking-saved-run-scopes) | `create_strategy_representative`, `get_strategy_representatives`, `revise_strategy_representative` |
 | Optimization grid progress and partial trial scope discovery | `get_job_status`, `get_optimization_trials` |
 | Training trials behind a ranked optimization | `get_selection_evidence` with the [ranking reference](#ranking-saved-run-scopes) |
 | Current metric definitions or saved values/comparisons | `get_metric_catalog`, `get_run_metrics`, `compare_runs` |
@@ -863,16 +867,96 @@ aligned to their original bar indices after filtering and paging.
 
 ## Ranking Saved Run Scopes
 
+**Explicit strategy representatives.**
+
+`RepresentativeService.create(group_id, run_id, scope, reason)` creates a new
+selection for one research group and strategy. `revise` requires its stable ID
+and expected current version; it preserves the group and strategy and atomically
+adds a version. Duplicate creation or reselecting the current run/scope fails.
+Current reads, lists, writes and cleanup reject an inconsistent owner/current index
+or a gap in the history beginning at version one. An explicit historical read can
+tolerate a stale head version or damaged other history only while the head row
+remains available and the selected version's snapshot and indexed identity verify.
+Concurrent revisions from the same version have one winner; stale writers must
+reread. `get` reads the current choice or an explicit historical version after a
+restart. `get(group_id=...)` pages current representatives;
+`get(run_id=...)` pages every version referencing that run, including superseded
+choices. This retention lookup verifies the stored history before filtering. If a
+damaged record prevents it from establishing the references, the lookup fails.
+The formal models above define bounds; over-capacity snapshots fail
+without publishing a selection.
+
+MCP exposes these operations as `create_strategy_representative`,
+`revise_strategy_representative` and `get_strategy_representatives`, with input
+and output schemas in `tools/list`. `get_ml_contract.ranking.representatives` and
+`guidance.representatives` are the client-readable discovery and workflow entry.
+MCP does not accept caller-authored parameters or revision labels when selecting.
+
+The immutable SQLite versions contain the actual run/scope, generated revision
+or bundled source digest, execution manifest, complete effective constructor
+parameters, saved scalar metrics/definitions and metadata, and the digests of
+performance and observations. Constructor defaults come from that execution's
+manifest, with the same recursive trial overlay as execution. Today's registry
+never fills historical identity. Creation verifies the run row against the
+manifest, the registered historical strategy source, both performance artifacts,
+and the complete manifest/scope relationship. Creation and revision also require
+an owning optimization job to be `done` when its record exists. Fold summaries are refused; a
+numbered scalar fold can be selected, without claiming it is a concatenated
+walk-forward path. New experiments and higher scores never change a choice.
+
+Reads retain the snapshot when its original source disappears or changes, and
+report `source_available: false` with `unavailable_reason`. These snapshots allow
+historical interpretation; they are not raw observations or recomputation inputs.
+The retention policy permits source removal with explicit unavailability on
+subsequent reads, never automatic retargeting. Before removing run artifacts,
+inspect all pages of the run-reference query. Generated draft cleanup also retains
+revisions referenced by any representative version, even after run sources vanish.
+Selecting a representative means inclusion in comparison, not verified holdout
+status or evidence that a strategy is valid. These operations save representative
+records; they do not execute strategies or publish runs/results.
+
+For ranking, MCP `rank_candidates` accepts `representatives` with a
+`run.<metric>` ID. Each selection object names a `representative_id` and a
+`version`. In Python, pass a sequence of `RepresentativeRef`
+values through `representatives` to either `RankingService.rank_candidates`
+or `RankingService.rank_run_scopes`.
+Use explicit versions, separately from unsaved `runs`/tuple selections and signal
+filters. [`RepresentativeSelections`](../src/tradingdev/domain/representatives.py)
+applies `MAX_REPRESENTATIVE_SELECTIONS` to each request. MCP clients can read
+the limit from `get_ml_contract.ranking.representatives.max_selection`.
+Every ranked representative has a `representative` binding containing its group,
+version and saved content identities; its parameters are complete effective
+values. Ranked and skipped representatives retain run/scope, trading conditions
+and source identity whenever the stored record is readable. A lost or changed
+source is skipped with `source_available: false`; a verified source with an
+unusable metric retains `metric_unavailable_reason`, never zero. Corrupt or
+unknown representative records retain the requested ID/version and failure reason.
+An optimization representative preserves the selection evidence at the time of
+the choice. If its source later disappears, the skipped row retains that historical
+search summary, scope role and reference, or the recorded reason the search was
+unavailable. Reading individual trials still requires the original artifacts.
+For older versions that omitted search evidence, a verified source can supply it
+for the current ranking. If that source is lost, the search is reported as
+unavailable and the saved version stays intact.
+Duplicate references and distinct references to the same verified run/scope are
+refused. Saved definition compatibility, optimization search evidence, paging
+and conditional-comparison caveats use the same application ranking path as
+temporary run selections. Historical snapshot metrics cannot substitute for
+unverifiable original sources.
+
 `RankingService.rank_run_scopes` orders saved scopes by one metric a run already
 recorded. The MCP `rank_candidates` tool exposes it through
 `RankingService.rank_candidates`: a `run.<metric>` id with explicit `runs`
-selections is the public form of this contract, and
+or representative-version selections is the public form of this contract, and
 [the ML research contract](ml_research.md) documents the shared response shape,
-source selection and paging. The Python library accepts `(run_id, scope)` tuples
-and `top_k`; MCP accepts selection objects and pages with `offset`/`limit`.
+source selection and paging. For direct run selections, Python takes
+`(run_id, scope)` tuples and MCP takes objects with `run_id` and `scope`.
+Both forms of `rank_candidates` page with `offset` and `limit`.
+`RankingService.rank_run_scopes` accepts `top_k` for a top-ranked subset.
 Arguments are exclusive to a source. A run ranking refuses signal filters and
 the signal options `allow_mixed=True`, `allow_parameter_axes=True` and
-`require_verified_baseline=True`. A signal ranking refuses `runs`.
+`require_verified_baseline=True`. A signal ranking refuses both `runs` and
+`representatives`.
 
 A null `scope` selects that run's saved default. Duplicates are refused in two
 layers. Identical requested pairs are refused before anything is loaded, so a
@@ -897,10 +981,11 @@ such as `test_summary` are skipped with a reason directing the caller to a numbe
 fold; their descriptive statistics are not scalar backtest measurements. Other
 valid selections still rank normally.
 
-Each row's `parameters` is the selected scope's saved mapping: simple and
+For temporary run selections, each row's `parameters` is the scope's saved mapping: simple and
 walk-forward runs store constructor parameters including captured defaults;
 optimization scopes store trial overrides, not the fully merged constructor.
-Ranking does not reconstruct or merge these settings. Its `metadata` preserves the scope's
+That path does not reconstruct or merge these settings. Representative rows use
+the complete parameters captured when the selection was created. Each row's `metadata` preserves the scope's
 provenance and settings; fitted values remain separately identified by
 `metadata.strategy_parameters` when recorded. Growing rolling traces retain the
 summary and artifact references supplied by `get_run_metrics`.

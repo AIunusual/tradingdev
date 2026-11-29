@@ -1,6 +1,6 @@
 """Read immutable training-search evidence from published optimization runs."""
 
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 from tradingdev.adapters.storage.execution_manifests import ExecutionManifestStore
 from tradingdev.adapters.storage.performance import (
@@ -37,6 +37,45 @@ if TYPE_CHECKING:
     )
 
 
+_MISSING_OBJECTIVES = "Historical search is missing recorded trial objectives"
+
+
+def _reference(
+    manifest: ExecutionManifest, bundle: PerformanceBundle, digest: str
+) -> SelectionEvidenceReference:
+    return SelectionEvidenceReference(
+        run_id=bundle.run_id,
+        manifest_hash=manifest.manifest_hash,
+        performance_sha256=digest,
+        source="trial_ledger"
+        if bundle.optimization_selection is not None
+        else "verified_historical_bundle",
+    )
+
+
+def describe_verified_selection(
+    manifest: ExecutionManifest,
+    bundle: PerformanceBundle,
+    digest: str,
+    scope: str,
+    summary: OptimizationSelection | None,
+) -> SelectionEvidence | None:
+    """Describe the scope's role using the selection verified for these bytes."""
+    if summary is None:
+        if manifest.optimization is not None:
+            return UnavailableSelectionEvidence(reason=_MISSING_OBJECTIVES)
+        if bundle.selected_train_scope is not None:
+            return UnavailableSelectionEvidence(
+                reason="No verified optimization manifest for these scopes"
+            )
+        return None
+    return AvailableSelectionEvidence(
+        scope_role=AvailableSelectionEvidence.role_for(scope, summary),
+        reference=_reference(manifest, bundle, digest),
+        summary=summary,
+    )
+
+
 class PublishedSelectionEvidence:
     """Project one archived search into a ranking summary or a page of values."""
 
@@ -52,26 +91,15 @@ class PublishedSelectionEvidence:
         digest: str,
         scope: str,
     ) -> SelectionEvidence | None:
-        if manifest.optimization is None:
-            if bundle.selected_train_scope is not None:
-                return UnavailableSelectionEvidence(
-                    reason="No verified optimization manifest for these scopes"
-                )
-            return None
         try:
-            reference, summary = self._resolve(manifest, bundle, digest)
+            summary = (
+                self._verified_summary(manifest, bundle)
+                if manifest.optimization is not None
+                else None
+            )
         except PerformanceArtifactError as exc:
             return UnavailableSelectionEvidence(reason=str(exc))
-        role: Literal["selected_test", "selected_train", "other_train"] = (
-            "selected_test"
-            if scope == summary.test_scope
-            else "selected_train"
-            if scope == summary.selected_train_scope
-            else "other_train"
-        )
-        return AvailableSelectionEvidence(
-            scope_role=role, reference=reference, summary=summary
-        )
+        return describe_verified_selection(manifest, bundle, digest, scope, summary)
 
     def page(
         self,
@@ -105,7 +133,11 @@ class PublishedSelectionEvidence:
                 "selection_evidence_unavailable",
                 f"Optimization job status is {job.get('status')}",
             )
-        reference, summary = self._resolve(manifest, bundle, digest)
+        summary = self._verified_summary(manifest, bundle)
+        if summary is None:
+            raise PerformanceArtifactError(
+                "selection_evidence_unavailable", _MISSING_OBJECTIVES
+            )
         metric_ids = tuple(dict.fromkeys((summary.objective, "sharpe_ratio")))
 
         def project(index: int) -> SelectionTrial:
@@ -150,7 +182,7 @@ class PublishedSelectionEvidence:
         ]
         assert isinstance(context, dict)
         return SelectionEvidencePage(
-            reference=reference,
+            reference=_reference(manifest, bundle, digest),
             summary=summary,
             training_execution_context=context,
             definitions={
@@ -163,9 +195,9 @@ class PublishedSelectionEvidence:
             ),
         )
 
-    def _resolve(
-        self, manifest: ExecutionManifest, bundle: PerformanceBundle, digest: str
-    ) -> tuple[SelectionEvidenceReference, OptimizationSelection]:
+    def _verified_summary(
+        self, manifest: ExecutionManifest, bundle: PerformanceBundle
+    ) -> OptimizationSelection | None:
         search = manifest.optimization
         if search is None:
             raise PerformanceArtifactError(
@@ -175,28 +207,14 @@ class PublishedSelectionEvidence:
             raise PerformanceArtifactError(
                 "selection_evidence_invalid", "Performance and manifest hashes differ"
             )
-        source: Literal["trial_ledger", "verified_historical_bundle"] = "trial_ledger"
         try:
             if bundle.optimization_selection is None:
-                source = "verified_historical_bundle"
                 observations = self._performance.load_observations(bundle.run_id)
                 PerformanceArtifacts(performance=bundle, observations=observations)
-                summary = verify_research_scopes(manifest, bundle, observations)
-            else:
-                summary = verify_optimization_selection(manifest, bundle)
+                return verify_research_scopes(manifest, bundle, observations)
+            return verify_optimization_selection(manifest, bundle)
         except (TypeError, ValueError) as exc:
             raise PerformanceArtifactError(
                 "selection_evidence_invalid",
                 f"Search cannot be verified: {exc}",
             ) from exc
-        if summary is None:
-            raise PerformanceArtifactError(
-                "selection_evidence_unavailable",
-                "Historical search is missing recorded trial objectives",
-            )
-        return SelectionEvidenceReference(
-            run_id=bundle.run_id,
-            manifest_hash=manifest.manifest_hash,
-            performance_sha256=digest,
-            source=source,
-        ), summary

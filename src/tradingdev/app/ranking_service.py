@@ -9,8 +9,11 @@ reported as skipped with the reason, never re-run and never zero-filled.
 
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
+
+from pydantic import TypeAdapter
 
 from tradingdev.adapters.storage.execution_manifests import ExecutionManifestStore
 from tradingdev.adapters.storage.filesystem import WorkspacePaths
@@ -19,13 +22,24 @@ from tradingdev.adapters.storage.performance import (
     PerformanceStore,
 )
 from tradingdev.adapters.storage.sqlite import get_sqlite_store
+from tradingdev.app.representative_service import (
+    RepresentativeService,
+    RepresentativeSourceError,
+)
 from tradingdev.app.rolling_trace_summary import query_metadata
 from tradingdev.app.selection_evidence import PublishedSelectionEvidence
 from tradingdev.domain.backtest.schemas import BacktestConfig
 from tradingdev.domain.execution import ManifestError
+from tradingdev.domain.optimization.selection import UnavailableSelectionEvidence
 from tradingdev.domain.performance.artifacts import MetricDefinitionSnapshot
 from tradingdev.domain.performance.catalog import METRIC_CATALOG
 from tradingdev.domain.ranking import Candidate, MetricDefinition, rank_candidates
+from tradingdev.domain.representatives import (
+    RepresentativeBinding,
+    RepresentativeRecord,
+    RepresentativeRef,
+    RepresentativeSelections,
+)
 from tradingdev.domain.run_candidates import (
     RunCandidate,
     build_run_candidate,
@@ -38,6 +52,46 @@ if TYPE_CHECKING:
     from tradingdev.adapters.storage.sqlite import SQLiteStore
     from tradingdev.app.ml_service import MLService
     from tradingdev.domain.ml.report import SignalRanking
+    from tradingdev.domain.optimization.selection import SelectionEvidence
+
+
+def _run_details(candidate: RunCandidate) -> dict[str, Any]:
+    result = {
+        "run_id": candidate.run_id,
+        "scope": candidate.scope,
+        "strategy_id": candidate.strategy_id,
+        "revision_id": candidate.revision_id,
+        "parameters": dict(candidate.parameters),
+        "metadata": dict(candidate.metadata),
+        "conditions": asdict(candidate.conditions),
+        "metric_source": candidate.metric_source,
+        "selection_evidence": candidate.selection_evidence.model_dump(mode="json")
+        if candidate.selection_evidence is not None
+        else None,
+    }
+    if candidate.representative is not None:
+        result["representative"] = candidate.representative.model_dump(mode="json")
+    return result
+
+
+class _MetricDefinitionMismatchError(ValueError):
+    """A saved value cannot be compared under the current metric definition."""
+
+
+def _check_definition(
+    run_id: str, scope: str, name: str, recorded: MetricDefinitionSnapshot
+) -> None:
+    current = MetricDefinitionSnapshot.model_validate(
+        asdict(METRIC_CATALOG[name])
+    ).model_dump()
+    original = recorded.model_dump()
+    differences = [key for key, value in current.items() if original.get(key) != value]
+    if differences:
+        raise _MetricDefinitionMismatchError(
+            f"{run_id} {scope}: recorded metric definition differs "
+            f"from the current catalog: {', '.join(differences)}"
+        )
+
 
 _RUN_PREFIX = "run."
 
@@ -121,6 +175,7 @@ class RankingService:
         self._store = store or get_sqlite_store(self._workspace)
         self._performance = PerformanceStore(self._workspace, self._store)
         self._selection = PublishedSelectionEvidence(self._workspace, self._store)
+        self._representatives = RepresentativeService(self._workspace, self._store)
         self._ml = ml_service
 
     def rank_candidates(
@@ -128,6 +183,7 @@ class RankingService:
         metric: str,
         *,
         runs: Sequence[tuple[str, str | None]] | None = None,
+        representatives: Sequence[RepresentativeRef] | None = None,
         dataset_id: str | None = None,
         symbol: str | None = None,
         timeframe: str | None = None,
@@ -143,7 +199,8 @@ class RankingService:
         """Rank one source, chosen by the metric id's prefix.
 
         ``signal.`` reads recorded evaluations and selects them with filters;
-        ``run.`` reads saved scopes named as ``(run_id, scope)`` pairs. The two
+        ``run.`` reads saved scopes selected by run/scope pairs or by explicit
+        representative versions. The two metric sources
         cannot share a table because they do not share a metric definition, so
         arguments belonging to the other source are refused rather than ignored:
         a half-filled table would look like a ranking of two things.
@@ -158,7 +215,7 @@ class RankingService:
             raise ValueError("limit must be an integer between 1 and 100")
         filters = (dataset_id, symbol, timeframe, horizon, feature_set, family)
         if source == "signal":
-            if runs is not None:
+            if runs is not None or representatives is not None:
                 raise ValueError(
                     "signal ranking selects recorded evaluations with filters, "
                     "not run selections"
@@ -193,9 +250,15 @@ class RankingService:
             raise ValueError(
                 "backtest ranking selects saved scopes with runs, not signal filters"
             )
-        if not runs:
+        if runs is not None and representatives is not None:
+            raise ValueError(
+                "Use either explicit runs or representative versions, not both"
+            )
+        if not runs and representatives is None:
             raise ValueError("backtest ranking requires at least one run selection")
-        result = self.rank_run_scopes(metric, runs)
+        result = self.rank_run_scopes(
+            metric, runs or (), representatives=representatives
+        )
         if result.get("success") is False:
             return result
         ranked = result["ranked"]
@@ -251,11 +314,12 @@ class RankingService:
     def rank_run_scopes(
         self,
         metric: str,
-        selections: Sequence[tuple[str, str | None]],
+        selections: Sequence[tuple[str, str | None]] = (),
         *,
+        representatives: Sequence[RepresentativeRef] | None = None,
         top_k: int | None = None,
     ) -> dict[str, Any]:
-        """Rank ``(run_id, scope)`` pairs by one stored backtest metric.
+        """Rank run/scope pairs or pinned representative versions by one stored metric.
 
         Each pair is one candidate, so several parameter sets of a single run can be
         compared side by side. A null scope selects that run's default. A pair whose
@@ -263,6 +327,17 @@ class RankingService:
         that reason; the rest are ranked.
         """
         definition = resolve_metric(metric)
+        if representatives is not None and selections:
+            raise ValueError(
+                "Use either unsaved runs or representative versions, not both"
+            )
+        refs = (
+            TypeAdapter(RepresentativeSelections).validate_python(representatives)
+            if representatives is not None
+            else []
+        )
+        if len({(r.representative_id, r.version) for r in refs}) != len(refs):
+            return _duplicate_error("duplicate representative version selection")
         requested: set[tuple[str, str | None]] = set()
         for run_id, scope in selections:
             if (run_id, scope) in requested:
@@ -271,7 +346,8 @@ class RankingService:
                 )
             requested.add((run_id, scope))
         candidates = []
-        skipped: list[dict[str, str]] = []
+        skipped: list[dict[str, Any]] = []
+        resolved_pairs: list[tuple[str, str]] = []
         for run_id, scope in selections:
             try:
                 candidate = self._load_candidate(run_id, scope, metric)
@@ -284,13 +360,69 @@ class RankingService:
                 )
                 continue
             candidates.append(candidate)
+            resolved_pairs.append((candidate.payload.run_id, candidate.payload.scope))
+
+        for ref in refs:
+            record = None
+            source_available = False
+            evidence = None
+            try:
+                resolved = self._representatives.resolve(
+                    ref.representative_id, ref.version
+                )
+                record = resolved.record
+                source_available = True
+                resolved_pairs.append((record.snapshot.run_id, record.snapshot.scope))
+                evidence = resolved.selection_evidence
+                selected = record.snapshot.performance
+                name = metric[len(_RUN_PREFIX) :]
+                if name in selected.values:
+                    _check_definition(
+                        record.snapshot.run_id,
+                        record.snapshot.scope,
+                        name,
+                        record.snapshot.definitions[name],
+                    )
+                payload = self._representative_candidate(record, evidence)
+                candidates.append(
+                    to_ranking_candidate(
+                        payload, selected.model_dump(mode="json")["values"]
+                    )
+                )
+            except (ValueError, OSError, sqlite3.Error) as exc:
+                if isinstance(exc, RepresentativeSourceError):
+                    record = exc.record
+                    evidence = record.snapshot.selection_evidence
+                    if (
+                        evidence is None
+                        and record.snapshot.manifest.optimization is not None
+                    ):
+                        evidence = UnavailableSelectionEvidence(
+                            reason="Search evidence was not recorded in this version"
+                        )
+                details: dict[str, Any] = (
+                    _run_details(self._representative_candidate(record, evidence))
+                    if record is not None
+                    else {"representative": ref.model_dump(mode="json")}
+                )
+                if isinstance(exc, _MetricDefinitionMismatchError):
+                    details["metric_unavailable_reason"] = str(exc)
+                skipped.append(
+                    {
+                        "candidate_id": (
+                            f"representative:{ref.representative_id}@{ref.version}"
+                        ),
+                        **details,
+                        "source_available": source_available,
+                        "reason": str(exc),
+                    }
+                )
 
         # An omitted scope is resolved by the run itself, so (alpha, None) and
         # (alpha, "full") can be the same measurement while looking different.
         # The check runs on resolved pairs, not on what the caller typed.
         seen_resolved: set[tuple[str, str]] = set()
-        for candidate in candidates:
-            pair = (candidate.payload.run_id, candidate.payload.scope)
+        for pair in resolved_pairs:
             if pair in seen_resolved:
                 return _duplicate_error(
                     f"duplicate selection: {pair[0]} scope {pair[1]} was selected twice"
@@ -309,25 +441,7 @@ class RankingService:
                     "rank": item.rank,
                     "tied": item.tied,
                     "value": item.value,
-                    "run_id": item.candidate.payload.run_id,
-                    "scope": item.candidate.payload.scope,
-                    "strategy_id": item.candidate.payload.strategy_id,
-                    "revision_id": item.candidate.payload.revision_id,
-                    "parameters": dict(item.candidate.payload.parameters),
-                    "metadata": dict(item.candidate.payload.metadata),
-                    "conditions": {
-                        "symbol": item.candidate.payload.conditions.symbol,
-                        "timeframe": item.candidate.payload.conditions.timeframe,
-                        "start_date": item.candidate.payload.conditions.start_date,
-                        "end_date": item.candidate.payload.conditions.end_date,
-                        "fees": item.candidate.payload.conditions.fees,
-                        "slippage": item.candidate.payload.conditions.slippage,
-                    },
-                    "metric_source": item.candidate.payload.metric_source,
-                    "selection_evidence": evidence.model_dump(mode="json")
-                    if (evidence := item.candidate.payload.selection_evidence)
-                    is not None
-                    else None,
+                    **_run_details(item.candidate.payload),
                 }
                 for item in result.ranked
             ],
@@ -337,6 +451,7 @@ class RankingService:
                     "run_id": item.candidate.payload.run_id,
                     "scope": item.candidate.payload.scope,
                     "reason": item.reason,
+                    **self._skipped_representative(item.candidate.payload, metric),
                 }
                 for item in result.skipped
             ]
@@ -347,7 +462,59 @@ class RankingService:
                 "provider versions, settings and observation periods; it does not "
                 "establish a controlled comparison. Conditions describe the run's "
                 "submitted period, not each scope's observed period.",
+                *(
+                    [
+                        "Representative selection records inclusion in comparison, not "
+                        "verified holdout status or evidence of strategy validity. "
+                        "Newer or higher-scoring experiments never replace "
+                        "a selected version."
+                    ]
+                    if refs
+                    else []
+                ),
             ],
+        }
+
+    @staticmethod
+    def _representative_candidate(
+        record: RepresentativeRecord, evidence: SelectionEvidence | None = None
+    ) -> RunCandidate:
+        snapshot = record.snapshot
+        backtest = BacktestConfig.model_validate(snapshot.manifest.config["backtest"])
+        return build_run_candidate(
+            run_id=snapshot.run_id,
+            scope=snapshot.scope,
+            strategy_id=snapshot.strategy_id,
+            revision_id=snapshot.revision_id or "",
+            parameters=snapshot.effective_parameters,
+            metadata=snapshot.performance.metadata,
+            symbol=backtest.symbol,
+            timeframe=backtest.timeframe,
+            start_date=backtest.start_date.isoformat(),
+            end_date=backtest.end_date.isoformat(),
+            fees=backtest.fees,
+            slippage=backtest.slippage,
+            metric_source="bundle",
+            selection_evidence=evidence,
+            representative=RepresentativeBinding.from_record(record),
+        )
+
+    @staticmethod
+    def _skipped_representative(candidate: RunCandidate, metric: str) -> dict[str, Any]:
+        if candidate.representative is None:
+            return {}
+        unavailable = candidate.metadata.get("unavailable")
+        reason = (
+            unavailable.get(metric[len(_RUN_PREFIX) :])
+            if isinstance(unavailable, dict)
+            else None
+        )
+        return {
+            **_run_details(candidate),
+            "source_available": True,
+            "metric_unavailable_reason": reason
+            if isinstance(reason, str) and reason
+            else "reason_not_recorded",
         }
 
     def _load_candidate(
@@ -384,18 +551,7 @@ class RankingService:
             )
         name = metric[len(_RUN_PREFIX) :]
         if name in selected.values:
-            recorded = bundle.definitions[name].model_dump()
-            current = MetricDefinitionSnapshot.model_validate(
-                asdict(METRIC_CATALOG[name])
-            ).model_dump()
-            differences = [
-                key for key, value in current.items() if recorded.get(key) != value
-            ]
-            if differences:
-                raise ValueError(
-                    f"{run_id} {resolved_scope}: recorded metric definition differs "
-                    f"from the current catalog: {', '.join(differences)}"
-                )
+            _check_definition(run_id, resolved_scope, name, bundle.definitions[name])
         manifest_hash = run.get("manifest_hash")
         if not manifest_hash:
             raise ValueError(f"{run_id}: no execution manifest recorded")
