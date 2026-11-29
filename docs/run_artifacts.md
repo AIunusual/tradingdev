@@ -18,7 +18,7 @@ schemas through `tools/list` and use the [lookup tools](#mcp-lookup).
 | Comparison membership and candidate limits | [ComparisonManifest](../src/tradingdev/domain/comparison.py) |
 | Research explanation fields and bindings | [ResearchEvidenceDraft, BoundResearchEvidence and bind_research_evidence](../src/tradingdev/domain/research_evidence.py); MCP `get_strategy_contract(section="evidence")` supplies authoring guidance |
 | Runtime table columns and record updates | [SQLiteStore](../src/tradingdev/adapters/storage/sqlite.py), [ExecutionPlanStore](../src/tradingdev/adapters/storage/execution_plans.py) and [ResearchNoteStore](../src/tradingdev/adapters/storage/research_notes.py) |
-| Publishing run files and registering artifact types | [RunPublisher](../src/tradingdev/app/run_publisher.py) and [PerformanceStore](../src/tradingdev/adapters/storage/performance.py) for run outputs. [StatisticsService._publish_artifact](../src/tradingdev/app/statistics_service.py) for derived statistics analyses. |
+| Publishing run files and registering artifact types | [RunPublisher](../src/tradingdev/app/run_publisher.py) and [PerformanceStore](../src/tradingdev/adapters/storage/performance.py) for run outputs. [StatisticsService._publish_artifact](../src/tradingdev/app/statistics_service.py) for derived statistics analyses. [PlateauStore.publish](../src/tradingdev/adapters/storage/plateau.py) registers the fixed parameter-grid JSON as `parameter_plateau`. |
 | Saved metrics, observations and reporting | [Performance Artifacts](performance_artifacts.md) and [Reports](reports.md) |
 | Representative record fields, size and version constraints | [RepresentativeRecord and RepresentativeSnapshot](../src/tradingdev/domain/representatives.py); [RepresentativeStore](../src/tradingdev/adapters/storage/representatives.py) owns their indexed SQLite versions |
 
@@ -46,6 +46,7 @@ result exists. Standard roots are resolved by
 | `execution_plans/<plan_id>/` | Saved confirmation text/HTML and approval lock; see [Execution Plans](execution_plans.md). |
 | `ml_datasets/`, `ml_feature_cache/`, `models/`, `ml_leaderboard/` | Independent [ML stores](ml_research.md#ml-research-artifacts). Under `ml_leaderboard/evaluation_series/`, `artifacts/<artifact_id>/` holds immutable Parquet series and manifests, `protected/` holds permanent cleanup markers, and `.evaluation-series.lock` serializes publication, protection and cleanup; see [Saved pointwise evaluation series](ml_research.md#saved-pointwise-evaluation-series). |
 | `reports/`, `research_archives/`, `feature_requests/` | Derived reports, notebook exports and recorded unsupported requests; see [Reports](reports.md). |
+| `analyses/plateau/` | Immutable saved parameter-grid analysis with its source evidence and fixed paging identity; see [parameter plateau analysis](parameter_plateau.md). |
 | `conversations/<export_id>/` | Fixed-version conversation HTML, JSON and manifest; see [recorded conversations](reports.md#recorded-conversations). |
 | `.conversation-clients/<conversation_id>/` | Native client state and logs used for live conversation resume, not sharing artifacts; see [Codex recording](reports.md#codex-cli-recording-adapter). The original Codex profile is also required for resume. |
 
@@ -615,6 +616,7 @@ the registered MCP schemas. Tool definitions and response models are maintained 
 | Training trials behind a ranked optimization | `get_selection_evidence` with the [ranking reference](#ranking-saved-run-scopes) |
 | Current metric definitions or saved values/comparisons | `get_metric_catalog`, `get_run_metrics`, `compare_runs` |
 | Statistical analysis of one saved run/scope | `analyze_run_statistics`; see [statistics analysis](statistics_analysis.md) |
+| Parameter stability across saved optimization trials or signal candidates | `analyze_parameter_plateau` creates the analysis and `get_parameter_plateau` reads further grid pages. See [source selection and delivery](parameter_plateau.md). |
 | Selected saved observations | `get_run_trades`, `get_run_equity`, `get_run_executions`, `get_run_account_history` |
 | Artifact metadata or original file text | `list_artifacts`, `get_artifact` |
 
@@ -667,8 +669,8 @@ A server-local path is not a public download URL.
 ### Reading Artifact Delivery
 
 `get_artifact_download(artifact_id, expected_sha256)` provides a short-lived HTTP
-URL for registered execution confirmation HTML, research report HTML and research
-archive ZIP. Obtain the identity/hash from the producer response or `get_artifact`
+URL for registered execution confirmation HTML, research report HTML, research
+archive ZIP and parameter plateau JSON. Obtain the identity/hash from the producer response or `get_artifact`
 metadata. The [response schema](../src/tradingdev/app/contracts/research.py)
 defines `ArtifactDownload`; [the tool](../src/tradingdev/mcp/tools/artifacts.py)
 provides the client-visible contract. Other artifacts, including conversation
@@ -695,7 +697,7 @@ return 403; valid capabilities whose artifact is no longer available return 404.
 
 HTML opens inline with an opaque sandbox origin; its CSP permits embedded scripts
 and downloads but blocks network connections, forms and embedding by other pages.
-ZIP uses attachment disposition. Responses use no-store, no-referrer and nosniff
+ZIP and JSON use attachment disposition. Responses use no-store, no-referrer and nosniff
 headers. These browser restrictions are not a sandbox for generated Python.
 URL issuance returns metadata only to the MCP client, without file bytes in the
 tool response or model context. The subsequent HTTP GET returns the file bytes.

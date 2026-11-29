@@ -330,7 +330,11 @@ def register(mcp: MCPServer, service: MLService) -> None:
         offset: int = 0,
         limit: int = 50,
     ) -> EvaluationSeriesReadResponse | ErrorResponse:
-        """Page artifact summaries, or one artifact's rows by artifact_id."""
+        """Page saved pointwise-series artifacts, or their rows by artifact_id.
+
+        For candidate IDs use rank_candidates with a signal metric, even without
+        saved series. Analyze selected IDs with analyze_parameter_plateau.
+        """
         limits = {
             "max_page_size": EvaluationSeriesStore.MAX_PAGE_SIZE,
             "max_export_rows": EvaluationSeriesStore.MAX_EXPORT_ROWS,

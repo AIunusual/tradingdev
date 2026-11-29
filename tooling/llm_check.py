@@ -23,6 +23,7 @@ _SCENARIOS = (
     "discovery",
     "novice_intake",
     "comparison",
+    "plateau",
     "representatives",
     "research_proposal",
     "strategy_execution_guidance",

@@ -18,6 +18,7 @@ MCP 是主要產品介面；CLI 與 dashboard 共用 application services 的執
 | [執行計畫](docs/execution_plans.md) | 確認文件、使用者決策與提交狀態 |
 | [績效產物](docs/performance_artifacts.md)、[報告](docs/reports.md) | 指標與觀察值、離線呈現及匯出契約 |
 | [單一結果統計分析](docs/statistics_analysis.md) | 已保存 run/scope 的摘要、推論限制與衍生分析檔契約 |
+| [參數平臺分析](docs/parameter_plateau.md) | 讀取已保存最佳化或訊號候選的來源條件、網格解讀與分析產物查詢 |
 | [開發指南](docs/development.md) | 開發環境、品質檢查、測試及 Git／PR 流程 |
 | [代理開發政策](AGENTS.md) | 代理修改 repository 時遵循的政策 |
 
@@ -263,8 +264,9 @@ RunService 查詢 run 與指標，ArtifactService 探索與讀取檔案。Dashbo
 PipelineResult；最佳化沒有此 pickle。讀取依保存路徑，不用目前 YAML 重建查找鍵，
 也不自動重用以前的回測。格式與查詢入口見[執行產物契約](docs/run_artifacts.md)。
 
-`ArtifactService.read_download` 透過 storage adapter 核對已登錄確認單、報告與
-研究 ZIP 的固定路徑、雜湊及實際回傳 bytes；研究封存附件也共用此讀取驗證。
+`ArtifactService.read_download` 透過 storage adapter 核對已登錄確認單、報告、
+研究 ZIP 與 `PlateauStore` 登錄之參數平臺 JSON 的固定路徑、雜湊及實際回傳 bytes；
+研究封存附件也共用此讀取驗證。
 MCP 的 `ArtifactDownloads` 負責短效網址、公開路徑設定與 HTTP 回應，簽發與下載
 皆核對檔案，不把簽章或 HTTP 細節放進 domain。完整交付與失敗語意見
 [產物交付契約](docs/run_artifacts.md#reading-artifact-delivery)。
@@ -349,7 +351,7 @@ HTML 的 ML 章節與回測證據分開呈現，不推定模型與 run 的來源
 | `domain/performance/catalog.py`、`sampling.py` | 指標定義、單位、最佳化方向與取樣適用性 |
 | `domain/performance/artifacts.py`、`adapters/storage/performance.py` | 具型別的結果範圍、定義快照與觀察值保存／核驗 |
 | `domain/benchmark.py`、`app/benchmark_service.py` | 資產類別對應的固定基準、買進持有計算與基準行情取得；報告只讀已保存基準 |
-| `domain/statistics/plateau.py` | `trials_from_metrics` 將呼叫端提供的全部參數試驗列轉為網格與有效試驗，`plateau_summary` 比較最佳試驗與鄰域平台；輸入、失敗列及缺失網格語意見模組與函式 docstring。獨立計算，不讀取 jobs／runs，尚未接入績效發布或 MCP 查詢 |
+| `domain/statistics/plateau.py` | `trials_from_metrics` 將全部參數試驗列轉為網格與有效試驗，`plateau_summary` 比較最佳試驗與鄰域平台；獨立計算，不讀取 jobs／runs。`app/plateau_sources.py` 從完整保存集合核驗來源，`app/plateau_service.py` 共用計算與固定 artifact，MCP 提供分析及續讀；來源、缺值、容量與交付見[參數平臺契約](docs/parameter_plateau.md) |
 | `domain/statistics/comparison.py` | 對齊呼叫端提供的報酬序列，以 stationary bootstrap 提供配對統計量差值推論與各序列統計量的個別區間；公開入口為 `align_returns`、`difference_interval`、`difference_interval_outcome`、`interval_table` 與 `interval_table_outcome`。各入口的回傳契約、不可用結果、區塊長度、輸入邊界與解讀限制見 `domain/statistics/comparison.py` 的模組與函式 docstring。獨立計算，不讀取 runs，尚未接入績效發布或 MCP 查詢 |
 | `domain/statistics/benchmark.py` | 由呼叫端提供的價格序列產生買進持有報酬並對其做策略迴歸比較；公開入口為 `buy_and_hold_returns` 與 `compare_to_benchmark`，結果欄位型別為 `BenchmarkComparison`。屬研究用序列分析，與 `domain/benchmark.py` 的產品基準分屬不同職責。欄位定義、與產品基準的數值差異及解讀限制見 `domain/statistics/benchmark.py` 的模組與函式 docstring。獨立計算，尚未接入績效發布或 MCP 查詢 |
 | RunService／JobService | 摘要、探索與詳細查詢；摘要大小不決定保存哪些指標 |

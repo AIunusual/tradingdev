@@ -282,9 +282,9 @@ _ML_GUIDANCE = {
         "selection history is not verified: choosing the threshold after "
         "viewing these data is in-sample selection. Labels, realised outcomes "
         "and row bookkeeping are forbidden; constant signals are unsupported. "
-        "Sweeping the threshold stores one candidate per level, each with its "
-        "level in parameters; parameter_axes covers only horizon, window and "
-        "n_quantiles, so a rule sweep is not reported as a parameter surface."
+        "Each threshold is saved in its candidate's parameters. For rule/model "
+        "grids use analyze_parameter_plateau with explicit entry_ids and numeric "
+        "axes (e.g. /threshold), including undefined levels."
     ),
     "ranking": (
         "Use rank_candidates with metric='signal.<name>' for saved signal "
