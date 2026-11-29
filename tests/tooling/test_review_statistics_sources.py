@@ -112,6 +112,7 @@ def test_shared_entry_receives_saved_contracts_only_in_the_feature_tree(
         doc,
         "src/tradingdev/app/contracts/common.py",
         "src/tradingdev/mcp/tools/runs.py",
+        "src/tradingdev/mcp/server.py",
     ):
         if path != anchor:
             _write(tmp_path, path, f"# Original {Path(path).name}\n")
@@ -142,6 +143,10 @@ def test_shared_entry_receives_saved_contracts_only_in_the_feature_tree(
     for owner in owners:
         for path in (service, doc, requirements):
             assert owner["candidate_files"][path] == (tmp_path / path).read_text()
+        if anchor == "src/tradingdev/mcp/tools/runs.py":
+            assert owner["candidate_files"]["src/tradingdev/mcp/server.py"] == (
+                "# Original server.py\n"
+            )
         assert owner["path_diffs"][anchor].endswith("+DEFAULT = False\n")
 
     (tmp_path / anchor).unlink()
@@ -162,7 +167,7 @@ def test_shared_entry_receives_saved_contracts_only_in_the_feature_tree(
         build_evidence(tmp_path, incomplete, _tree(tmp_path))
 
 
-def test_saved_statistics_cli_registration_reaches_each_review_consumer(
+def test_saved_statistics_review_consumers_receive_their_public_registrations(
     tmp_path: Path,
 ) -> None:
     _git(tmp_path, "init", "-q")
@@ -187,16 +192,31 @@ def test_saved_statistics_cli_registration_reaches_each_review_consumer(
             for key in ("FR-RES-009", "NFR-DATA-001")
         ),
     )
+    server = "src/tradingdev/mcp/server.py"
+    tools = "src/tradingdev/mcp/tools/runs.py"
+    mcp_registration = "runs.register_statistics(mcp, service)\n"
+    tool_definition = (
+        "def register_statistics(mcp, service):\n"
+        "    @mcp.tool()\n"
+        "    def analyze_run_statistics(run_id): return service.analyze(run_id)\n"
+    )
+    _write(tmp_path, server, mcp_registration)
+    _write(tmp_path, tools, tool_definition)
     _write(tmp_path, contract, "# Statistics\n")
     _write(tmp_path, cli, "DEFAULT = False\n")
     _write(tmp_path, "README.md", "# Guide\n")
     base = _tree(tmp_path)
-    _write(tmp_path, contract, "# Statistics\nUse the saved-run command.\n")
+    _write(
+        tmp_path,
+        contract,
+        "# Statistics\nUse `analyze_run_statistics` or the saved-run command.\n",
+    )
     _write(tmp_path, cli, "DEFAULT = True\n")
     _write(tmp_path, "README.md", "# Guide\nRun `tradingdev-statistics`.\n")
     _write(tmp_path, "tooling/unrelated.py", "VALUE = True\n")
     tree = _tree(tmp_path)
     _write(tmp_path, registry, "# Uncommitted metadata must never reach a reviewer.\n")
+    _write(tmp_path, server, "# Different working tree.\n")
     plan = build_review_plan(build_evidence(tmp_path, base, tree))
     plan.verify()
     batches = [_payload(prompt) for prompt in plan.prompts]
@@ -205,13 +225,24 @@ def test_saved_statistics_cli_registration_reaches_each_review_consumer(
         assert owners and all(
             batch["candidate_files"].get(registry) == registration for batch in owners
         ), anchor
+    results = [batch for batch in batches if contract in batch["assigned_paths"]]
+    assert results and all(batch["scope"] == "results" for batch in results)
+    for batch in results:
+        assert batch["candidate_files"].get(tools) == tool_definition
+        assert batch["candidate_files"].get(server) == mcp_registration
     audit = next(batch for batch in batches if batch["scope"] == "cross_scope")
     assert audit["candidate_files"][registry] == registration
     unrelated = next(
         b for b in batches if "tooling/unrelated.py" in b["assigned_paths"]
     )
     assert registry not in unrelated["candidate_files"]
+    assert server not in unrelated["candidate_files"]
+    assert server not in plan.manifest["path_owners"]
     assert registry not in plan.manifest["path_owners"]
+
+    (tmp_path / server).unlink()
+    with pytest.raises(ReviewError, match="Required source context.*mcp/server"):
+        build_evidence(tmp_path, base, _tree(tmp_path))
 
 
 def test_deleted_cli_guide_uses_its_own_git_registration(tmp_path: Path) -> None:

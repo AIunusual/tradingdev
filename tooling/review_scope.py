@@ -1682,6 +1682,7 @@ _SAVED_STATISTICS_API = (_SAVED_STATISTICS_SERVICE, _SAVED_STATISTICS_SCHEMA)
 _SAVED_STATISTICS_DOCUMENT = "docs/statistics_analysis.md"
 _STATISTICS_MODEL_TEST = "tests/e2e/test_llm_statistics.py"
 _STATISTICS_MCP = "src/tradingdev/mcp/tools/runs.py"
+_MCP_SERVER = "src/tradingdev/mcp/server.py"
 _CONTRACT_VALIDATION = "src/tradingdev/app/contracts/common.py"
 _SAVED_STATISTICS_CONTRACTS = (
     _SAVED_STATISTICS_DOCUMENT,
@@ -1691,8 +1692,8 @@ _SAVED_STATISTICS_CONTRACTS = (
 # feature entry survives, require the complete registered evidence and fail on
 # a missing dependency. A deleted anchor uses the inventory of its base tree.
 _SHARED_STATISTICS_SOURCES = {
-    _STATISTICS_MCP: (*_SAVED_STATISTICS_API, _CONTRACT_VALIDATION),
-    "src/tradingdev/mcp/server.py": (_STATISTICS_MCP, _SAVED_STATISTICS_SERVICE),
+    _STATISTICS_MCP: (*_SAVED_STATISTICS_API, _CONTRACT_VALIDATION, _MCP_SERVER),
+    _MCP_SERVER: (_STATISTICS_MCP, _SAVED_STATISTICS_SERVICE),
     "tests/mcp/test_history_contracts.py": (
         *_SAVED_STATISTICS_API,
         _STATISTICS_MCP,
@@ -1718,6 +1719,7 @@ _SOURCE_CONTEXTS: dict[str, SourceContext] = {
             _STATISTICS_CLI,
             CLI_REGISTRY,
             _STATISTICS_MCP,
+            _MCP_SERVER,
         )
     ),
     _SAVED_STATISTICS_SERVICE: SourceContext(
