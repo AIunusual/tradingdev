@@ -20,7 +20,7 @@
   ``docs/statistics_bootstrap_methods.md``；區間不是名目覆蓋率保證。
 * 「最佳參數是否落在平臺上？」→ ``plateau`` 的 ``trials_from_metrics``、
   ``plateau_summary``、``plateau_grid``。這是純網格計算，保存到 MCP／CLI 的
-  接線尚未接入。
+  接線尚未接入，相關契約選擇仍待決策。
 * 「兩條報酬序列在共同時間上是否有差異？」→ ``comparison`` 的
   ``align_returns``、``difference_interval``、``interval_table``。scalar 訊號
   指標不能代替逐點序列。

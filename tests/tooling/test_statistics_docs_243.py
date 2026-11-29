@@ -34,6 +34,7 @@ def test_package_guide_routes_research_questions_without_restating_contracts() -
         "不讀取",
         "MCP",
         "尚未接入",
+        "待決策",
         "period_pnl",
         "summarize_performance",
         "summarize_breakeven",
@@ -104,7 +105,6 @@ def test_integration_doc_maps_exact_current_main_entry_points() -> None:
         "顯著性檢定",
         "已實作",
         "尚未接入",
-        "待決策",
     )
     assert not _missing(text, required), _missing(text, required)
     for stale in ("負責人", "進度表", "sharpe_confidence_interval", "leaderboard("):

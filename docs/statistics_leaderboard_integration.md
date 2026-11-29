@@ -1,6 +1,6 @@
 # 排名結果接到統計分析：整合開發者導覽
 
-讀者是要把已保存候選接到排名與統計分析的整合開發者。本文只描述最新主線可查的接線，以及尚未接入或待決策的部分；正式欄位與錯誤碼由實作與契約維護，檔案格式留在[績效產物契約](performance_artifacts.md)，方法選擇與證據分界見[Sharpe 推論方法](statistics_bootstrap_methods.md)，單一保存 run/scope 的產品語意見[統計分析契約](statistics_analysis.md)。
+讀者是要把已保存候選接到排名與統計分析的整合開發者。本文只描述最新主線可查的接線與其適用限制；正式欄位與錯誤碼由實作與契約維護，檔案格式留在[績效產物契約](performance_artifacts.md)，方法選擇與證據分界見[Sharpe 推論方法](statistics_bootstrap_methods.md)，單一保存 run/scope 的產品語意見[統計分析契約](statistics_analysis.md)。
 
 ## 已實作於最新主線
 
@@ -16,7 +16,7 @@
 
 | 項目 | 已保存的事實 | 不能替代的事 |
 | --- | --- | --- |
-| 訊號候選 | `signal:<entry_id>`、評估 dataset 身分、指標定義與保存的 scalar 值。 | 逐點訊號／IC 序列、holdout 資格。 |
+| 訊號候選 | `signal:<entry_id>`、評估 dataset 身分與保存的 scalar 值；指標定義取自目前 signal catalog，不是歷史快照。 | 逐點訊號／IC 序列、holdout 資格。 |
 | 回測候選 | `run:<run_id>#<scope>`、策略版本、參數、交易條件與保存的績效值。 | 另一 scope 的觀測、未保存的原始序列。 |
 | fingerprint 與 `training_dataset_id` | 來源或訓練資料的紀錄身分；不足時明確為未知。 | 證明評估資料未被使用、證明跨 horizon 使用同一來源行情。 |
 | 逐點序列 | 由原評估保存的序列 artifact，附上訓練／評估範圍與可用原因。 | 由 scalar 值或名稱重算、補齊缺失歷史。 |
@@ -72,17 +72,15 @@ assert not aligned.sufficient
 
 `aligned.sufficient` 為假時，後續推論回報 `insufficient_observations` 或 `None`，並保留原因；不要把兩筆 scalar 指標湊成一條序列，也不要以最後一次重新訓練的模型預測替代原評估的 fold 預測。
 
-## 尚未接入主線
+## 適用範圍
 
-以下是純 domain 計算或相鄰產品能力，**目前沒有可呼叫的 MCP／CLI 接線**，本文不提供看似可執行的呼叫範例：
+下列 domain 能力尚未接入主線 MCP／CLI，本文不提供呼叫範例；狀態以[套件導覽](../src/tradingdev/domain/statistics/__init__.py)為準：
 
-- `plateau.trials_from_metrics`、`plateau_summary` 與 `plateau_grid`：需要明確的試驗來源與完整網格；保存到 optimization snapshot 的服務尚未接入。
-- `comparison.align_returns`、`difference_interval` 與 `interval_table`：需要兩側逐點序列與共同時間戳；保存序列的配對比較工具尚未接入。
+- `plateau` 的試驗與網格函式：需要明確試驗來源與完整網格，沒有保存 snapshot 的入口。
+- `comparison` 的對齊與區間函式：需要兩側逐點序列與共同時間戳，沒有保存序列的配對比較入口。
 - `benchmark.compare_to_benchmark`：研究用價格基準，不是產品已保存的買入持有結果。
 
-把這些標成「已接入」或引用舊文件的工具名稱，會讓讀者以為主線已經提供結果。
-
-這些能力尚未接入，其契約選擇仍待決策；本文不提出選擇或時程，也不把它們寫成可呼叫入口。
+不要把舊文件的工具名稱當成現行入口。
 
 ## 失敗路徑與讀者歸屬
 
