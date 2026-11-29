@@ -50,7 +50,7 @@ if TYPE_CHECKING:
 
 MAX_PROMPT_BYTES = 240_000
 MAX_TOTAL_PROMPT_BYTES = 3_000_000
-SCOPE_POLICY_VERSION = 15
+SCOPE_POLICY_VERSION = 16
 
 REVIEW_INSTRUCTIONS = (
     "Review documentation consistency for the supplied immutable Git change. "
@@ -185,17 +185,26 @@ def _bytes(value: str) -> int:
 
 
 def _expected_source_contexts(
-    changed_paths: Iterable[str], candidate_paths: Iterable[str]
+    changed_paths: Iterable[str],
+    candidate_paths: Iterable[str],
+    base_blob_paths: Iterable[str],
 ) -> dict[str, dict[str, Any]]:
     """Recompute required support from registered anchors, not supplied metadata."""
+    changed = set(changed_paths)
     present = set(candidate_paths)
+    previous = (present - changed) | set(base_blob_paths)
     return {
         path: {
             "version": "candidate" if path in present else "base",
             "paths": sorted(set(context.required_paths)),
         }
-        for path in sorted(changed_paths)
-        if (context := source_context_for_path(path)) is not None
+        for path in sorted(changed)
+        if (
+            context := source_context_for_path(
+                path, present if path in present else previous
+            )
+        )
+        is not None
     }
 
 
@@ -871,6 +880,11 @@ class ReviewPlan:
             set(self.manifest["changed_paths"])
             - set(self.manifest["excluded_from_content"]),
             self.manifest["candidate_tree_inventory"],
+            (
+                path
+                for batch in self.manifest["batches"]
+                for path in batch["base_file_blobs"]
+            ),
         )
         if contexts != self.manifest.get("source_contexts", {}):
             raise ReviewError("Review supporting source obligations changed.")
@@ -1117,7 +1131,9 @@ def build_review_plan(
     for path in diffs:
         if path in raw["candidate_tree_inventory"] and path not in files:
             raise ReviewError(f"Missing complete changed candidate file: {path}")
-    source_contexts = _expected_source_contexts(diffs, raw["candidate_tree_inventory"])
+    source_contexts = _expected_source_contexts(
+        diffs, raw["candidate_tree_inventory"], raw["base_file_blobs"]
+    )
     if raw.get("source_contexts", {}) != source_contexts:
         raise ReviewError("Registered supporting source provenance is inconsistent.")
     required_sources = _source_requirements(source_contexts, diffs)
