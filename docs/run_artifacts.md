@@ -721,13 +721,16 @@ the following files are independently registered under `runs/<run_id>/`:
 | --- | --- |
 | `result.json` | Numerical result projection; normal job/run responses may select only a summary. |
 | `performance.json`, `observations.json` | Complete saved metrics, definitions and observations by scope; see [Performance Artifacts](performance_artifacts.md). |
-| `statistics_analysis/<sha256-prefix>.md` | Immutable [run/scope analysis](statistics_analysis.md). The prefix is the first 16 hex characters of the file's SHA-256. |
 | `manifest.json` | Approved execution specification; single-job publication occurs at submission, child publication when saving its approved result. |
 | `config.yaml` | Inspection projection checked against the executed manifest, without reloading caller YAML. |
 | `strategy.py` | Source snapshot when a source path is available; generated source is from the selected immutable revision. |
 | `dataset_fingerprint.json` | Dataset identity and fingerprint, not a complete archive of inputs. |
 | `pipeline_result.pkl` | Dashboard cache for completed backtest/walk-forward runs, including successful backtest comparison children. |
 | `research_evidence.json` | Independently readable approved explanation when recorded; see [Research Evidence Records](#research-evidence-records). |
+
+For both background runs and direct CLI backtests, saving a [statistics analysis](statistics_analysis.md)
+of an eligible scope registers `runs/<run_id>/statistics_analysis/<sha256-prefix>.md`.
+The prefix is the first 16 hex characters of the Markdown file's SHA-256.
 
 For exact artifact type identifiers and metadata, use the [publishing references](#artifact-references)
 or `list_artifacts`/`get_artifact`; do not infer registration from file presence.
