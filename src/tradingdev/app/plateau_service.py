@@ -208,6 +208,7 @@ def _analyze(
     if len(collection.rows) > MAX_CANDIDATES:
         raise ValueError(f"Collection exceeds {MAX_CANDIDATES} candidates")
     names = list(axes)
+    omitted: dict[str, set[float]] = {}
     coordinates: dict[tuple[float, ...], dict[str, Any]] = {}
     fixed: bytes | None = None
     for row in collection.rows:
@@ -222,13 +223,9 @@ def _analyze(
             )
         selected = _axes({name: [parameters[name]] for name in names})
         point = tuple(selected[name][0] for name in names)
-        if any(
-            value not in axes[name] for name, value in zip(names, point, strict=True)
-        ):
-            raise ValueError(
-                "Saved coordinate lies outside declared axes; the complete "
-                "collection cannot be silently filtered"
-            )
+        for name, value in zip(names, point, strict=True):
+            if value not in axes[name]:
+                omitted.setdefault(name, set()).add(value)
         if point in coordinates:
             raise ValueError(
                 f"Duplicate coordinate {dict(zip(names, point, strict=True))}; "
@@ -245,6 +242,15 @@ def _analyze(
             )
         fixed = other
         coordinates[point] = row
+    if omitted:
+        details = "; ".join(
+            f"{name} ({len(levels)} missing): {sorted(levels)[:20]}"
+            for name, levels in omitted.items()
+        )
+        raise ValueError(
+            "Saved coordinate lies outside declared axes. Add the listed levels "
+            f"(first 20 missing per axis) and retry with the same collection: {details}"
+        )
     rows = [
         {"params": dict(zip(names, point, strict=True)), "metric": row["value"]}
         for point, row in coordinates.items()

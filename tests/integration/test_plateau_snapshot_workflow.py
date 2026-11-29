@@ -18,7 +18,7 @@ def test_plateau_survives_stdio_restart_without_experiments() -> None:
     with temporary_mcp_workspace() as workspace:
         paths = WorkspacePaths(workspace.workspace)
         sql = SQLiteStore(paths)
-        ids = _record(paths, [0.5, None, 0.6])
+        _record(paths, [0.5, None, 0.6])
 
         async def create() -> dict[str, Any]:
             async with workspace.connect() as client:
@@ -33,6 +33,20 @@ def test_plateau_survives_stdio_restart_without_experiments() -> None:
                 assert description and "rank_candidates" in description
                 assert "rank_candidates" in {tool.name for tool in tools}
                 assert "analyze_parameter_plateau" in description
+                board = await client.call("rank_candidates", metric="signal.ic_mean")
+                assert board["n_ranked"] == 2 and board["n_skipped"] == 1
+                ids = [row["entry_id"] for row in board["ranked"] + board["skipped"]]
+                levels = sorted(
+                    row["parameters"]["threshold"] for row in board["ranked"]
+                )
+                missing = await client.call(
+                    "analyze_parameter_plateau",
+                    metric="signal.ic_mean",
+                    axes={"/threshold": levels},
+                    entry_ids=ids,
+                )
+                assert not missing["success"]
+                assert "/threshold (1 missing): [2.0]" in missing["error"]
                 result = await client.call(
                     "analyze_parameter_plateau",
                     metric="signal.ic_mean",

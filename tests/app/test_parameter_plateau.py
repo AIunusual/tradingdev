@@ -68,6 +68,13 @@ def test_middle_undefined_keeps_its_axis(tmp_path: Path) -> None:
         "available",
     ]
     assert result["cells"]["items"][1]["value"] is None
+    omitted = service.analyze(
+        metric="signal.ic_mean",
+        axes={"/threshold": [10, 30]},
+        entry_ids=["0", "1", "2"],
+    )
+    assert not omitted["success"]
+    assert "/threshold" in omitted["error"] and "20" in omitted["error"]
 
 
 @pytest.fixture

@@ -67,6 +67,9 @@ numeric distance for categories. Every varying parameter must be declared, while
 non-axis parameters remain fixed. Duplicate coordinates are rejected with source
 identities for explicit selection; there is no hidden averaging or winner picking.
 An unknown axis is refused with a bounded list of exact saved coordinate names.
+If the declared levels omit saved coordinates, the error reports the missing count
+and up to 20 saved levels per axis. Add them and retry with the same selection to
+discover any remaining omissions, including levels whose metrics are undefined.
 Run parameters always use JSON pointers, even a parameter named `window`; bare
 `horizon`, `window` and `n_quantiles` denote only signal-evaluation settings.
 
