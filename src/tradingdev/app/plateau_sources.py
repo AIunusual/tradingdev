@@ -147,12 +147,16 @@ def signal_collection(
             "Selected entries are unavailable; read saved candidate identities again"
         )
     entries = [by_id[identity] for identity in sorted(entry_ids)]
-    if len({entry.model_id for entry in entries if entry.model_id}) > 1 and any(
-        not entry.training_dataset_id for entry in entries
+    training_datasets = {entry.training_dataset_id for entry in entries}
+    model_ids = {entry.model_id for entry in entries if entry.model_id}
+    if (len(model_ids) > 1 or len(training_datasets) > 1) and any(
+        not identity.strip() for identity in training_datasets
     ):
         raise ValueError(
-            "Distinct saved models require a shared known training dataset"
+            "Missing saved training dataset ID; cannot verify a shared source"
         )
+    if len(training_datasets) > 1:
+        raise ValueError("Selected signal candidates have different training datasets")
     datasets = MLDatasetStore(workspace.ml_datasets)
     manifests: dict[str, dict[str, Any]] = {}
     conditions: list[bytes] = []
@@ -181,7 +185,6 @@ def signal_collection(
                         entry.family,
                         _method_condition(entry),
                         entry.producer_source.value,
-                        entry.training_dataset_id,
                     ],
                 }
             )

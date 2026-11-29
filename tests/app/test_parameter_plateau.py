@@ -482,13 +482,24 @@ def test_evaluation_window_requires_consistent_saved_signals(
     assert service.analyze(**request)["success"]
 
 
-def test_model_sweep_needs_shared_training_evidence(collection: Collection) -> None:
+@pytest.mark.parametrize(
+    ("training_ids", "error"),
+    [
+        (("", ""), "Missing saved training dataset"),
+        (("train-a", ""), "Missing saved training dataset"),
+        (("train-a", "train-b"), "different training datasets"),
+        (("train-a", "train-a"), None),
+    ],
+)
+def test_model_sweep_needs_shared_training_evidence(
+    collection: Collection, training_ids: tuple[str, str], error: str | None
+) -> None:
     from tradingdev.domain.ml.leaderboard import ProducerSource
 
     workspace, _, service = collection
     ids = _record(workspace, [0.5, 0.6], parameter="n_estimators")
     store = LeaderboardStore(workspace.ml_leaderboard)
-    for entry in store.entries():
+    for entry, training_id in zip(store.entries(), training_ids, strict=True):
         store.record(
             replace(
                 entry,
@@ -497,14 +508,17 @@ def test_model_sweep_needs_shared_training_evidence(collection: Collection) -> N
                 method_family="ml_model",
                 method_name="fitted",
                 model_id="model-" + entry.entry_id,
+                training_dataset_id=training_id,
             )
         )
-    refused = service.analyze(
+    result = service.analyze(
         metric="signal.ic_mean",
         axes={"/n_estimators": [1, 2]},
         entry_ids=[f"fitted-{i}" for i in ids],
     )
-    assert not refused["success"] and "training dataset" in refused["error"]
+    assert result["success"] is (error is None), result
+    if error is not None:
+        assert error in result["error"]
 
 
 def _dataset(
