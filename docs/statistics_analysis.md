@@ -27,11 +27,11 @@ MCP 用戶端可從工具清單中讀取 `analyze_run_statistics.outputSchema`�
 - 本金取自 `scope.observations.init_cash`，mode 取自 `scope.performance.mode`；
   `frequency`、`periods_per_year`、`risk_free_rate` 與 `return_std_ddof` 取自該 scope
   的 `metadata.settings`，不使用目前政策預設。缺少 frequency 或 risk-free rate 時，
-  需要這些值的摘要與推論回報 unavailable；缺少 annualization 時，描述摘要仍可計算，
-  但 Sharpe 類結果回報 `missing_annualization`。`return_std_ddof` 可為 `null`：
-  歷史設定缺值時不補現行預設，描述摘要仍回傳，但 `sharpe_ratio`、
-  `return_information_ratio` 與其相依推論都回報 `unsupported_return_std_ddof`，
-  不以 ddof=1 的既有算法冒充歷史口徑。
+  需要這些值的摘要與推論回報 unavailable。若日報酬計算的其他條件成立，但缺少年化設定，
+  描述摘要仍可計算，Sharpe 類結果回報 `missing_annualization`。`return_std_ddof` 可為 `null`：
+  對有本金與有效年化設定的 signal 範圍，報酬標準差自由度須為整數 1；
+  缺值或不符時，`sharpe_ratio`、`return_information_ratio` 與相依推論回報
+  `unsupported_return_std_ddof`，其他描述摘要仍可查詢。
 - signal 模式要求 observations 有正且有限的 `init_cash`；volume 模式的累積 P&L
   沒有本金基準，所有報酬型結果回報 `not_applicable`。trial scope 必須以相同 mode、
   本金、frequency、annualization、risk-free rate 與報酬標準差自由度（`return_std_ddof`）

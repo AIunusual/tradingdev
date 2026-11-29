@@ -134,8 +134,8 @@ _NEXT = {
         "a verified raw attempt count."
     ),
     "trial_basis_differs": (
-        "Recompute the analysis with one consistent set of mode, capital, "
-        "frequency and annualization settings."
+        "Inspect the frozen mode, capital, frequency, annualization, risk-free "
+        "rate and return_std_ddof of the training trials; all must agree."
     ),
     "unsupported_return_std_ddof": (
         "Use the recorded ddof=1 return basis or define a matching inference method."
@@ -390,7 +390,11 @@ class StatisticsService:
             "marked_trades": _trade_record(result.marked_trades),
             "unavailable": dict(result.unavailable),
         }
-        if settings.return_std_ddof != 1:
+        if (
+            settings.mode == "signal"
+            and settings.periods_per_year is not None
+            and settings.return_std_ddof != 1
+        ):
             for name in ("sharpe_ratio", "return_information_ratio"):
                 record["unavailable"][name] = "unsupported_return_std_ddof"
                 record[name] = None
@@ -606,7 +610,7 @@ class StatisticsService:
         trial_sharpes: list[float] = []
         for trial_id in trial_ids:
             trial = self._history.select_scope(loaded, trial_id)
-            if not _same_trial_basis(trial, settings):
+            if _read_settings(trial) != settings:
                 return _unavailable("trial_basis_differs", source, trial_id), None
             observations = trial.observations
             if observations.timestamps is None or not observations.timestamps:
@@ -833,22 +837,6 @@ def _gap_reason(timestamps: list[str], frequency: str) -> str | None:
     parsed = parsed.as_unit("ns")
     deltas = parsed[1:].astype("int64") - parsed[:-1].astype("int64")
     return None if bool((deltas == duration).all()) else "observation_gap_unsupported"
-
-
-def _same_trial_basis(trial: LoadedHistoryScope, settings: _Settings) -> bool:
-    if (
-        trial.performance.mode != settings.mode
-        or trial.observations.init_cash != settings.init_cash
-    ):
-        return False
-    raw = trial.performance.metadata.get("settings")
-    trial_settings = raw if isinstance(raw, dict) else {}
-    return (
-        trial_settings.get("frequency") == settings.frequency
-        and trial_settings.get("periods_per_year") == settings.periods_per_year
-        and trial_settings.get("risk_free_rate") == settings.risk_free_rate
-        and trial_settings.get("return_std_ddof") == settings.return_std_ddof
-    )
 
 
 def _source_hash(loaded: LoadedHistoryRun, scope: LoadedHistoryScope) -> str:

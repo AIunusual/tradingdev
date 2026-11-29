@@ -102,6 +102,7 @@ def _publish(
     settings: dict[str, Any] | None = None,
     optimization: bool = False,
     trial_count: int = 3,
+    trial_settings: dict[str, dict[str, Any]] | None = None,
     summary: bool = False,
     trial_skip_days: dict[str, int] | None = None,
     trial_missing_timestamps: set[str] | None = None,
@@ -212,7 +213,7 @@ def _publish(
                 "trial_index": trial_index,
                 "metadata": {
                     "execution_context": config["backtest"],
-                    "settings": frozen,
+                    "settings": (trial_settings or {}).get(name, frozen),
                 },
             }
         )
@@ -598,6 +599,39 @@ def test_overflowing_dsr_hurdle_preserves_probabilities_and_artifact(
     assert guidance.source in content and guidance.next_step in content
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("return_std_ddof", True),
+        ("return_std_ddof", 1.0),
+        ("risk_free_rate", False),
+        ("periods_per_year", True),
+    ],
+)
+def test_dsr_uses_the_validated_settings_of_every_trial(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+    field: str,
+    value: float | bool,
+) -> None:
+    workspace, store, service = storage
+    basis = _settings(periods_per_year=1.0)
+    trial = "trial/0/train"
+    _publish(
+        workspace,
+        store,
+        optimization=True,
+        settings=basis,
+        trial_settings={trial: {**basis, field: value}},
+    )
+    result = StatisticsAnalysisResponse.model_validate(
+        service.analyze("run", "trial/1/train")
+    )
+    assert result.inference.psr.status == "available"
+    problem = result.inference.dsr.unavailable
+    assert problem is not None and problem.reason == "trial_basis_differs"
+    assert problem.detail == trial
+
+
 def test_single_trial_identifies_why_sharpe_dispersion_is_absent(
     storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
 ) -> None:
@@ -648,18 +682,31 @@ def test_null_risk_free_rate_reports_unavailable_without_crashing(
     assert response.breakeven.status == "available"
 
 
-@pytest.mark.parametrize("ddof", [None, 0])
-def test_non_ddof_one_hides_both_return_ratios(
+@pytest.mark.parametrize(
+    ("mode", "periods", "ddof", "reason"),
+    [
+        ("signal", 365.0, None, "unsupported_return_std_ddof"),
+        ("signal", 365.0, 0, "unsupported_return_std_ddof"),
+        ("volume", 365.0, None, "not_applicable"),
+        ("signal", None, None, "missing_annualization"),
+    ],
+)
+def test_unavailable_return_ratios_report_the_applicable_basis(
     storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+    mode: str,
+    periods: float | None,
     ddof: int | None,
+    reason: str,
 ) -> None:
     workspace, store, service = storage
-    settings = _settings()
+    settings = _settings(
+        periods_per_year=periods, capital=None if mode == "volume" else 1000.0
+    )
     if ddof is None:
         settings.pop("return_std_ddof")
     else:
         settings["return_std_ddof"] = ddof
-    _publish(workspace, store, settings=settings)
+    _publish(workspace, store, settings=settings, mode=mode)
     response = StatisticsAnalysisResponse.model_validate(service.analyze("run"))
     result = response.summary.result
     assert result is not None
@@ -667,8 +714,10 @@ def test_non_ddof_one_hides_both_return_ratios(
     assert result["return_information_ratio"] is None
     unavailable = result["unavailable"]
     assert isinstance(unavailable, dict)
-    assert unavailable["sharpe_ratio"] == "unsupported_return_std_ddof"
-    assert unavailable["return_information_ratio"] == "unsupported_return_std_ddof"
+    assert unavailable["sharpe_ratio"] == reason
+    assert unavailable["return_information_ratio"] == reason
+    assert response.inference.psr.unavailable is not None
+    assert response.inference.psr.unavailable.reason == reason
 
 
 def test_weekly_cadence_does_not_produce_daily_inference(
