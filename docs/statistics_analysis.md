@@ -33,7 +33,8 @@ MCP 用戶端可從工具清單中讀取 `analyze_run_statistics.outputSchema`�
   不以 ddof=1 的既有算法冒充歷史口徑。
 - signal 模式要求 observations 有正且有限的 `init_cash`；volume 模式的累積 P&L
   沒有本金基準，所有報酬型結果回報 `not_applicable`。trial scope 必須以相同 mode、
-  本金、frequency、annualization 與 risk-free rate 才可進入 DSR 母體。
+  本金、frequency、annualization、risk-free rate 與報酬標準差自由度（`return_std_ddof`）
+  才可進入 DSR 母體。
 
 ## 計算語意
 
@@ -55,8 +56,9 @@ MCP 用戶端可從工具清單中讀取 `analyze_run_statistics.outputSchema`�
 ## 推論與不可用語意
 
 每個推論各自回報方法、有效觀察數、頻率、執行設定、來源與演算法版本。bootstrap
-另記錄抽樣設定。確切參數以回覆的 `config` 與 `result` 為準；公式、樣本下限與
-不可用條件見 [Sharpe 推論函式](../src/tradingdev/domain/statistics/sharpe.py)。
+另記錄抽樣設定。確切參數以回覆的 `config` 與 `result` 為準。區間、PSR 和 DSR 的公式、
+樣本下限與不可用條件分別見 [sharpe.py](../src/tradingdev/domain/statistics/sharpe.py) 中的
+`sharpe_interval_outcome`、`probabilistic_sharpe_ratio` 與 `deflated_sharpe_ratio`。
 
 | 推論 | 解讀限制 |
 | --- | --- |
