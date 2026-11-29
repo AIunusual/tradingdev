@@ -486,6 +486,7 @@ HTML 報告，方便交給同仁閱讀。自動診斷依固定規則提供提示
 | 比較兩次實驗 | 「比較這兩次回測的損益與回撤，說明差異與比較限制。」 |
 | 排名已保存回測 | 「用 Sharpe 排名剛才保存的回測 scope，不要重跑，並說明比較限制。」 |
 | 固定跨實驗的策略代表 | 「把這次完整回測選為『BTC 研究』中這個策略的代表；以後新增較高分的實驗也先保持這份選擇。」 |
+| 分析單一保存結果 | 「用已保存的這組結果做統計分析，告訴我哪些推論不可用及原因。」 |
 | 檢查實際設定 | 「這次回測用了哪個策略版本、參數與成本？」 |
 | 找指定參數的交易 | 「找出短均線 12 期、長均線 29 期的歷史結果，查看每筆進出場、數量與費用。」 |
 | 開啟完整報告 | 「為這兩次回測產生離線 HTML 報告，保留完整交易表並加入你的研究評語。」 |
@@ -512,6 +513,8 @@ HTML 報告，方便交給同仁閱讀。自動診斷依固定規則提供提示
   週線、月線等粗於日頻的資料不提供年化及日／月損益統計。
 - Volume 模式沒有初始資金基準，應查看金額損益、成交量與回撤金額。
   交易數、勝率等交易統計只計算已平倉交易。
+- 分析已保存的結果時，系統沿用該次回測的設定。即使資料有缺口、樣本太短或
+  缺少完整搜尋紀錄，仍可查看能計算的摘要，以及各項推論不可用的原因。
 - Walk-forward 摘要是各測試區間的統計分布，不能當成整段期間的單一績效；
   比較時可要求逐區間查看。最佳化則應確認查看的是訓練或樣本外測試結果。
 
@@ -717,7 +720,7 @@ HTML 報告位於 `reports/`，可分享的研究 ZIP 位於 `research_archives/
 只使用可信來源的工作區與模型檔案。升級 Python 或 ML 套件後，舊模型可能無法載入，
 請在新環境重新訓練；相容性與保存方式見[ML 研究產物](docs/ml_research.md#ml-research-artifacts)。
 
-MCP 與報告 CLI `tradingdev-report` 的 `--workspace` 優先於環境變數
+MCP、`tradingdev-report` 與 `tradingdev-statistics` 的 `--workspace` 優先於環境變數
 `TRADINGDEV_WORKSPACE`；兩者都未設定時，使用啟動目錄下的 `workspace/`。
 回測 CLI 與 Dashboard 使用同一環境變數及預設目錄，但沒有 `--workspace` 參數。
 每次開新終端機時，請重新設定環境變數，或在自己的 shell 設定中保存它。
@@ -814,6 +817,25 @@ uv run --locked tradingdev-report --workspace /absolute/path/to/tradingdev-works
 候選，可加 `--ml-allow-mixed`，報告會標明限制。用 `--ml-require-verified-baseline`
 要求原始行情基線通過驗證，混合展示時也適用。評估列一致性可另看報告的核對結果。
 詳見[報告選項與比較規則](docs/reports.md#composable-offline-reports)。
+
+### 分析已保存的單一結果
+
+從終端機讀取已保存的回測並另存 Markdown 分析檔：
+
+```bash
+uv run --locked tradingdev-statistics \
+  --workspace /absolute/path/to/tradingdev-workspace \
+  --run-id YOUR_RUN_ID \
+  --save-artifact
+```
+
+命令輸出 JSON，沿用已保存的資料與設定。省略 `--save-artifact` 可只看結果。
+預設分析該 run 的預設範圍，也可指定個別回測，例如 `--scope trial/1/train`。
+若預設是 walk-forward 彙總 `test_summary`，請從 `available_scopes` 選一個有原始觀察值的範圍重試；
+清單為空時改選其他 run。
+
+腳本可用結束碼 1 判斷整體查詢失敗。結束碼 0 時，個別指標仍可能無法計算；
+原因與結果的讀法見[統計分析契約](docs/statistics_analysis.md)。
 
 ### 從終端機操作研究筆記
 

@@ -15,10 +15,10 @@ from tooling.context_budget import audit_environment, json_size, tool_context_re
 # Maintenance budgets, not model token limits or a client compatibility promise.
 BUDGETS = {
     "instructions": 11000,
-    # Includes explicit representative create/read/revise tools and version-pinned
-    # run selections. Detailed lifecycle guidance stays in get_ml_contract.
-    "model_tools": 80000,
-    "initial_total": 91000,
+    # Includes representative lifecycle tools, pinned run selections and the
+    # saved-run statistics entry. Detailed statistics semantics use outputSchema.
+    "model_tools": 81000,
+    "initial_total": 92000,
     "strategy_section": 16000,
     "indicator_reference": 10000,
     "discovery_response": 20000,

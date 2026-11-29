@@ -76,6 +76,8 @@ _MUTATING_HINTS = {
     "cancel_job": (False, True, True, False),
     "record_feature_request": (False, False, False, False),
     "generate_report": (False, False, True, False),
+    # Optional derived artifact write; identical input reuses one artifact.
+    "analyze_run_statistics": (False, False, True, False),
     "save_research_note": (False, True, False, False),
     "create_strategy_representative": (False, False, False, False),
     "revise_strategy_representative": (False, True, False, False),
