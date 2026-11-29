@@ -8,6 +8,7 @@ responsibility registry cannot hide new content.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -1350,6 +1351,8 @@ _STATISTICS_ARCHITECTURE_REFERENCE = (
 _TEST_DESIGN_REFERENCE = ("docs/development.md", "測試設計與精簡")
 _SAVED_STATISTICS_SERVICE = "src/tradingdev/app/statistics_service.py"
 _SAVED_STATISTICS_SCHEMA = "src/tradingdev/app/contracts/statistics.py"
+CLI_REGISTRY = "pyproject.toml"
+_STATISTICS_COMMAND = re.compile(r"(?<![\w-])tradingdev-statistics(?![\w-])", re.ASCII)
 _STATISTICS_CLI = "src/tradingdev/adapters/cli/statistics.py"
 _SAVED_STATISTICS_CONTEXT = BehaviorContext(
     frozenset({"FR-RES-009", "NFR-DATA-001"}),
@@ -1713,6 +1716,7 @@ _SOURCE_CONTEXTS: dict[str, SourceContext] = {
             _CONTRACT_VALIDATION,
             _STATISTICS_MODEL_TEST,
             _STATISTICS_CLI,
+            CLI_REGISTRY,
             _STATISTICS_MCP,
         )
     ),
@@ -1722,7 +1726,7 @@ _SOURCE_CONTEXTS: dict[str, SourceContext] = {
     _SAVED_STATISTICS_SCHEMA: SourceContext(
         (_SAVED_STATISTICS_SERVICE, _CONTRACT_VALIDATION)
     ),
-    _STATISTICS_CLI: SourceContext(_SAVED_STATISTICS_API),
+    _STATISTICS_CLI: SourceContext((*_SAVED_STATISTICS_API, CLI_REGISTRY)),
     "tests/app/test_statistics_analysis.py": SourceContext(
         _SAVED_STATISTICS_API + _SAVED_STATISTICS_INPUTS
     ),
@@ -1783,8 +1787,23 @@ _SOURCE_CONTEXTS: dict[str, SourceContext] = {
 }
 
 
+def _mentions_statistics_command(diff: str) -> bool:
+    """Match original Markdown lines, excluding Git headers and line markers."""
+    in_hunk = False
+    for line in diff.split("\n"):
+        if line.startswith("@@ "):
+            in_hunk = True
+        elif (
+            in_hunk
+            and line.startswith((" ", "+", "-"))
+            and _STATISTICS_COMMAND.search(line[1:])
+        ):
+            return True
+    return False
+
+
 def source_context_for_path(
-    path: str, tree_paths: Collection[str] = ()
+    path: str, tree_paths: Collection[str] = (), *, diff: str = ""
 ) -> SourceContext | None:
     """Return exact registered sources without inferring new responsibilities."""
     normalized = PurePosixPath(path)
@@ -1802,6 +1821,9 @@ def source_context_for_path(
     ):
         required = context.required_paths if context is not None else ()
         return SourceContext((*required, *shared, *_SAVED_STATISTICS_CONTRACTS))
+    if path.endswith(".md") and _mentions_statistics_command(diff):
+        required = context.required_paths if context else ()
+        return SourceContext(tuple(dict.fromkeys((*required, CLI_REGISTRY))))
     return context
 
 
