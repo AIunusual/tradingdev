@@ -93,10 +93,10 @@ def register(mcp: MCPServer, service: RepresentativeService) -> None:
         offset: PageOffset = 0,
         limit: PageLimit = 20,
     ) -> RepresentativeRead | RepresentativeList | ErrorResponse:
-        """Read current/explicit historical version by ID, or page current choices.
+        """Read current/historical versions by ID, or page current choices by group.
 
-        run_id lists all historical references for retention; follow next_offset.
-        Missing sources keep snapshots but cannot rank. Never reselect on reads.
+        To rank saved representatives, pass their IDs and versions to rank_candidates
+        via representatives. run_id pages all historical references for retention.
         """
         return TypeAdapter(
             RepresentativeRead | RepresentativeList | ErrorResponse
