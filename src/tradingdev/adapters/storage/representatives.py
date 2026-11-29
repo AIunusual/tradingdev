@@ -71,7 +71,10 @@ class RepresentativeStore:
 
     @staticmethod
     def _decode(row: Row) -> RepresentativeRecord:
-        content = row["document"].encode("utf-8")
+        document = row["document"]
+        if not isinstance(document, str):
+            raise ValueError("Representative snapshot must contain JSON text")
+        content = document.encode("utf-8")
         if hashlib.sha256(content).hexdigest() != row["sha256"]:
             raise ValueError("Representative snapshot checksum differs")
         record = RepresentativeRecord.model_validate_json(content)
@@ -91,6 +94,9 @@ class RepresentativeStore:
     def load(
         self, representative_id: str, version: int | None = None
     ) -> RepresentativeRecord:
+        if version is not None and version > 2**63 - 1:
+            # SQLite INTEGER cannot contain this version.
+            raise ValueError("Representative version not found")
         with closing(self.store.connect()) as conn:
             conn.execute("begin")
             if version is None:
@@ -185,17 +191,25 @@ class RepresentativeStore:
     def page(
         self, *, group_id: str | None, run_id: str | None, offset: int, limit: int
     ) -> tuple[list[RepresentativeRecord], int]:
-        # A run filter includes ALL historical references for retention decisions.
-        where = "where (? is null or h.group_id=?) and " + (
-            "v.run_id=?" if run_id is not None else "v.version=h.version"
-        )
-        args: tuple[object, ...] = (group_id, group_id) + (
-            (run_id,) if run_id is not None else ()
-        )
+        if run_id is not None:
+            records = []
+            total = 0
+            for record in self._history():
+                if record.snapshot.run_id != run_id or (
+                    group_id is not None and record.group_id != group_id
+                ):
+                    continue
+                if offset <= total < offset + limit:
+                    records.append(record)
+                total += 1
+            return records, total
+
         query = (
             " from representative_versions v join representative_heads h "
-            "using(representative_id) " + where
+            "using(representative_id) where v.version=h.version "
+            "and (? is null or h.group_id=?)"
         )
+        args = (group_id, group_id)
         with closing(self.store.connect()) as conn:
             conn.execute("begin")
             self._check_heads(conn)
@@ -204,26 +218,28 @@ class RepresentativeStore:
                 "select v.*, h.group_id, h.strategy_id"
                 + query
                 + " order by v.representative_id,v.version desc limit ? offset ?",
-                (*args, limit, offset),
+                (*args, limit, min(offset, total)),
             ).fetchall()
         return [self._decode(row) for row in rows], total
 
-    def revisions(self, strategy_id: str) -> Iterator[RepresentativeRecord]:
-        """Retain every revision, including superseded or missing sources."""
+    def _history(self) -> Iterator[RepresentativeRecord]:
+        """Verify before filtering: a damaged index can conceal a reference."""
         with closing(self.store.connect()) as conn:
             conn.execute("begin")
             self._check_heads(conn)
             rows = conn.execute(
                 "select v.*, h.group_id, h.strategy_id from representative_versions v "
                 "left join representative_heads h using(representative_id) "
-                "order by v.representative_id,v.version"
+                "order by v.representative_id,v.version desc"
             )
-            # Verify before filtering; an index cannot prove that a damaged record
-            # belongs elsewhere. Stream snapshots to avoid retaining them all.
             for row in rows:
-                record = self._decode(row)
-                if record.snapshot.strategy_id == strategy_id:
-                    yield record
+                yield self._decode(row)
+
+    def revisions(self, strategy_id: str) -> Iterator[RepresentativeRecord]:
+        """Retain every revision, including superseded or missing sources."""
+        for record in self._history():
+            if record.snapshot.strategy_id == strategy_id:
+                yield record
 
 
 class RepresentativeSources:

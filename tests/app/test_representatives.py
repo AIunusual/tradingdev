@@ -240,6 +240,53 @@ def test_unknown_scope_and_corrupt_snapshot_fail_closed(
     assert historical["success"] is False and "checksum" in historical["error"]
 
 
+def test_run_reference_lookup_rejects_a_hidden_historical_reference(
+    storage: tuple[WorkspacePaths, SQLiteStore, RepresentativeService],
+) -> None:
+    workspace, store, service = storage
+    for run_id in ("A", "B"):
+        publish_representative_run(workspace, store, run_id)
+    identity = service.create("group", "A", "full")["representative_id"]
+    assert service.revise(identity, 1, "B", "full")["version"] == 2
+    with store.connection() as conn:
+        conn.execute("update representative_versions set run_id='B' where version=1")
+    result = service.get(run_id="A")
+    assert result["success"] is False and "index" in result["error"]
+    assert service.get(identity, 2)["source_available"] is True
+
+
+def test_out_of_range_reads_keep_missing_version_and_empty_page_semantics(
+    storage: tuple[WorkspacePaths, SQLiteStore, RepresentativeService],
+) -> None:
+    workspace, store, service = storage
+    publish_representative_run(workspace, store, "A")
+    identity = service.create("group", "A", "full")["representative_id"]
+    too_large = 2**63
+    missing = service.get(identity, too_large)
+    assert missing["success"] is False and "not found" in missing["error"]
+    for page in (
+        service.get(group_id="group", offset=too_large),
+        service.get(run_id="A", offset=too_large),
+    ):
+        assert (
+            page["total"] == 1 and page["items"] == [] and page["next_offset"] is None
+        )
+
+
+def test_non_text_snapshot_is_reported_as_corrupt(
+    storage: tuple[WorkspacePaths, SQLiteStore, RepresentativeService],
+) -> None:
+    workspace, store, service = storage
+    publish_representative_run(workspace, store, "A")
+    identity = service.create("group", "A", "full")["representative_id"]
+    with store.connection() as conn:
+        conn.execute(
+            "update representative_versions set document=cast(document as blob)"
+        )
+    result = service.get(identity, 1)
+    assert result["success"] is False and "text" in result["error"]
+
+
 def test_fold_summary_is_refused_but_numbered_fold_scopes_are_selectable(
     storage: tuple[WorkspacePaths, SQLiteStore, RepresentativeService],
 ) -> None:

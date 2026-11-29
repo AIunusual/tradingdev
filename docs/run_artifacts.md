@@ -878,7 +878,9 @@ Concurrent revisions from the same version have one winner; stale writers must
 reread. `get` reads the current choice or an explicit historical version after a
 restart. `get(group_id=...)` pages current representatives;
 `get(run_id=...)` pages every version referencing that run, including superseded
-choices. The formal models above define bounds; over-capacity snapshots fail
+choices. This retention lookup verifies the stored history before filtering. If a
+damaged record prevents it from establishing the references, the lookup fails.
+The formal models above define bounds; over-capacity snapshots fail
 without publishing a selection.
 
 MCP exposes these operations as `create_strategy_representative`,
