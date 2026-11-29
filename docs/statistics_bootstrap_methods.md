@@ -9,7 +9,7 @@
 | 年化 Sharpe 的不確定性有多大？ | `sharpe_interval_outcome` | 用 stationary bootstrap 保留區塊內的先後順序，區塊長度同時看報酬與平方報酬的相依；上下界是重抽樣分配的 percentile，以線性插值取得。 | 不保證名目覆蓋率；體制切換或極強持續性下，重抽樣可能低估變異。平方根年化不消除序列相依或複利影響。 |
 | 真實 Sharpe 高於某門檻的機率？ | `probabilistic_sharpe_ratio` | 以 iid 漸近變異數納入偏度與厚尾，門檻由呼叫端明示。 | 變異數沒有序列相關項；相關報酬會讓機率失真。此函式不估計有效樣本數。 |
 | 最好的一組是否只是多次挑選的結果？ | `deflated_sharpe_ratio` | 以搜尋的試驗數與試驗 Sharpe 離散度提高門檻，再算 PSR。 | 假設試驗彼此獨立；真實網格高度相關，修正方向未知。它不是選樣偏差已被消除的證明。 |
-| 兩條序列的差額是否可分辨？ | `difference_interval` / `difference_interval_outcome` | 先對齊共同時間戳，再由配對差值本身估計區塊長度，並用同一組抽樣索引重抽兩側。 | p 值由同一組 percentile 分位數反推，不是獨立的顯著性檢定；不處理多重比較。 |
+| 兩條序列的差額是否可分辨？ | `difference_interval` / `difference_interval_outcome` | 先對齊共同 index 標籤（保存時間序列時即 UTC 時間戳），再由配對差值本身估計區塊長度，並用同一組抽樣索引重抽兩側。 | p 值由同一組 percentile 分位數反推，不是獨立的顯著性檢定；不處理多重比較。 |
 | 只是描述這段期間嗎？ | `summarize_performance` | 期間損益描述 std 用 `ddof=0`，Sharpe 的樣本 std 用 `ddof=1`。 | 兩者用途不同，不可互換；描述標準差不是區間推論。 |
 
 是否能把配對 bootstrap 套到兩個已保存候選，是方法問題而不是排名問題：需要兩側逐點
