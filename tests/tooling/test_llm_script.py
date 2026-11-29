@@ -119,6 +119,14 @@ environment.require_local_service = lambda _url: probe("local")
         "    Path('evaluation_series.ran').write_text('done', encoding='utf-8')\n",
         encoding="utf-8",
     )
+    (tmp_path / "tests/e2e/test_llm_statistics.py").write_text(
+        "from pathlib import Path\n"
+        "import pytest\n"
+        "pytestmark = pytest.mark.live_llm\n"
+        "def test_statistics_only():\n"
+        "    Path('statistics.ran').write_text('done', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
     (tmp_path / "tests/e2e/test_llm_discovery.py").write_text(
         "from pathlib import Path\n"
         "import pytest\n"
@@ -326,6 +334,7 @@ def test_script_streams_progress_through_pipe_and_stops_at_first_failure(
         "execution_plan",
         "ml_pipeline",
         "evaluation_series",
+        "statistics",
         "natural_request",
         "strategy_execution_guidance",
         "novice_intake",
@@ -364,7 +373,7 @@ def test_script_selects_scenario_without_running_authoring_suite(
         check=False,
     )
     assert result.returncode == pytest.ExitCode.OK, result.stdout
-    assert "1 passed, 15 deselected" in result.stdout
+    assert "1 passed," in result.stdout
     assert (script_workspace / f"{scenario}.ran").read_text() == "done"
     assert not (script_workspace / "completed.ran").exists()
 

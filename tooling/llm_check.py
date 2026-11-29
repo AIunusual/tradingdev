@@ -18,6 +18,7 @@ _SCENARIOS = (
     "execution_plans",
     "ml",
     "evaluation_series",
+    "statistics",
     "automatic_walk_forward",
     "discovery",
     "novice_intake",

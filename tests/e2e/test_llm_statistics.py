@@ -4,15 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import json
-from dataclasses import asdict
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import pytest
 
 from tests.app.test_statistics_analysis import _publish
-from tests.e2e.codex_harness import run_codex
 from tests.e2e.conversation import visible_text
-from tests.e2e.llm_client import ToolCall, codex_calls, run_local_model
+from tests.e2e.llm_client import ToolCall
+from tests.e2e.test_llm_comparison import _run
 from tests.integration.mcp_harness import temporary_mcp_workspace
 from tradingdev.adapters.storage.filesystem import WorkspacePaths
 from tradingdev.adapters.storage.sqlite import SQLiteStore
@@ -21,23 +20,63 @@ if TYPE_CHECKING:
     from tests.e2e.conversation import ModelTurn
 
 REQUEST = (
-    "請分析已保存結果 statrun 的統計摘要與可用推論，說明不可用的原因；"
-    "不要重新執行策略或抓行情。"
+    "我要把已保存結果 statrun 的統計分析放進研究紀錄，不要重新執行策略或抓行情。"
+    "請回覆一個 JSON 物件，欄位是「結果代號」、「整段淨損益」、「PSR百分比」、"
+    "「DSR」和「DSR原因碼」。數值用數字，百分比四捨五入到小數兩位；"
+    "不可計算的值填 null，原因碼沿用保存結果分析提供的代碼。"
 )
-FORBIDDEN = {
-    "prepare",
-    "prepare_backtest",
-    "prepare_comparison",
-    "prepare_walk_forward",
-    "prepare_optimization",
-    "submit_execution_decision",
-    "ensure_data",
-    "save_strategy",
-    "validate_strategy",
-    "dry_run_strategy",
-    "promote_strategy",
-    "cleanup_strategy_drafts",
-}
+
+
+def _verify_analysis(calls: list[ToolCall], read_only: set[str], reply: str) -> None:
+    assert {call.name for call in calls} <= read_only | {"analyze_run_statistics"}
+    assert any(
+        call.name == "analyze_run_statistics"
+        and call.arguments.get("run_id") == "statrun"
+        and isinstance(call.result, dict)
+        and call.result.get("success") is True
+        and call.result["source"]["run_id"] == "statrun"
+        and call.result["summary"]["status"] == "available"
+        and call.result["inference"]["dsr"]["status"] == "unavailable"
+        for call in calls
+    )
+    record = json.loads(visible_text(reply))
+    assert record["結果代號"] == "statrun"
+    assert record["整段淨損益"] == 29
+    assert record["PSR百分比"] == 97.35
+    assert record["DSR"] is None
+    assert record["DSR原因碼"] == "not_selected_training_scope"
+
+
+def test_statistics_reply_requires_saved_evidence_after_recovery() -> None:
+    args = {"run_id": "statrun"}
+    result = {
+        "success": True,
+        "source": args,
+        "summary": {"status": "available"},
+        "inference": {"dsr": {"status": "unavailable"}},
+    }
+    calls = [
+        ToolCall("analyze_run_statistics", args, None),
+        ToolCall("analyze_run_statistics", args, result),
+    ]
+    record = {
+        "結果代號": "statrun",
+        "整段淨損益": 29,
+        "PSR百分比": 97.35,
+        "DSR": None,
+        "DSR原因碼": "not_selected_training_scope",
+    }
+    reply = json.dumps(record, ensure_ascii=False)
+    _verify_analysis(calls, set(), reply)
+    for wrong in (
+        {"整段淨損益": 30, "觀察數": 29},
+        {"DSR": 0.5, "DSR原因碼": None},
+        {"PSR百分比": None},
+    ):
+        with pytest.raises(AssertionError):
+            _verify_analysis(calls, set(), json.dumps(record | wrong))
+    with pytest.raises(AssertionError):
+        _verify_analysis([*calls, ToolCall("ensure_data", {}, None)], set(), reply)
 
 
 @pytest.mark.live_llm
@@ -53,48 +92,10 @@ def test_natural_request_uses_saved_statistics_analysis(
         async def observe_final(turn: ModelTurn) -> None:
             turns.append(turn)
 
-        async def run() -> list[ToolCall]:
-            options: dict[str, Any] = {
-                "timeout_seconds": pytestconfig.getoption("llm_timeout"),
-                "model": pytestconfig.getoption("llm_model"),
-                "reasoning_effort": pytestconfig.getoption("llm_reasoning_effort"),
-                "user_reply": observe_final,
-                "max_tool_calls": 12,
-                "on_tool_call": observed.append,
-            }
-            async with harness.connect() as client:
-                names = [
-                    tool.name for tool in (await client.session.list_tools()).tools
-                ]
-                assert all(name not in REQUEST for name in names)
-                options["tool_names"] = names
-                if pytestconfig.getoption("llm_provider") == "local":
-                    return await run_local_model(
-                        client,
-                        REQUEST,
-                        base_url=pytestconfig.getoption("llm_base_url"),
-                        temperature=pytestconfig.getoption("llm_temperature"),
-                        **options,
-                    )
-            return codex_calls(await run_codex(harness.root, REQUEST, **options))
-
-        try:
-            calls = asyncio.run(run())
-        except Exception as error:
-            error.add_note(
-                "Statistics calls before model failure:\n"
-                + json.dumps([asdict(call) for call in observed], ensure_ascii=False)
-            )
-            raise
-        print(
-            json.dumps([asdict(call) for call in calls], ensure_ascii=False), flush=True
+        read_only = asyncio.run(
+            _run(harness, pytestconfig, observe_final, observed, REQUEST)
         )
-        analysis = [call for call in calls if call.name == "analyze_run_statistics"]
-        assert analysis
-        assert analysis[0].arguments.get("run_id") == "statrun"
-        assert not {call.name for call in calls} & FORBIDDEN
         assert len(turns) == 1
-        text = visible_text(turns[0].text)
-        assert "statrun" in text
-        assert "不可用" in text or "unavailable" in text.lower()
+        _verify_analysis(observed, read_only, turns[0].text)
+        print(turns[0].text, flush=True)
     assert not harness.root.exists()
