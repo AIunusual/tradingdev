@@ -484,7 +484,11 @@ def verify_candidate(
             str(documentation_timeout_seconds),
         ]
         if review_series is not None:
-            command.extend(["--review-series", review_series])
+            # Candidate Git objects are disposable. Evidence belongs to the
+            # checkout that requested the check, including linked worktrees.
+            command.extend(
+                ["--review-series", review_series, "--receipt-repo", str(Path.cwd())]
+            )
         if max_evidence_bytes is not None:
             print(
                 f"Documentation evidence budget: {max_evidence_bytes} bytes", flush=True

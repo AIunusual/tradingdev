@@ -84,12 +84,12 @@ class BatchHistory:
 
 
 @contextmanager
-def batch_attempt(series: str | None) -> Iterator[BatchHistory]:
+def batch_attempt(series: str | None, owner: Path) -> Iterator[BatchHistory]:
     if series is None:
         yield BatchHistory(None)
         return
     filename = hashlib.sha256(series.encode()).hexdigest() + ".json"
-    path = receipts.receipt_directory(Path.cwd()) / "review-batches" / filename
+    path = receipts.receipt_directory(owner) / "review-batches" / filename
     path.parent.mkdir(parents=True, exist_ok=True)
     lock = FileLock(str(path.with_suffix(".lock")), timeout=0)
     try:

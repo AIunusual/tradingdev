@@ -404,6 +404,7 @@ def review(
     max_prompt_bytes: int | None = None,
     max_total_prompt_bytes: int | None = None,
     review_series: str | None = None,
+    receipt_repo: Path | None = None,
 ) -> None:
     """Reject incomplete reviews; propagate ProcessCleanupError to retain evidence."""
     if (
@@ -412,7 +413,7 @@ def review(
         or timeout_seconds <= 0
     ):
         raise ReviewError("Review timeout must be finite and positive.")
-    with batch_attempt(review_series) as history:
+    with batch_attempt(review_series, receipt_repo or repo or Path.cwd()) as history:
         plan = prepare_review(
             base,
             tree,
@@ -609,6 +610,7 @@ def main() -> int:
     parser.add_argument("--tree")
     parser.add_argument("--list-scopes", action="store_true")
     parser.add_argument("--review-series", help=argparse.SUPPRESS)
+    parser.add_argument("--receipt-repo", type=Path, help=argparse.SUPPRESS)
     parser.add_argument(
         "--plan-only",
         action="store_true",
@@ -654,6 +656,7 @@ def main() -> int:
             repo=args.repo,
             timeout_seconds=args.timeout_seconds,
             review_series=args.review_series,
+            receipt_repo=args.receipt_repo,
             max_evidence_bytes=args.max_evidence_bytes,
             **options,
         )

@@ -1166,9 +1166,10 @@ def test_invalid_attempt_cannot_restore_old_scope_success(
     repository: tuple[Path, str, str], fake_codex: Path, monkeypatch: MonkeyPatch
 ) -> None:
     repo, base, tree = repository
-    monkeypatch.chdir(repo)
+    monkeypatch.chdir(fake_codex.parent)
     _use_small_batches(monkeypatch, file_count=2)
     review_docs.review(base, tree, repo=repo, review_series="receipt")
+    assert any((repo / ".git/tradingdev-checks/review-batches").glob("*.json"))
     assert len(_records(fake_codex)) == 3
     monkeypatch.setenv("REVIEW_FAKE_MODE", "malformed")
     with pytest.raises(review_docs.ReviewError, match="Batch 3/3"):
@@ -1185,22 +1186,22 @@ def test_concurrent_review_cannot_read_or_replace_in_progress_evidence(
     repo, _, tree = repository
     monkeypatch.chdir(repo)
     key = "a" * 64
-    with review_batches.batch_attempt("same PR") as first:
+    with review_batches.batch_attempt("same PR", repo) as first:
         with (
             pytest.raises(
                 review_docs.ReviewError, match="Another documentation review"
             ),
-            review_batches.batch_attempt("same PR"),
+            review_batches.batch_attempt("same PR", repo),
         ):
             pytest.fail("Second writer acquired the same review series")
         first.save("reviewer", {key: tree})
     with (
         pytest.raises(KeyboardInterrupt),
-        review_batches.batch_attempt("same PR") as retry,
+        review_batches.batch_attempt("same PR", repo) as retry,
     ):
         assert retry.matches("reviewer") == {key: tree}
         raise KeyboardInterrupt
-    with review_batches.batch_attempt("same PR") as after_interrupt:
+    with review_batches.batch_attempt("same PR", repo) as after_interrupt:
         assert after_interrupt.matches("reviewer") == {}
 
 
