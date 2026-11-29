@@ -198,6 +198,12 @@ def _ranking(block: dict[str, Any]) -> str:
     positions = {
         scope_id: index for index, scope_id in enumerate(ranking["ranked_scope_ids"], 1)
     }
+    if block.get("schema_version", 1) >= 3:
+        ranks = ranking["rank_by_scope_id"]
+        rank_heading = "名次"
+    else:
+        ranks = positions
+        rank_heading = "排序位置"
     skipped = {item["scope_id"]: item["reason"] for item in ranking["skipped"]}
     ordered = sorted(
         enumerate(block["scopes"]),
@@ -209,7 +215,7 @@ def _ranking(block: dict[str, Any]) -> str:
         scope_id = scope["scope_id"]
         rows.append(
             "<tr><td>"
-            + str(positions.get(scope_id, "未排名"))
+            + escape(ranks[scope_id] if scope_id in positions else "未排名")
             + "</td><th>"
             + _candidate_name(scope, index)
             + "</th>"
@@ -233,9 +239,9 @@ def _ranking(block: dict[str, Any]) -> str:
             if not positions
             else ""
         )
-        + "<p class='muted'>排序位置依保存的排序順序；同分先後不代表顯著差異。"
+        + "<p class='muted'>表格依保存的順序列出候選；同分先後不代表顯著差異。"
         "未排名列仍保留原座標，不能將其兩側候選視為相鄰設定。</p>"
-        "<div class='scroll'><table><thead><tr><th>排序位置</th>"
+        f"<div class='scroll'><table><thead><tr><th>{rank_heading}</th>"
         "<th>候選／Entry ID</th><th>horizon</th><th>window</th><th>n_quantiles</th>"
         "<th>排序值</th><th>狀態／保存原因</th></tr></thead><tbody>"
         + "".join(rows)

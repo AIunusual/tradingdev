@@ -271,7 +271,7 @@ a held-out evaluation. Results expose `producer_source` separately from a
 caller-declared `model_id` label, including when no record is saved. Recording,
 legacy-source handling and candidate replacement are defined in the
 [artifact contract](ml_research.md#recorded-signal-evaluations).
-`leaderboard` ranks only a metric with a declared direction. A signal ranking also
+`rank_candidates` ranks only a metric with a declared direction. A signal ranking also
 requires, by default, only matching measurement contexts; its optional `dataset_id`
 filter selects a verified dataset version and checks that recorded data context
 matches its manifest; differences in evaluation settings still require compatible
@@ -283,16 +283,40 @@ incompatible contexts and must not be presented as a controlled comparison. Reta
 `caveats`, skipped entries and candidate counts when interpreting the winner;
 trying more candidates increases selection bias.
 
-The same tool ranks saved backtest scopes. The metric id selects the source: a
-bare name or `signal.<metric>` ranks recorded evaluations, while `run.<metric>`
-ranks saved scopes and requires `runs` as a list of selection objects, for example
+Discovery starts from `get_ml_contract.ranking`: `tool` names the only ranking
+entry point, and `sources` separates the two candidate kinds. Signal ids,
+directions, units and full definition text are generated from the formal signal
+catalog and travel in the MCP response, so a client needs no repository access
+to interpret them; run ids are not copied into this menu, because
+`get_metric_catalog(mode=None)` is their source of truth and the caller prepends
+`run.` to a run metric ID. A request must name its source: a bare, empty or unknown prefix is
+refused with the two valid forms and pointers to `get_ml_contract.ranking.sources`
+for signal metrics and `get_metric_catalog` for run metrics. The former `leaderboard` tool is
+removed with no compatibility alias, and `get_ml_contract.leaderboard_metrics`
+is replaced by `get_ml_contract.ranking.sources` (signal metrics) plus
+`get_metric_catalog` (run metrics); existing clients must call `rank_candidates`
+and qualify every metric id with `signal.` or `run.`.
+Python callers that used `MLService.leaderboard_page` can page recorded signal
+evaluations with `MLService.rank_signal_candidates("ic_mean", ...)`.
+This signal-only method takes the bare metric name.
+
+`ranking.representatives` supplies the create/read/revise tools and capacity bounds;
+`guidance.representatives` explains explicit choice, historical versions and recovery
+without requiring repository access. The complete persistence and source contract
+is [strategy representatives](run_artifacts.md#ranking-saved-run-scopes).
+
+The same tool ranks saved backtest scopes. `signal.<metric>` ranks recorded
+evaluations, while `run.<metric>`
+ranks saved scopes using `runs` as a list of selection objects, for example
 `runs=[{"run_id":"example","scope":"full"}]`. An omitted or null `scope` selects
 that run's default. The Python library uses tuples instead, as described in
 [the run-ranking contract](run_artifacts.md#ranking-saved-run-scopes).
-The response reports the qualified id, so
-`metric="ic_mean"` comes back as `metric="signal.ic_mean"`; the submitted spelling
-is not echoed. The two argument sets are exclusive: a signal ranking refuses
-`runs`, and a run ranking refuses `dataset_id`, `symbol`, `timeframe`, `horizon`,
+Alternatively, pass `representatives=[{"representative_id":"...","version":1}]`
+from `get_strategy_representatives`. Each version is fixed explicitly; it never
+means latest or highest scoring. `runs` and `representatives` cannot be combined.
+The response reports the same source-qualified id, so
+`metric="signal.ic_mean"` comes back unchanged. The two argument sets are exclusive: a signal ranking refuses
+`runs` or `representatives`, and a run ranking refuses `dataset_id`, `symbol`, `timeframe`, `horizon`,
 `feature_set`, `family`, and signal ranking options, including
 `require_verified_baseline=True`, because one call ranks one source. Selecting the same measurement twice is refused as `duplicate_selections`,
 in two layers. Identical requested pairs are refused before anything is loaded;
@@ -302,19 +326,20 @@ that cannot be loaded is skipped before that second comparison, so two spellings
 an unloadable scope appear as two skipped rows; neither is ranked. A run row carries
 `run_id`, `scope`, the trading conditions its manifest recorded, `metric_source`,
 the stored value and `selection_evidence` for applicable optimization runs.
-`context`, `families`, `parameter_axes` and `market_comparison` are `null` —
-present but not applicable, because a named selection has no evaluation context or
-method mix to report. An empty value would read as measured-and-nothing, which is a
-different claim. Every row reports `source`, and one response never mixes the two: a
-signal metric and a backtest metric share no definition, so they share no column.
+The response-level `context`, `families`, `parameter_axes` and `market_comparison`
+fields are `null` on a run ranking — present but not applicable, because a named
+selection has no evaluation context or method mix to report. An empty value would
+read as measured-and-nothing, which is a different claim. Every row reports
+`source`, and one response never mixes the two: a signal metric and a backtest
+metric share no definition, so they share no column.
 The run-ranking semantics — saved scope parameters and metadata, manifest-level
 conditions, definition checks, optimization evidence and fold-summary skips — are in
 [the run-ranking contract](run_artifacts.md#ranking-saved-run-scopes).
 
-MCP `leaderboard` accepts `offset=0` and `limit=20` (1–100); it does not accept
+MCP `rank_candidates` accepts `offset=0` and `limit=20` (1–100); it does not accept
 `top_k`. For recorded evaluations the complete filtered candidate set is compared
 and ranked before paging; to rank saved backtest scopes instead, pass
-`run.<metric>` with explicit `runs` selections, and those scopes are ordered by the
+`run.<metric>` with explicit `runs` or representative-version selections, and those scopes are ordered by the
 same rules. `ranked` and `skipped` each return at most `limit` entries at the same
 offset; `n_ranked` and `n_skipped` describe their complete counts. Follow the
 shared `next_offset` until `null`, even if one list has no entries on a page. A run
@@ -946,7 +971,7 @@ accept arbitrary method declarations or signal arrays.
 
 The family is identity, not a measurement condition, so it stays out of
 `EvaluationContext`: rules and models measured on one dataset remain comparable,
-which is the point of putting them in one table. `leaderboard` reports a
+which is the point of putting them in one table. `rank_candidates` reports a
 `families` count for the candidates its filters selected, including ones it could
 not rank, and appends a caveat when more than one family is present. Family
 labels do not establish selection history or out-of-sample validity.
@@ -1025,22 +1050,24 @@ legitimately contain a key of the same name, and merging would silently
 overwrite one of them. `parameters` retains the model artifact settings or
 caller-declared method settings, distinguished by `method_family`.
 `metadata.producer_source` preserves the stored origin, including `unknown`,
-without consulting the current model registry. The ML report block uses schema 2
-and records `metadata.raw_market_version`; `null` means the entry has no saved raw
+without consulting the current model registry. The ML report block
+records `metadata.raw_market_version`; `null` means the entry has no saved raw
 evidence binding. Non-finite scores become `null`, as in leaderboard storage,
-while absent metric keys remain absent. `ml_report_block` collects the whole candidate set,
-including candidates that failed to rank, with block-level definitions, the
-observed parameter axes, the skipped rows and their coordinates, and the ranking
-caveats. It accepts the complete candidate list and a ranking metric, computing
-the ranking and selection caveats together from those candidates rather than
-accepting an independent or truncated ranking. `alpha` sets the family-wise
-significance level. Duplicate entry IDs raise `ValueError`. Comparability uses
-the leaderboard rules: settings must match by default; pass
+while absent metric keys remain absent.
+
+The report ranks the full set of selected entry IDs. Every saved metric on those
+entries must have a catalog definition. MCP can still rank by a known metric
+when another saved metric is unknown. For report-eligible selections and the same
+ranking settings, both give the same ranks (including ties), reasons for skipped
+candidates and caveats. MCP paging only limits the rows in a response.
+The report keeps metric definitions, parameter axes and the coordinates of
+skipped candidates. Duplicate IDs, unknown IDs and selections over the report
+limit are rejected. Both surfaces use a fixed `alpha` of 0.05.
+Candidates must have comparable settings by default. Pass
 `allow_parameter_axes=True` for a surface, which still requires one research
 identity and one dataset version per horizon. `allow_mixed=True` permits
 otherwise incompatible candidates and adds a caveat when their settings fail
-the comparison rules. The application freezes the separate `market_comparison`
-verdict in the report and renders both checks.
+the comparison rules. The report preserves the separate `market_comparison` verdict.
 
 Signal metric definitions now carry the two fields a portfolio metric definition
 already had, `modes` and `requires_annualization`, so one definition shape
@@ -1054,7 +1081,7 @@ leaderboard rows do not store definition snapshots; they are not historical
 producer definitions recovered from those rows. Report selection, presentation
 and snapshot publication are defined in [Reports](reports.md#composable-offline-reports).
 
-`leaderboard(dataset_id=...)` verifies and selects one immutable dataset
+`rank_candidates(metric="signal.ic_mean", dataset_id=...)` verifies and selects one immutable dataset
 version, so models on it can be compared separately from rebuilt versions.
 Records must match its manifest's data context and row count; unknown or invalid
 IDs fail. Other filters combine with this selector. Different IC windows or

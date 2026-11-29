@@ -309,50 +309,10 @@ def build_evidence(
     # Explicit context can supply text outside automatic selection. If changed,
     # it also needs an owner and its exact diff; do not still label it excluded.
     relevant = sorted(set(relevant) | (all_context & set(changed)))
-    source_contexts: dict[str, dict[str, str | list[str]]] = {}
-    source_paths: dict[str, set[str]] = {"candidate": set(), "base": set()}
-    for anchor in relevant:
-        profile = source_context_for_path(anchor)
-        if profile is None:
-            continue
-        version = "candidate" if anchor in entries else "base"
-        source_entries = entries if version == "candidate" else base_entries
-        if anchor not in source_entries:
-            raise ReviewError(f"Registered changed source has no Git entry: {anchor}")
-        paths = sorted(set(profile.required_paths))
-        for path in paths:
-            relative = Path(path)
-            if (
-                not path
-                or relative.is_absolute()
-                or ".." in relative.parts
-                or relative.as_posix() != path
-                or relative.parts[0] in {"workspace", ".git", ".venv"}
-                or path not in source_entries
-                or source_entries[path][:2]
-                not in {("100644", "blob"), ("100755", "blob")}
-            ):
-                raise ReviewError(
-                    f"Required source context for {anchor!r} must name a regular "
-                    f"non-runtime file in the {version} Git tree: {path!r}"
-                )
-        source_contexts[anchor] = {"version": version, "paths": paths}
-        source_paths[version].update(paths)
     candidate_files = {
         path: _text_blob(repo, candidate_tree, path, entries[path])
-        for path in sorted(
-            docs
-            | context
-            | all_context
-            | source_paths["candidate"]
-            | (set(relevant) & files)
-        )
+        for path in sorted(docs | context | all_context | (set(relevant) & files))
     }
-    base_source_files = {
-        path: _text_blob(repo, base_tree, path, base_entries[path])
-        for path in sorted(source_paths["base"])
-    }
-    base_evidence_paths = (set(relevant) & base_entries.keys()) | source_paths["base"]
     # Force textual diffs only after validating both sides. Git attributes must
     # not hide selected source changes behind a "Binary files differ" marker.
     for path in relevant:
@@ -374,6 +334,44 @@ def build_evidence(
         )
         for path in relevant
     }
+    source_contexts: dict[str, dict[str, str | list[str]]] = {}
+    source_paths: dict[str, set[str]] = {"candidate": set(), "base": set()}
+    for anchor in relevant:
+        version = "candidate" if anchor in entries else "base"
+        source_entries = entries if version == "candidate" else base_entries
+        profile = source_context_for_path(
+            anchor, source_entries, diff=path_diffs[anchor]
+        )
+        if profile is None:
+            continue
+        if anchor not in source_entries:
+            raise ReviewError(f"Registered changed source has no Git entry: {anchor}")
+        paths = sorted(set(profile.required_paths))
+        for path in paths:
+            relative = Path(path)
+            if (
+                not path
+                or relative.is_absolute()
+                or ".." in relative.parts
+                or relative.as_posix() != path
+                or relative.parts[0] in {"workspace", ".git", ".venv"}
+                or path not in source_entries
+                or source_entries[path][:2]
+                not in {("100644", "blob"), ("100755", "blob")}
+            ):
+                raise ReviewError(
+                    f"Required source context for {anchor!r} must name a regular "
+                    f"non-runtime file in the {version} Git tree: {path!r}"
+                )
+        source_contexts[anchor] = {"version": version, "paths": paths}
+        source_paths[version].update(paths)
+    for path in sorted(source_paths["candidate"] - candidate_files.keys()):
+        candidate_files[path] = _text_blob(repo, candidate_tree, path, entries[path])
+    base_source_files = {
+        path: _text_blob(repo, base_tree, path, base_entries[path])
+        for path in sorted(source_paths["base"])
+    }
+    base_evidence_paths = (set(relevant) & base_entries.keys()) | source_paths["base"]
     excluded = sorted(set(changed) - set(relevant))
     evidence = {
         "base_tree": base_tree,

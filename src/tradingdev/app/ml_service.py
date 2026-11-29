@@ -27,6 +27,7 @@ from tradingdev.app.ml_surface import (
     validate_dataset_context,
 )
 from tradingdev.app.ml_training import MLTrainingService
+from tradingdev.app.ranking_service import MAX_SIGNAL_SELECTION, RankingSelectionError
 from tradingdev.domain.data.cache import DataIdentity
 from tradingdev.domain.data.crawlers.registry import describe_sources
 from tradingdev.domain.data.schemas import DataConfig, MarketDataRequest
@@ -43,7 +44,12 @@ from tradingdev.domain.ml.evaluation import (
     strata_statistics,
 )
 from tradingdev.domain.ml.evaluation.artifacts import strata_records
-from tradingdev.domain.ml.evaluation.catalog import summarize_signal_metrics
+from tradingdev.domain.ml.evaluation.catalog import (
+    SIGNAL_METRIC_CATALOG,
+    definition_snapshot,
+    report_visibility,
+    summarize_signal_metrics,
+)
 from tradingdev.domain.ml.evaluation.performance import (
     periods_per_year,
     return_metrics,
@@ -97,7 +103,13 @@ from tradingdev.domain.ml.registry import (
     LeaderboardStore,
     ModelArtifactStore,
 )
-from tradingdev.domain.ml.report import ML_SAMPLE_PROVENANCE_NOTE
+from tradingdev.domain.ml.report import (
+    ML_SAMPLE_PROVENANCE_NOTE,
+    RankedSignal,
+    SignalRanking,
+    SkippedSignal,
+    source_hash,
+)
 from tradingdev.domain.ml.rolling_gen import (
     get_rolling_scheme,
     rolling_scheme_names,
@@ -108,6 +120,10 @@ from tradingdev.domain.ml.validation import (
     validation_scheme_names,
 )
 from tradingdev.domain.performance.sampling import bar_duration_ns
+from tradingdev.domain.representatives import (
+    MAX_REPRESENTATIVE_BYTES,
+    MAX_REPRESENTATIVE_SELECTIONS,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -266,83 +282,141 @@ _ML_GUIDANCE = {
         "selection history is not verified: choosing the threshold after "
         "viewing these data is in-sample selection. Labels, realised outcomes "
         "and row bookkeeping are forbidden; constant signals are unsupported. "
-        "Sweeping the threshold stores one candidate per level, each with its "
-        "level in parameters; parameter_axes covers only horizon, window and "
-        "n_quantiles. For saved threshold/model-parameter stability, use "
-        "analyze_parameter_plateau with explicit entry_ids and numeric axes "
-        "such as /threshold; never rebuild a grid from ranked pages alone."
+        "Each threshold is saved in its candidate's parameters. For rule/model "
+        "grids use analyze_parameter_plateau with explicit entry_ids and numeric "
+        "axes (e.g. /threshold), including undefined levels."
     ),
     "ranking": (
-        "The metric id selects the source. A bare name or signal.<metric> "
-        "ranks recorded evaluations; run.<metric> ranks saved backtest scopes "
-        "and requires runs as a list of objects with run_id and scope; "
-        "an omitted or null scope means "
-        "that run's default. A run row carries run_id, scope, the trading "
-        "conditions its manifest recorded, metric_source and the stored value; "
-        "context, families and parameter_axes are null, because a named "
-        "selection has no evaluation context or method mix to report. "
-        "Run rows retain the selected scope's saved parameters and metadata: "
-        "simple and walk-forward scopes contain constructor parameters including "
-        "captured defaults; optimization scopes contain trial overrides, not a "
-        "reconstructed constructor. Recorded fitted values stay in "
-        "metadata.strategy_parameters. Conditions describe the run's submitted "
-        "manifest, while metadata.observations describes the scope's observed "
-        "period. Saved metric definitions must match the current catalog or the "
-        "candidate is skipped. Provider package versions and settings can still "
-        "differ, so ordering is conditional, not a controlled comparison. Read "
-        "get_run_metrics for full scope evidence and saved definitions, and "
-        "get_metric_catalog for run metric names and directions (this contract "
-        "lists signal metrics only). An aggregate fold summary cannot be ranked, "
-        "so a walk-forward run's default test_summary is skipped; name a numbered "
-        "fold. "
-        "record=True replaces the same candidate/settings/dataset/context only "
-        "within its producer_source. Different sources coexist, count as separate "
-        "candidates and never upgrade old unknown records. "
-        "leaderboard metrics have declared directions; never assume higher is "
-        "better. On a signal ranking, filter by dataset_id to compare one "
-        "verified dataset version; the other filters, allow_mixed and "
-        "allow_parameter_axes apply only there. A run ranking refuses those "
-        "arguments and a signal "
-        "ranking refuses runs, because one call ranks one source. "
-        "On a signal ranking, each row reports its declared method_family: "
-        "ml_model (fitted, "
-        "parameters copied from the artifact), rule (hand-set, parameters "
-        "declared by the caller) or other (other/unknown construction). A table "
-        "may mix them and counts each family; labels alone do not establish "
-        "equal evidence. Inspect provenance and pass family to "
-        "rank one kind. It also reports the window, horizon and n_quantiles it "
-        "was measured under, the candidate's saved settings and its "
-        "signal_fingerprint; "
-        "comparing that fingerprint with a fresh signal shows whether a re-run "
-        "reproduced the recorded signal. A model row also carries "
-        "training_dataset_id, empty when unknown: equality with dataset_id means "
-        "the score is in-sample when the model produced the signal, and inequality "
-        "proves nothing. allow_mixed permits incompatible "
-        "contexts but does not make them comparable; allow_parameter_axes "
-        "relaxes window, horizon and n_quantiles within the saved identity. "
-        "Cross-horizon market_comparison checks the saved raw baseline and "
-        "evaluation rows separately. Each reports verified, mismatch or unknown "
-        "with reasons. require_verified_baseline=True requires verified raw "
-        "evidence, even with allow_mixed=True. Equal inputs can still produce "
-        "different evaluation rows or label endpoints. A candidate with no finite "
-        "score is still recorded, and "
-        "its skipped row carries its window, horizon and n_quantiles, so the "
-        "grid keeps the point where it failed instead of joining its "
-        "neighbours. Ranking and selection caveats cover all candidates, even "
-        "when only one page is returned; a winner is not a profit guarantee."
+        "Use rank_candidates with metric='signal.<name>' for saved signal "
+        "evaluations selected by dataset_id, symbol, timeframe, horizon, "
+        "feature_set and family, or metric='run.<name>' with "
+        "runs=[{run_id, scope}] for saved backtest scopes; a null scope selects "
+        "that run's default. Bare, empty and unknown prefixes are refused. "
+        "get_ml_contract.ranking.sources lists signal ids with direction, unit "
+        "and full definition text in description from the signal catalog; "
+        "get_metric_catalog "
+        "is the source of "
+        "truth for run ids, directions and units - prefix a run id with run. "
+        "instead of copying the catalog here. Direction decides order; never "
+        "assume higher is better. signal.sharpe is a cost-free simulated book "
+        "over holding intervals, not the cost-bearing backtest "
+        "run.sharpe_ratio; never read one as the other. One call ranks one "
+        "source: signal filters and run selections are exclusive. A response "
+        "states its source and full totals; follow next_offset, keep caveats, "
+        "skipped reasons and conditions, and read get_run_metrics for a saved "
+        "scope's definition and evidence. A duplicate selection is refused and "
+        "an aggregate fold summary is skipped. Stored values are never "
+        "recomputed. Signal rows report method_family, saved settings and "
+        "training_dataset_id (empty when unknown): when producer_source is "
+        "backend_model, equality with dataset_id means the model scored its "
+        "training data; a caller array with a model label is only a claim, and "
+        "inequality proves nothing. "
+        "allow_mixed and allow_parameter_axes are signal-only opt-ins and do "
+        "not establish comparability. market_comparison reports raw_baseline "
+        "and evaluation_rows separately with verified, mismatch or unknown "
+        "and reasons; require_verified_baseline=True requires a verified "
+        "raw_baseline even with allow_mixed=True, while evaluation_rows may "
+        "differ because allow_mixed only relaxes ranking context. A verified "
+        "baseline confirms saved input identity and alignment, not holdout "
+        "or causal evidence. A winner is not a profit guarantee."
+    ),
+    "representatives": (
+        "For an explicit user choice, create_strategy_representative saves one "
+        "actual run/scope per research group and strategy. Parameters, revision, "
+        "source and effective settings are verified from original artifacts, "
+        "never supplied as labels. get_strategy_representatives(group_id=...) "
+        "pages current choices; an ID reads current or explicit historical version. "
+        "revise_strategy_representative requires that ID, expected_version and "
+        "an explicit replacement run/scope, preserving old versions. A conflict "
+        "requires rereading and a new explicit user choice; never silently retry. "
+        "Mentioning latest or highest score does not authorize reselection. "
+        "For a representative ranking, take only the requested saved ID/version "
+        "pairs, even when newer or higher-scoring runs exist. Pass them in "
+        "representatives with run.<metric>. The source is reverified; lost or "
+        "changed artifacts keep the historical snapshot with an unavailable reason "
+        "and cannot rank. Snapshots contain metrics/definitions, not raw observations "
+        "or recomputation inputs. No execution or automatic publication occurs. "
+        "A fold summary is not a tradable path; choose an original scalar scope. "
+        "Selection proves neither holdout nor strategy validity. Before removing "
+        "run sources, page get_strategy_representatives(run_id=...) through all "
+        "historical references. Source removal leaves explicit unavailability; "
+        "draft cleanup protects generated revisions referenced by every version."
     ),
     "reports": (
-        "After inspecting saved leaderboard candidates, discover report sections "
-        "with get_report_sections and select their entry IDs with generate_report. "
+        "After inspecting saved signal candidates with rank_candidates, discover "
+        "report sections with get_report_sections and select their entry IDs "
+        "with generate_report. To keep the score used for ranking, pass the "
+        "bare signal name as ml_ranking_metric (signal.rank_ic_mean becomes "
+        "rank_ic_mean). "
         "ML reports snapshot the selected evidence without rerunning predictions "
         "or training. Keep unavailable candidates and comparison caveats; "
         "including runs does not prove a model-to-run relationship. "
-        "generate_report applies the corresponding leaderboard options through "
+        "generate_report applies the signal ranking options through "
         "ml_allow_parameter_axes, ml_allow_mixed and ml_require_verified_baseline, "
         "and freezes market_comparison in the report. "
         f"{ML_SAMPLE_PROVENANCE_NOTE}"
     ),
 }
+
+
+def _ranking_discovery() -> dict[str, Any]:
+    """Describe the one ranking tool from the catalogs that define its metrics.
+
+    Signal ids come from the formal signal catalog, so a new directed metric
+    becomes discoverable without editing this menu. Backtest ids stay in the
+    performance catalog: copying them here would create a second list that can
+    drift, and would put two different Sharpe definitions in one field.
+    """
+    definitions = (SIGNAL_METRIC_CATALOG[name] for name in rankable_metrics())
+    return {
+        "tool": "rank_candidates",
+        "representatives": {
+            "create_tool": "create_strategy_representative",
+            "read_tool": "get_strategy_representatives",
+            "revise_tool": "revise_strategy_representative",
+            "ranking_argument": "representatives",
+            "max_selection": MAX_REPRESENTATIVE_SELECTIONS,
+            "max_snapshot_bytes": MAX_REPRESENTATIVE_BYTES,
+            "scope": "research_group_and_strategy",
+        },
+        "sources": [
+            {
+                "source": "signal",
+                "metric_prefix": "signal.",
+                "candidate_selection": (
+                    "Filter saved signal evaluations with dataset_id, symbol, "
+                    "timeframe, horizon, feature_set and family."
+                ),
+                "definition_entry": (
+                    "this menu's signal metrics[].description, generated from "
+                    "the signal metric catalog"
+                ),
+                "metrics": [
+                    {
+                        "id": f"signal.{definition.id}",
+                        "direction": definition.optimization_direction,
+                        "unit": definition.unit,
+                        "description": definition.description,
+                    }
+                    for definition in definitions
+                ],
+                "metric_catalog_tool": None,
+            },
+            {
+                "source": "run",
+                "metric_prefix": "run.",
+                "candidate_selection": (
+                    "Pass runs=[{run_id, scope}] for saved backtest scopes; "
+                    "a null scope selects that run's default. Alternatively use "
+                    "explicit representatives=[{representative_id, version}] "
+                    "from get_strategy_representatives."
+                ),
+                "definition_entry": "get_metric_catalog(mode=None)",
+                "metrics": None,
+                "metric_catalog_tool": "get_metric_catalog",
+            },
+        ],
+    }
 
 
 class MLService:
@@ -428,7 +502,7 @@ class MLService:
             "n_quantiles_range": [2, 10],
             "calendar_modes": [mode.value for mode in CalendarMode],
             "missing_policies": [policy.value for policy in MissingPolicy],
-            "leaderboard_metrics": list(rankable_metrics()),
+            "ranking": _ranking_discovery(),
             "method_families": list(METHOD_FAMILIES),
             "evaluation_series_limits": {
                 "default_page_size": 50,
@@ -894,6 +968,121 @@ class MLService:
             artifact.training_dataset_id,
         )
 
+    def _assemble_signal_ranking(
+        self,
+        entries: Sequence[LeaderboardEntry],
+        metric: str,
+        *,
+        allow_parameter_axes: bool,
+        allow_mixed: bool,
+        require_complete_definitions: bool = False,
+        manifest: dict[str, Any] | None = None,
+        require_verified_baseline: bool = False,
+    ) -> SignalRanking:
+        """Build one complete ranking and bind it to the exact entries read.
+
+        Both the MCP leaderboard and an explicitly selected report call this
+        once. No caller receives a page of rows and a different set of evidence.
+        """
+        ordered = tuple(entries)
+        if len({entry.entry_id for entry in ordered}) != len(ordered):
+            raise ValueError("Signal candidates must have unique entry IDs")
+        mismatch = comparability_error(
+            ordered, allow_parameter_axes=allow_parameter_axes
+        )
+        if mismatch and not allow_mixed:
+            raise ValueError(mismatch)
+        comparison = compare_market_evidence(
+            ordered,
+            MLDatasetStore(self._workspace.ml_datasets),
+            require_verified_baseline=require_verified_baseline,
+            manifest=manifest,
+        )
+        result = rank_entries(ordered, metric)
+        measured = {key for entry in ordered for key in entry.metrics}
+        known = measured.intersection(SIGNAL_METRIC_CATALOG)
+        if require_complete_definitions and known != measured:
+            unknown = ", ".join(sorted(measured - known))
+            raise RankingSelectionError(
+                "signal_store_invalid", f"Unknown saved signal metrics: {unknown}"
+            )
+        metric_ids = sorted(known)
+        axes = parameter_axes(ordered)
+        caveats = list(result.caveats)
+        caveats.extend(
+            surface_caveats(axes, incompatible_contexts=mismatch is not None)
+        )
+        contexts = sorted({entry.context.describe() for entry in ordered})
+        return SignalRanking(
+            metric=result.metric,
+            direction=result.direction,
+            ranked=tuple(
+                RankedSignal(
+                    rank=item.rank, entry=item.entry, value=item.value, tied=item.tied
+                )
+                for item in result.ranked
+            ),
+            skipped=tuple(
+                SkippedSignal(entry=item.entry, reason=item.reason)
+                for item in result.skipped
+            ),
+            caveats=tuple(caveats),
+            parameter_axes=axes,
+            definitions={key: definition_snapshot(key) for key in metric_ids},
+            visible_metrics=tuple(key for key in metric_ids if report_visibility(key)),
+            hidden_metrics=tuple(
+                key for key in metric_ids if not report_visibility(key)
+            ),
+            context=contexts[0] if len(contexts) == 1 else "mixed",
+            families=family_counts(ordered),
+            entries=ordered,
+            source_sha256=source_hash(ordered),
+            market_comparison=comparison,
+        )
+
+    def rank_signal_entries(
+        self,
+        entry_ids: Sequence[str],
+        metric: str,
+        *,
+        allow_parameter_axes: bool = False,
+        allow_mixed: bool = False,
+        require_verified_baseline: bool = False,
+    ) -> SignalRanking:
+        """Load one explicit, bounded selection and rank the whole set once."""
+        if (
+            not isinstance(entry_ids, (list, tuple))
+            or not 1 <= len(entry_ids) <= MAX_SIGNAL_SELECTION
+            or any(not isinstance(key, str) or not key.strip() for key in entry_ids)
+            or len(set(entry_ids)) != len(entry_ids)
+        ):
+            raise RankingSelectionError(
+                "invalid_signal_selection",
+                f"Provide one to {MAX_SIGNAL_SELECTION} distinct saved ML entry IDs",
+            )
+        stored = LeaderboardStore(self._workspace.ml_leaderboard).entries()
+        indexed = {entry.entry_id: entry for entry in stored}
+        if len(indexed) != len(stored):
+            raise RankingSelectionError(
+                "signal_store_invalid",
+                "Saved leaderboard contains duplicate entry IDs",
+            )
+        missing = [key for key in entry_ids if key not in indexed]
+        if missing:
+            raise RankingSelectionError(
+                "signal_entry_not_found",
+                "Saved ML entries were not found: " + ", ".join(missing),
+            )
+        entries = [indexed[key] for key in entry_ids]
+        return self._assemble_signal_ranking(
+            entries,
+            metric,
+            allow_parameter_axes=allow_parameter_axes,
+            allow_mixed=allow_mixed,
+            require_complete_definitions=True,
+            require_verified_baseline=require_verified_baseline,
+        )
+
     def leaderboard(
         self,
         metric: str,
@@ -927,6 +1116,8 @@ class MLService:
         fitted model and a rule chosen by hand are not equal evidence for the
         same score.
         """
+        if top_k is not None and top_k < 1:
+            raise ValueError("top_k must be at least 1")
         if family is not None and family not in METHOD_FAMILIES:
             raise ValueError(
                 f"family must be one of {list(METHOD_FAMILIES)}, got {family!r}"
@@ -948,68 +1139,57 @@ class MLService:
             raise ValueError(
                 "no recorded evaluations; call evaluate_signal with record=True first"
             )
-        axes = parameter_axes(entries)
-        mismatch = comparability_error(
-            entries, allow_parameter_axes=allow_parameter_axes
-        )
-        if mismatch and not allow_mixed:
-            raise ValueError(mismatch)
-
-        market_comparison = compare_market_evidence(
+        ranking = self._assemble_signal_ranking(
             entries,
-            MLDatasetStore(self._workspace.ml_datasets),
-            require_verified_baseline=require_verified_baseline,
+            metric,
+            allow_parameter_axes=allow_parameter_axes,
+            allow_mixed=allow_mixed,
             manifest=manifest,
+            require_verified_baseline=require_verified_baseline,
         )
-        result = rank_entries(entries, metric, top_k=top_k)
-        ranked = [
-            {
-                "source": "signal",
-                "rank": item.rank,
-                "entry_id": item.entry.entry_id,
-                "series_artifact_id": item.entry.series_artifact_id,
-                "label": item.entry.label,
-                "model_id": item.entry.model_id,
-                "dataset_id": item.entry.dataset_id,
-                "method_family": item.entry.family,
-                "method_name": item.entry.method_name,
-                "training_dataset_id": item.entry.training_dataset_id,
-                "producer_source": item.entry.producer_source.value,
-                "horizon": item.entry.context.horizon,
-                "window": item.entry.context.window,
-                "n_quantiles": item.entry.context.n_quantiles,
-                "parameters": dict(item.entry.parameters),
-                "signal_fingerprint": item.entry.signal_fingerprint,
-                "value": item.value,
-                "tied": item.tied,
-                "n_observations": item.entry.n_observations,
-                "summary": {
-                    key: None if value is None else float(value)
-                    for key, value in summarize_signal_metrics(
-                        dict(item.entry.metrics)
-                    ).items()
-                    if value is None or isinstance(value, (int, float))
-                },
-            }
-            for item in result.ranked
-        ]
-        contexts = sorted({entry.context.describe() for entry in entries})
-        caveats = list(result.caveats)
-        caveats.extend(
-            surface_caveats(axes, incompatible_contexts=mismatch is not None)
-        )
+        ranked_rows = ranking.ranked[:top_k] if top_k is not None else ranking.ranked
         return {
             "success": True,
             "source": "signal",
-            "metric": result.metric,
-            "direction": result.direction,
-            "n_candidates": len(entries),
-            "n_ranked": len(result.ranked),
-            "context": contexts[0] if len(contexts) == 1 else "mixed",
-            "families": family_counts(entries),
-            "parameter_axes": axes,
-            "market_comparison": market_comparison,
-            "ranked": ranked,
+            "metric": ranking.metric,
+            "direction": ranking.direction,
+            "n_candidates": ranking.n_candidates,
+            "n_ranked": len(ranked_rows),
+            "context": ranking.context,
+            "families": ranking.families,
+            "parameter_axes": ranking.parameter_axes,
+            "market_comparison": ranking.market_comparison,
+            "ranked": [
+                {
+                    "source": "signal",
+                    "rank": item.rank,
+                    "entry_id": item.entry.entry_id,
+                    "series_artifact_id": item.entry.series_artifact_id,
+                    "label": item.entry.label,
+                    "model_id": item.entry.model_id,
+                    "dataset_id": item.entry.dataset_id,
+                    "method_family": item.entry.family,
+                    "method_name": item.entry.method_name,
+                    "training_dataset_id": item.entry.training_dataset_id,
+                    "producer_source": item.entry.producer_source.value,
+                    "horizon": item.entry.context.horizon,
+                    "window": item.entry.context.window,
+                    "n_quantiles": item.entry.context.n_quantiles,
+                    "parameters": dict(item.entry.parameters),
+                    "signal_fingerprint": item.entry.signal_fingerprint,
+                    "value": item.value,
+                    "tied": item.tied,
+                    "n_observations": item.entry.n_observations,
+                    "summary": {
+                        key: None if value is None else float(value)
+                        for key, value in summarize_signal_metrics(
+                            dict(item.entry.metrics)
+                        ).items()
+                        if value is None or isinstance(value, (int, float))
+                    },
+                }
+                for item in ranked_rows
+            ],
             "skipped": [
                 {
                     "source": "signal",
@@ -1028,12 +1208,12 @@ class MLService:
                     "window": item.entry.context.window,
                     "n_quantiles": item.entry.context.n_quantiles,
                 }
-                for item in result.skipped
+                for item in ranking.skipped
             ],
-            "caveats": caveats,
+            "caveats": list(ranking.caveats),
         }
 
-    def leaderboard_page(
+    def rank_signal_candidates(
         self,
         metric: str,
         *,
@@ -1049,7 +1229,7 @@ class MLService:
         allow_parameter_axes: bool = False,
         require_verified_baseline: bool = False,
     ) -> dict[str, Any]:
-        """Page output only after ranking and comparing the full candidate set."""
+        """Page recorded evaluations after comparing the full set on a signal metric."""
         if type(offset) is not int or offset < 0:
             raise ValueError("offset must be a non-negative integer")
         if type(limit) is not int or not 1 <= limit <= 100:
@@ -1069,7 +1249,7 @@ class MLService:
         ranked, skipped = result["ranked"], result["skipped"]
         total = max(len(ranked), len(skipped))
         if offset > total:
-            raise ValueError(f"offset exceeds leaderboard row count ({total})")
+            raise ValueError(f"offset exceeds ranked row count ({total})")
         end = min(offset + limit, total)
         return {
             **result,
@@ -1162,50 +1342,6 @@ class MLService:
         for artifact_id in artifact_ids:
             self.series_store.protect(artifact_id)
         return len(set(artifact_ids))
-
-    def rank_signal_candidates(
-        self,
-        metric: str,
-        *,
-        dataset_id: str | None = None,
-        symbol: str | None = None,
-        timeframe: str | None = None,
-        horizon: int | None = None,
-        feature_set: str | None = None,
-        family: str | None = None,
-        offset: int = 0,
-        limit: int = 20,
-        allow_mixed: bool = False,
-        allow_parameter_axes: bool = False,
-        require_verified_baseline: bool = False,
-    ) -> dict[str, Any]:
-        """Return the shared ranking shape for recorded signal evaluations.
-
-        ``metric`` is the bare signal metric; the caller owns the ``signal.``
-        prefix that identifies the source. Ordering, caveats, refusal rules and
-        paging are exactly the ones :meth:`leaderboard_page` applies, so the two
-        surfaces cannot disagree about what was measured.
-        """
-        payload = self.leaderboard_page(
-            metric,
-            dataset_id=dataset_id,
-            symbol=symbol,
-            timeframe=timeframe,
-            horizon=horizon,
-            feature_set=feature_set,
-            family=family,
-            offset=offset,
-            limit=limit,
-            allow_mixed=allow_mixed,
-            allow_parameter_axes=allow_parameter_axes,
-            require_verified_baseline=require_verified_baseline,
-        )
-        return {
-            **payload,
-            "source": "signal",
-            "ranked": [{**row, "source": "signal"} for row in payload["ranked"]],
-            "skipped": [{**row, "source": "signal"} for row in payload["skipped"]],
-        }
 
     def build_dataset(
         self,

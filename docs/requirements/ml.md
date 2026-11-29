@@ -27,6 +27,6 @@
 ## FR-ML-004 排名與比較條件
 
 - **需求**：依指標定義的方向排名，保留同分名次、不可用原因與比較條件；只有明確選擇時才跨參數軸比較。
-- **驗收**：不可用候選不被轉為零或默默省略。同模型／資料集／條件的不同來源各自保存，同來源重評更新原候選；呼叫端訊號不能靜默覆寫後端結果，舊未知來源不得被升級或推定。排名及固定報告保留來源，並讓同名多列可辨識；不新增來源或樣本外准入限制。Signal 排名預設拒絕不一致的量測條件；`allow_parameter_axes` 只放寬契約列明的參數軸，仍保持研究身分一致與每個 horizon 唯一資料版本；`allow_mixed` 才允許不相容條件並揭露限制，兩者均不繞過明示資料集的驗證。跨 horizon 時，排名與固定報告分別回報原始基線和評估列的核對結果及理由。舊證據缺失時保留未知，明示嚴格選項才要求已驗證的基線，且混合展示不能改變核對結果。Run 與 signal 的共用查詢入口保持各自的資料與評估語意。
+- **驗收**：不可用候選不被轉為零或默默省略。同模型／資料集／條件的不同來源各自保存，同來源重評更新原候選；呼叫端訊號不能靜默覆寫後端結果，舊未知來源不得被升級或推定。排名及固定報告保留來源，並讓同名多列可辨識；不新增來源或樣本外准入限制。Signal 排名預設拒絕不一致的量測條件；`allow_parameter_axes` 只放寬契約列明的參數軸，仍保持研究身分一致與每個 horizon 唯一資料版本；`allow_mixed` 才允許不相容條件並揭露限制，兩者均不繞過明示資料集的驗證。跨 horizon 時，排名與固定報告分別回報原始基線和評估列的核對結果及理由。舊證據缺失時保留未知，明示嚴格選項才要求已驗證的基線，且混合展示不能改變核對結果。Run 與 signal 的共用查詢入口保持各自的資料與評估語意；MCP 排名要求 `metric` 明確標明 `signal.<metric>` 或 `run.<metric>`，裸名稱、空前綴與未知前綴一律拒絕並指引至對應 catalog。對符合報告條件的同一組明確候選，ML 固定報告與 MCP 在相同排名設定下給出一致的名次、同分、缺值原因與 caveats；報告使用完整選定集合，不以 MCP 首頁取代。
 - **契約**：[訊號排名](../ml_research.md#recorded-signal-evaluations)、[保存結果排名](../run_artifacts.md#ranking-saved-run-scopes)。
-- **驗證**：[ML 排名 service](../../tests/app/test_ml_leaderboard.py)、[MCP 共用排名](../../tests/mcp/test_ml_leaderboard_runs.py) 核對排序、不可用值及資料來源分派；[候選保存](../../tests/domain/ml/test_leaderboard_store.py) 核對同來源替換與跨來源保護，[固定報告](../../tests/app/test_ml_report_service.py) 核對保存來源及未知歷史的保留。
+- **驗證**：[ML 排名 service](../../tests/app/test_ml_leaderboard.py)、[MCP 共用排名](../../tests/mcp/test_ml_leaderboard_runs.py) 核對排序、不可用值及資料來源分派；[候選保存](../../tests/domain/ml/test_leaderboard_store.py) 核對同來源替換與跨來源保護，[固定報告](../../tests/app/test_ml_report_service.py) 核對保存來源及未知歷史的保留；[MCP 報告工具](../../tests/mcp/test_ml_report_tools.py) 核對 MCP 排名與固定報告對相同候選集合的名次、缺值原因與 caveats 一致。

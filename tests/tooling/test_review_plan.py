@@ -17,7 +17,7 @@ from tooling.presentations import DECK, PRESENTATION_PATHS
 from tooling.requirements import check_requirements
 from tooling.review_evidence import ReviewError, build_evidence
 from tooling.review_plan import build_review_plan
-from tooling.review_scope import markdown_sections
+from tooling.review_scope import markdown_sections, source_context_for_path
 
 STRATEGY = "src/tradingdev/app/strategy_service.py"
 # Synthetic ownership tests deliberately use an unregistered consumer. Reviewed
@@ -3237,6 +3237,13 @@ def test_non_ml_entrypoints_keep_original_contracts_and_complete_changes(
     contracts: set[tuple[str, str]],
 ) -> None:
     repo = real_document_repository
+    root = Path(__file__).resolve().parents[2]
+    inventory = {p.relative_to(repo).as_posix() for p in repo.rglob("*.md")}
+    for source in sources:
+        support = source_context_for_path(source, inventory)
+        if support is not None:
+            for path in support.required_paths:
+                _write(repo, path, (root / path).read_text(encoding="utf-8"))
     for source in sources:
         _write(repo, source, "VALUE = 'before'\n")
     base = _tree(repo)
@@ -3257,8 +3264,18 @@ def test_non_ml_entrypoints_keep_original_contracts_and_complete_changes(
         assert batch["path_diffs"][source] == original["path_diffs"][source]
         sections = batch["document_sections"]
         selected = {
-            (s["path"], s["headings"][-1]): s for s in sections if s["headings"]
+            (s["path"], s["headings"][-1]): s["text"] for s in sections if s["headings"]
         }
+        for path, text in batch["candidate_files"].items():
+            if path.endswith(".md"):
+                assert text == original["candidate_files"][path]
+                selected.update(
+                    {
+                        (path, section.headings[-1]): section.text
+                        for section in markdown_sections(path, text)
+                        if section.headings
+                    }
+                )
         assert contracts <= selected.keys()
         assert requirements <= {heading.split()[0] for _, heading in selected}
         # Verify complete original records and contracts, not just selected IDs.
@@ -3270,9 +3287,7 @@ def test_non_ml_entrypoints_keep_original_contracts_and_complete_changes(
                     section.headings[-1].split()[0] in requirements
                     or (path, section.headings[-1]) in contracts
                 ):
-                    assert (
-                        selected[(path, section.headings[-1])]["text"] == section.text
-                    )
+                    assert selected[(path, section.headings[-1])] == section.text
         for section in sections:
             lines = original["candidate_files"][section["path"]].splitlines(True)
             assert section["text"] == "".join(

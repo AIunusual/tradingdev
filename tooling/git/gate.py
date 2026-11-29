@@ -76,11 +76,23 @@ def check_full(
     validate_documentation_timeout(documentation_timeout_seconds)
     if git("status", "--porcelain", "--untracked-files=all"):
         raise RuntimeError("Commit the task stages before running full checks.")
-    base = git("rev-parse", "--verify", "--end-of-options", f"{base_ref}^{{commit}}")
-    head = git("rev-parse", "--verify", "--end-of-options", f"{head_ref}^{{commit}}")
+
+    def resolve(ref: str) -> tuple[str, str]:
+        name = git(
+            "rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", ref
+        )
+        target = name if name.startswith("refs/") else ref
+        commit = git(
+            "rev-parse", "--verify", "--end-of-options", f"{target}^{{commit}}"
+        )
+        return (name if name.startswith("refs/") else commit, commit)
+
+    base_name, base = resolve(base_ref)
+    head_name, head = resolve(head_ref)
     with merge_candidate(str(Path.cwd()), base, head) as candidate:
         verify_candidate(
             candidate,
+            review_series=f"local:{base_name}..{head_name}",
             max_evidence_bytes=max_evidence_bytes,
             review_scopes=review_scopes,
             review_context=review_context,
@@ -92,14 +104,8 @@ def check_full(
         )
         if (
             git("status", "--porcelain", "--untracked-files=all")
-            or git(
-                "rev-parse", "--verify", "--end-of-options", f"{base_ref}^{{commit}}"
-            )
-            != base
-            or git(
-                "rev-parse", "--verify", "--end-of-options", f"{head_ref}^{{commit}}"
-            )
-            != head
+            or resolve(base_ref) != (base_name, base)
+            or resolve(head_ref) != (head_name, head)
         ):
             raise RuntimeError("The checkout or compared refs changed during checks.")
         print(

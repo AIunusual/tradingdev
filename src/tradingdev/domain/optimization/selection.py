@@ -20,6 +20,16 @@ class AvailableSelectionEvidence(ArtifactModel):
     reference: SelectionEvidenceReference
     summary: OptimizationSelection
 
+    @staticmethod
+    def role_for(
+        scope: str, summary: OptimizationSelection
+    ) -> Literal["selected_test", "selected_train", "other_train"]:
+        if scope == summary.test_scope:
+            return "selected_test"
+        if scope == summary.selected_train_scope:
+            return "selected_train"
+        return "other_train"
+
 
 class UnavailableSelectionEvidence(ArtifactModel):
     status: Literal["unavailable"] = "unavailable"

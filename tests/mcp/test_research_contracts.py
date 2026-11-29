@@ -36,11 +36,15 @@ if TYPE_CHECKING:
 
 def test_research_tools_validate_persisted_records_and_expected_errors(
     tmp_path: Path,
+    monkeypatch: MonkeyPatch,
 ) -> None:
+    default_workspace = tmp_path / "default"
+    monkeypatch.setenv("TRADINGDEV_WORKSPACE", str(default_workspace))
     workspace = WorkspacePaths(tmp_path / "workspace")
     store = SQLiteStore(workspace)
     mcp = MCPServer("research-contract-test")
     runs.register(mcp, RunService(workspace=workspace, store=store))
+    assert not default_workspace.exists()
     artifacts.register(mcp, ArtifactService(workspace=workspace, store=store))
     feature_service = FeatureRequestService(workspace=workspace, store=store)
     feature_requests.register(mcp, feature_service)

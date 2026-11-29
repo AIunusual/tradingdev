@@ -784,16 +784,16 @@ def test_sqlite_registration_failure_and_retry(
         "axes": {"/threshold": [1]},
         "entry_ids": ids,
     }
-    connect = sql.connect
+    open_connection = sql.connection
 
     @contextmanager
     def readonly() -> Iterator[Connection]:
-        with connect() as connection:
+        with open_connection() as connection:
             connection.execute("PRAGMA query_only=on")
             yield connection
 
     with monkeypatch.context() as patch:
-        patch.setattr(sql, "connect", readonly)
+        patch.setattr(sql, "connection", readonly)
         result = service.analyze(**request)
     assert not result["success"]
     assert "readonly" in result["error"]
@@ -802,7 +802,7 @@ def test_sqlite_registration_failure_and_retry(
     assert not list(service.artifacts.root.glob(".publish-*"))
     result = service.analyze(**request)
     assert result["success"], result
-    with sql.connect() as connection:
+    with sql.connection() as connection:
         connection.execute("ALTER TABLE artifacts RENAME TO hidden_artifacts")
     failed = service.read(result["analysis_id"])
     assert not failed["success"]

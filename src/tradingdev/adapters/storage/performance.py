@@ -140,7 +140,7 @@ class PerformanceStore:
                         now_iso(),
                     )
                 )
-            with self._store.connect() as connection:
+            with self._store.connection() as connection:
                 for record in records:
                     existing = connection.execute(
                         "select run_id, artifact_type, path, sha256 from artifacts "
@@ -233,7 +233,7 @@ class PerformanceStore:
             except BaseException as exc:
                 failures: list[BaseException] = []
                 try:
-                    with self._store.connect() as connection:
+                    with self._store.connection() as connection:
                         connection.execute(
                             "delete from artifacts where run_id = ?", (run_id,)
                         )
@@ -345,6 +345,21 @@ class PerformanceStore:
     def load_observations(self, run_id: str) -> ObservationsBundle:
         """Read original observations and verify their complete scope mapping."""
         return self._load_observations(run_id)
+
+    def load_observations_with_hash(
+        self, run_id: str
+    ) -> tuple[ObservationsBundle, str]:
+        """Bind original observations to the digest of exactly the validated bytes."""
+        performance = self._load(run_id)
+        content, _, digest = self._read(run_id, "observations")
+        try:
+            observations = ObservationsBundle.model_validate_json(content)
+            PerformanceArtifacts(performance=performance, observations=observations)
+            return observations, digest
+        except ValueError as exc:
+            raise PerformanceArtifactError(
+                "performance_artifact_invalid", str(exc)
+            ) from exc
 
     def _load_observations(
         self, run_id: str, *, allow_pending: bool = False

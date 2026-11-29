@@ -14,6 +14,7 @@ from tradingdev.app.contracts.common import ContractModel, ErrorResponse
 from tradingdev.domain.ml.leaderboard import ProducerSource
 from tradingdev.domain.ml.market_evidence import MarketComparison, RawMarketEvidence
 from tradingdev.domain.optimization.selection import SelectionEvidence
+from tradingdev.domain.representatives import RepresentativeBinding, RepresentativeRef
 
 
 class FeatureSetSummary(ContractModel):
@@ -69,6 +70,39 @@ class EvaluationSeriesLimits(ContractModel):
     """Tool call to use when an artifact exceeds ``max_export_rows``."""
 
 
+class RankingMetricOption(ContractModel):
+    """One directed metric a ranking tool accepts, generated from its catalog."""
+
+    id: str
+    """Source-qualified id to send as the tool's ``metric`` argument."""
+    direction: str
+    unit: str
+    description: str
+    """Full formal definition from the catalog, readable by an MCP client."""
+
+
+class RankingSource(ContractModel):
+    """How one kind of candidate is selected and where its metrics are defined."""
+
+    source: Literal["signal", "run"]
+    metric_prefix: str
+    candidate_selection: str
+    definition_entry: str
+    """Where a client reads the full formal definition of these metrics."""
+    metrics: list[RankingMetricOption] | None = None
+    """Signal only: generated from the signal catalog, never hand-copied."""
+    metric_catalog_tool: str | None = None
+    """Run only: the discovery tool that remains the source of truth."""
+
+
+class RankingDiscovery(ContractModel):
+    """The single ranking tool and its two non-interchangeable sources."""
+
+    tool: Literal["rank_candidates"]
+    sources: list[RankingSource]
+    representatives: dict[str, str | int]
+
+
 class MlContractResponse(ContractModel):
     """The full enumerable ML vocabulary; the menu for LLM-driven selection."""
 
@@ -83,8 +117,8 @@ class MlContractResponse(ContractModel):
     n_quantiles_range: list[int]
     calendar_modes: list[str]
     missing_policies: list[str]
-    leaderboard_metrics: list[str]
-    """Metrics a leaderboard may rank on; each declares a direction."""
+    ranking: RankingDiscovery
+    """One ranking tool, with a separate metric source for each candidate kind."""
     method_families: list[str]
     """Kinds of method a candidate can declare, from fitted model to unnamed."""
     evaluation_series_limits: EvaluationSeriesLimits
@@ -303,6 +337,7 @@ class RankedRunRow(ContractModel):
     """Whether the value came from the performance bundle or a legacy summary."""
     selection_evidence: SelectionEvidence | None = None
     """Training-search context for an optimization, with a saved evidence reference."""
+    representative: RepresentativeBinding | None = None
 
 
 class SkippedRunRow(ContractModel):
@@ -313,6 +348,16 @@ class SkippedRunRow(ContractModel):
     run_id: str | None = None
     scope: str | None = None
     reason: str
+    representative: RepresentativeBinding | RepresentativeRef | None = None
+    strategy_id: str | None = None
+    revision_id: str | None = None
+    parameters: dict[str, JsonValue] | None = None
+    metadata: dict[str, JsonValue] | None = None
+    conditions: RunConditions | None = None
+    metric_source: Literal["bundle", "legacy_summary"] | None = None
+    selection_evidence: SelectionEvidence | None = None
+    source_available: bool | None = None
+    metric_unavailable_reason: str | None = None
 
 
 type RankedRow = Annotated[LeaderboardRow | RankedRunRow, Field(discriminator="source")]
@@ -385,7 +430,7 @@ class LeaderboardResponse(ContractModel):
 
 
 class LeaderboardPageResponse(LeaderboardResponse):
-    """A page from both ranked and unavailable candidates; counts are totals."""
+    """A `rank_candidates` page; ranked and skipped counts are full totals."""
 
     n_skipped: int
     offset: int

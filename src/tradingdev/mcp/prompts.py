@@ -25,8 +25,8 @@ Strategy development workflow
 2. Discover capabilities and parameter proposals.
    - Call list_strategies before coding; get_strategy reads source/configuration.
      execution_capabilities describes requirements and modes, not fitted state or
-     proven execution. get_ml_contract covers separate ML
-     research; train_model does not fit a bundled strategy and fit() is not a tool.
+     proven execution. For separate ML research and reports, read get_ml_contract;
+     train_model does not fit a bundled strategy and fit() is not a tool.
    - Read get_strategy_contract(section="evidence") for rules, formulas and parameter
      origins. Preserve explicit parameters; otherwise propose a small fixed set.
      Check primary references with the host's actual web tools when available.
@@ -100,8 +100,7 @@ Strategy development workflow
    - For incomplete optimization, get_optimization_trials shows grid and test status.
      Read saved scopes with get_run_metrics(job ID, explicit scope). Qualify any leader.
    - Saved grid stability: analyze_parameter_plateau uses train trials or signal
-     candidates (discover with leaderboard). Jobs/artifacts/pointwise-series lists
-     do not inventory signal candidates.
+     candidates (discover with rank_candidates and a signal metric).
    - Inspect successful comparison children and retain every failed, cancelled or
      unexecuted candidate with its reason; neither omit them nor infer zero returns.
 

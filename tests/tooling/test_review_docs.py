@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from tooling import environment, review_docs
+from tooling import environment, review_batches, review_docs
 from tooling.presentations import DECK, PRESENTATION_PATHS
 from tooling.process_guard import (
     CLEANUP_UNVERIFIED_EXIT_CODE,
@@ -74,6 +74,8 @@ def fake_codex(monkeypatch: MonkeyPatch) -> Iterator[Path]:
             "import json, os, pathlib, signal, sys, time\n"
             "if sys.argv[1:] == ['login', 'status']:\n"
             "    raise SystemExit(int(os.environ.get('REVIEW_FAKE_AUTH_EXIT', '0')))\n"
+            "if sys.argv[1:] == ['--version']:\n"
+            "    print('codex test-cli 1'); raise SystemExit(0)\n"
             "prompt = sys.stdin.read()\n"
             "mode = os.environ.get('REVIEW_FAKE_MODE', 'pass')\n"
             "evidence = json.loads(prompt.rsplit('\\n\\n', 1)[-1])\n"
@@ -1088,6 +1090,157 @@ def _assert_reviewer_cleanup(records: list[dict[str, Any]]) -> None:
         assert not Path(record["root"]).exists()
         with pytest.raises(ProcessLookupError):
             os.kill(record["pid"], 0)
+
+
+def test_recheck_reuses_only_verified_scope_inputs(
+    repository: tuple[Path, str, str], fake_codex: Path, monkeypatch: MonkeyPatch
+) -> None:
+    repo, _, _ = repository
+    monkeypatch.chdir(repo)
+    tool = repo / "tooling/llm_check.py"
+    tool.parent.mkdir(parents=True)
+    tool.write_text("# old tool\n")
+    doc = repo / "docs/run_artifacts.md"
+    doc.parent.mkdir()
+    intro = "# Run Artifacts\nReview the sources.\n"
+    doc.write_text(intro + "\n## Completed Run Files\nBase.\n")
+    _git(repo, "add", ".")
+    base = _git(repo, "write-tree")
+    tool.write_text("# changed tool\n")
+    (repo / "src/app.py").write_text("# changed product\n")
+    doc.write_text(intro + "\n## Completed Run Files\nFirst draft.\n")
+    _git(repo, "add", ".")
+    first = _git(repo, "write-tree")
+    series = "test PR"
+    plan = review_docs.prepare_review(base, first, repo=repo)
+    all_scopes = {b["scope"] for b in plan.manifest["batches"]}
+    assert all_scopes == {"general", "tooling", "results", "cross_scope"}
+    general = next(b for b in plan.manifest["batches"] if b["scope"] == "general")
+    monkeypatch.setenv(
+        "REVIEW_FAKE_BATCH_MODES", json.dumps({general["index"]: "outdated"})
+    )
+    with pytest.raises(review_docs.ReviewError, match="Documentation needs updates"):
+        review_docs.review(base, first, repo=repo, review_series=series)
+    seen: set[int] = set()
+
+    def submitted() -> list[str]:
+        fresh = [r for r in _records(fake_codex) if r["pid"] not in seen]
+        seen.update(r["pid"] for r in fresh)
+        return sorted(_prompt_evidence(r["prompt"])["scope"] for r in fresh)
+
+    assert submitted() == sorted(all_scopes)
+    monkeypatch.delenv("REVIEW_FAKE_BATCH_MODES")
+    review_docs.review(base, first, repo=repo, review_series=series)
+    assert submitted() == ["cross_scope", "general"]
+
+    # Amend only a sibling section while adding source context to another scope.
+    doc.write_text(intro + "\n## Completed Run Files\nCorrected draft.\n")
+    _git(repo, "add", ".")
+    second = _git(repo, "write-tree")
+    extra = (("general", "src/app.py"),)
+    review_docs.review(
+        base, second, repo=repo, review_series=series, review_context_for=extra
+    )
+    assert submitted() == ["cross_scope", "general", "results"]
+
+    doc.write_text(
+        intro.replace("Review the sources", "Check both revisions")
+        + "\n## Completed Run Files\nCorrected draft.\n"
+    )
+    _git(repo, "add", ".")
+    third = _git(repo, "write-tree")
+    review_docs.review(
+        base, third, repo=repo, review_series=series, review_context_for=extra
+    )
+    assert submitted() == sorted(all_scopes)
+
+    monkeypatch.setenv("TRADINGDEV_DOC_REVIEW_MODEL", "another-reviewer")
+    review_docs.review(
+        base, third, repo=repo, review_series=series, review_context_for=extra
+    )
+    assert submitted() == sorted(all_scopes)
+    _assert_reviewer_cleanup(_records(fake_codex))
+
+
+def test_invalid_attempt_cannot_restore_old_scope_success(
+    repository: tuple[Path, str, str], fake_codex: Path, monkeypatch: MonkeyPatch
+) -> None:
+    repo, base, tree = repository
+    monkeypatch.chdir(fake_codex.parent)
+    _use_small_batches(monkeypatch, file_count=2)
+    review_docs.review(base, tree, repo=repo, review_series="receipt")
+    assert any((repo / ".git/tradingdev-checks/review-batches").glob("*.json"))
+    assert len(_records(fake_codex)) == 3
+    monkeypatch.setenv("REVIEW_FAKE_MODE", "malformed")
+    with pytest.raises(review_docs.ReviewError, match="Batch 3/3"):
+        review_docs.review(base, tree, repo=repo, review_series="receipt")
+    assert len(_records(fake_codex)) == 4
+    monkeypatch.delenv("REVIEW_FAKE_MODE")
+    review_docs.review(base, tree, repo=repo, review_series="receipt")
+    assert len(_records(fake_codex)) == 7
+
+
+def test_concurrent_review_cannot_read_or_replace_in_progress_evidence(
+    repository: tuple[Path, str, str], monkeypatch: MonkeyPatch
+) -> None:
+    repo, _, tree = repository
+    monkeypatch.chdir(repo)
+    key = "a" * 64
+    with review_batches.batch_attempt("same PR", repo) as first:
+        with (
+            pytest.raises(
+                review_docs.ReviewError, match="Another documentation review"
+            ),
+            review_batches.batch_attempt("same PR", repo),
+        ):
+            pytest.fail("Second writer acquired the same review series")
+        first.save("reviewer", {key: tree})
+    with (
+        pytest.raises(KeyboardInterrupt),
+        review_batches.batch_attempt("same PR", repo) as retry,
+    ):
+        assert retry.matches("reviewer") == {key: tree}
+        raise KeyboardInterrupt
+    with review_batches.batch_attempt("same PR", repo) as after_interrupt:
+        assert after_interrupt.matches("reviewer") == {}
+
+
+def test_splitting_one_scope_keeps_other_scope_receipts(
+    repository: tuple[Path, str, str], fake_codex: Path, monkeypatch: MonkeyPatch
+) -> None:
+    repo, _, _ = repository
+    monkeypatch.chdir(repo)
+    paths = [repo / p for p in ("src/a.py", "src/b.py", "tooling/llm_check.py")]
+    original = "# filler 0123456789\n" * 200 + "AAA\n"
+    for path in paths:
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(original)
+    _git(repo, "add", ".")
+    base = _git(repo, "write-tree")
+    for path in paths:
+        path.write_text(original + "BBB\n")
+    _git(repo, "add", ".")
+    first = _git(repo, "write-tree")
+    review_docs.review(
+        base, first, repo=repo, review_series="repartition", max_prompt_bytes=17000
+    )
+    previous = {r["pid"] for r in _records(fake_codex)}
+    assert len(previous) == 3
+    paths[0].write_text(original + "BBB\n" + "# 123456789\n" * 70)
+    _git(repo, "add", ".")
+    review_docs.review(
+        base,
+        _git(repo, "write-tree"),
+        repo=repo,
+        review_series="repartition",
+        max_prompt_bytes=17000,
+    )
+    scopes = [
+        _prompt_evidence(r["prompt"])["scope"]
+        for r in _records(fake_codex)
+        if r["pid"] not in previous
+    ]
+    assert sorted(scopes) == ["cross_scope", "general", "general"]
 
 
 def _assert_original_assignment_evidence(

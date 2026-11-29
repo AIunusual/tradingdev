@@ -20,8 +20,8 @@ uv sync --locked --all-extras --python 3.14
 只有工具鏈需要安裝或修復時才需要 npm。
 Python 簡報 build／watch 命令未加 `--ensure-toolchain` 時，以及 check／package 與離線測試，
 均要求工具鏈已初始化，執行時不呼叫 npm。Cloudflare 發布入口會先執行 `npm ci`。
-完整離線 pytest 與 `tests/tooling` 包含真實圖表渲染測試，需要 Node.js、已初始化的工具鏈與瀏覽器；
-離線表示執行時不呼叫模型或下載依賴。
+完整 pytest 套件與 `tests/tooling` 包含真實圖表渲染測試，需要 Node.js、已初始化的工具鏈與瀏覽器。
+備妥環境後可離線測試，不呼叫模型或下載依賴；唯一的外部版本查詢見[執行離線測試](#執行離線測試)。
 初始化操作與替代瀏覽器設定見[簡報的編輯與輸出](#簡報的編輯與輸出)。
 安裝器調整的 Git 設定及
 執行環境限制見[注意事項](#注意事項)。
@@ -33,12 +33,20 @@ Python 簡報 build／watch 命令未加 `--ensure-toolchain` 時，以及 check
 | `scripts/check-docs.sh` | Markdown、連結及 SRS 結構與追溯引用。 | 改檢查器時維護 `tests/tooling/test_documentation.py`、`test_srs_requirements.py`；不執行引用的測試。 |
 | `scripts/check-presentations.sh` | 文件品質、簡報來源建置、頁碼及離線資源。 | 改建置／檢查行為時維護 `tests/tooling/test_presentations.py`；打包與發布 staging 維護 `tests/tooling/test_presentation_bundle.py`；視覺與瀏覽器操作另行確認。 |
 | `scripts/check-fast.sh` | Ruff、格式、strict Mypy、文件品質與 MCP 契約探索／上下文預算。 | 改工具契約時維護對應 MCP 測試；改機械檢查時維護 `tests/tooling/`。 |
-| `scripts/check-full.sh` | 快速品質檢查與完整離線 pytest；不呼叫模型。 | 行為變更補對應模組及使用端回歸，修復問題須能重現原本失敗。 |
+| `scripts/check-full.sh` | 快速品質檢查與完整預設 pytest 套件；不呼叫模型。 | 行為變更補對應模組及使用端回歸，修復問題須能重現原本失敗。 |
 | `scripts/check-tooling.sh` | 快速品質檢查與完整 `tests/tooling`；不呼叫模型。 | 修改已登錄工具或其 Markdown 指引時，依[分流表](#2-在-github-建立-pr交由審閱者檢查)確認適用範圍。 |
+| `uv run --no-sync python -m tooling.sharpe_calibration --output /tmp/tradingdev-sharpe-calibration.json` | 離線執行固定 Sharpe 推論校準矩陣，輸出 JSON 至 checkout 外。 | 改程序生成公式、seed、block size 或判讀規則時維護 `tests/domain/statistics/test_statistics_sharpe_calibration.py`。 |
 | `scripts/check-llm.sh codex\|local` | 模型實際使用 MCP 的探索、互動、確認及成果交付。 | 改模型可見契約或流程時維護受影響的 `tests/e2e/` 情境。 |
 | `scripts/check-pr.sh PR編號` | 固定合併候選的文件／程式檢查與遠端版本核對。 | 改 Git 流程、範圍規則或審查證據時維護 `tests/tooling/` 對應測試。 |
 | `scripts/claim-issue.sh 編號 --repo OWNER/REPO --user LOGIN` | 核對 CLI 登入者並將本人加入 issue assignees。 | 改指派流程時維護 `tests/tooling/test_claim_issue.py`。 |
 | `scripts/cleanup-pr.sh PR編號 --branch 分支` | 核對已合併 PR 後刪除符合條件的本地分支。 | 改清理條件時維護 `tests/tooling/test_pr_cleanup.py`。 |
+
+Sharpe 校準入口以 `--profile full` 執行完整固定矩陣（900 秒），以 `--profile smoke`
+做快速抽樣（120 秒）。兩者都在每個 seed 開始前與計算完成時檢查期限。單次計算可執行到結束。
+若超時，命令會拋出 `TimeoutError`，保留既有檔案。期限涵蓋校準計算與報告彙整，JSON 寫檔另計。
+兩種模式都要求 `--output` 指向 checkout 外的絕對路徑。成功寫出報告時會覆寫同名檔案，
+要保留先前結果請使用不同檔名。報告欄位與適用限制
+見 [`build_report`／`main`](../tooling/sharpe_calibration.py)。
 
 檢查與格式化入口在開始工作前，以 [tooling/environment.py](../tooling/environment.py)
 確認所需的 Python 工具；缺少時回報套件名稱與 `uv sync --locked --all-extras`。
@@ -94,8 +102,22 @@ stub 的 `Any` 預設值，使不存在的方法或錯誤輸入失去檢查。
 ### 執行離線測試
 
 離線測試可直接使用 `uv run --all-extras pytest`，加檔案路徑或 `-k` 執行相關範圍。
-手動執行 `check-full.sh` 一律跑完整離線套件。`check-tooling.sh` 執行開發工具套件；
+手動執行 `check-full.sh` 一律跑完整預設套件。`check-tooling.sh` 執行開發工具套件；
 交付時先[產生整個任務差異的檢查計畫](#1-分階段提交並推送)，依 `delivery_profile` 執行相應命令。
+
+只有實際跑到原生 QuantStats 圖表的特定測試時，才會向 PyPI 查詢版本；每個 pytest
+程序最多查一輪，沿用檢查證據時不重新查詢。查詢不會安裝或更新套件。若有新版、
+版本與已驗證組合不符，或離線查不到版本，測試仍驗證報告，並保留原警告與維護提醒。
+
+看到提醒時，可手動檢視鎖定版本是否落後上游：
+
+```bash
+uv tree --locked --outdated --depth 0 --package quantstats --package seaborn --package matplotlib
+```
+
+有新版時，視需要更新 `pyproject.toml` 與 `uv.lock`，以新版執行原生圖表測試並保留原始警告。
+移除上游已修正的警告所對應的例外；只有測試確認已知警告仍會出現時，才將實測的依賴版本組合記入
+[tests/quantstats_warnings.py](../tests/quantstats_warnings.py) 的 `_VERIFIED`。
 
 ### 平行執行離線測試
 
@@ -250,6 +272,7 @@ MCP runtime target 含 Docker CLI，Compose 只把本機 socket 掛給可信控�
 | [執行產物](run_artifacts.md) | Workspace、身分、保存格式及歷史查詢入口。 |
 | [ML 研究](ml_research.md)、[執行計畫](execution_plans.md) | 各自的輸入、驗證、保存及執行邊界。 |
 | [績效產物](performance_artifacts.md)、[報告](reports.md) | 保存數值及觀察值的語意、報告呈現與交付。 |
+| [統計分析](statistics_analysis.md) | 單一已保存 run/scope 的摘要、推論限制與衍生分析檔。 |
 | [簡報編輯指南](talks/tradingdev-introduction/README.md) | 編輯者的內容與版型維護、預覽、打包及日常發布。 |
 | 本指南 | 工具入口、負責範圍、操作方式與測試維護位置。 |
 | [AGENTS.md](../AGENTS.md) | 唯一代理開發政策來源。 |
@@ -598,10 +621,11 @@ Codex 產品流程的預設參考配置為 `gpt-6.1-sol` 與 `high`。解析順�
 | 自然需求、必要資訊追問與工具探索 | [test_llm_novice_intake.py](../tests/e2e/test_llm_novice_intake.py)、[test_llm_discovery.py](../tests/e2e/test_llm_discovery.py) |
 | 執行計畫、使用者決策、訓練、已保存結果查詢與生成策略隔離／資源限制／清理復原指引 | [test_llm_execution_plans.py](../tests/e2e/test_llm_execution_plans.py)、[test_llm_strategy_execution_guidance.py](../tests/e2e/test_llm_strategy_execution_guidance.py) |
 | 自動 walk-forward 設定、尾端覆蓋與結果交付 | [test_llm_automatic_walk_forward.py](../tests/e2e/test_llm_automatic_walk_forward.py)（`-k automatic_walk_forward`） |
-| 固定參數比較、已保存 scope 比較／排名與參數提案 | [test_llm_comparison.py](../tests/e2e/test_llm_comparison.py)、[test_llm_research_proposal.py](../tests/e2e/test_llm_research_proposal.py) |
+| 固定參數比較、已保存 scope 排名、代表版本選取與參數提案 | [比較與排名](../tests/e2e/test_llm_comparison.py)、[代表版本](../tests/e2e/test_llm_representatives.py)（`-k representative`）、[參數提案](../tests/e2e/test_llm_research_proposal.py) |
 | 參數平臺 MCP 工具的模型相容性 | [test_llm_plateau.py](../tests/e2e/test_llm_plateau.py)（`-k plateau`） |
 | ML 研究與已保存序列 | [test_llm_ml.py](../tests/e2e/test_llm_ml.py)、[test_llm_evaluation_series.py](../tests/e2e/test_llm_evaluation_series.py)（序列情境用 `-k evaluation_series`） |
 | 已保存結果解讀、研究筆記更新、封存匯出與既有封存續讀 | [test_llm_research_delivery.py](../tests/e2e/test_llm_research_delivery.py) |
+| 單一已保存 run/scope 統計分析 | [test_llm_statistics.py](../tests/e2e/test_llm_statistics.py) |
 | HTTP 確認單可讀／不可讀、使用者拒絕執行、既有報告與封存網址交付 | [test_llm_http_delivery.py](../tests/e2e/test_llm_http_delivery.py)（`-k http_delivery`） |
 | 授權後的草稿清理 | [test_llm_cleanup.py](../tests/e2e/test_llm_cleanup.py) |
 
@@ -748,14 +772,15 @@ uv run --no-sync python -m tooling.git.change_scope --base origin/main --tree HE
 仍只要求其分流需要的工具。環境確認不取代候選內容、版本與執行結果驗證。
 
 須有乾淨且已提交的工作樹、可存取 repository 的 `gh`，以及開啟且指向主線的 PR。
-工具在隔離 repository 檢查合併候選，不切換開發分支：
+工具在隔離 repository 檢查合併候選，不切換開發分支。同一 PR 或同組本機 refs
+已有文件審查執行時，待其結束再重試。
 
 | 候選變更 | 執行檢查 |
 | --- | --- |
 | 一般文件 | 文件格式、連結與 SRS 結構；涉及 SRS 時再執行 Codex 一致性審查。 |
 | 已登錄簡報 | 文件與簡報專項；混合 SRS 時再執行 Codex 審查；視覺操作仍須人工確認。 |
 | 開發政策／已登錄開發工具及其已登錄的 Markdown 指引／已登錄工具專用測試支援檔案 | 必要的簡報專項、Codex 文件一致性審查、快速品質與完整 `tests/tooling`。 |
-| 產品／依賴／產品共用測試設施／未知或混合產品變更 | 必要的簡報專項、Codex 文件一致性審查、快速品質與完整離線 pytest。 |
+| 產品／依賴／產品共用測試設施／未知或混合產品變更 | 必要的簡報專項、Codex 文件一致性審查、快速品質與完整預設 pytest 套件。 |
 
 查詢 PR 與本機候選的分流規則時，參閱 [change_scope.py](../tooling/git/change_scope.py) 的
 `classify_changes` 與 `ChangeScope`。
@@ -768,8 +793,9 @@ snapshot 執行完整檢查；成功後由工具保存紀錄。手動要求完�
 可重用紀錄。兩個 scripts 可加 `--timeout-seconds <正整數>` 設定期限，預設 5400 秒；
 PR snapshot 仍使用 PR 命令自己的期限。
 
-PR 與本機合併候選先按整體差異決定檢查範圍，文件語意審查照常執行。隨後由
-[候選檢查](../tooling/git/candidates.py) 核對所需分流的最新紀錄：
+PR 與本機合併候選先按整體差異決定檢查範圍。文件複查只沿用審查責任與原文相同的通過紀錄。
+若 reviewer 身分（Codex 執行檔與版本、審查設定、工具及政策）有變或無法核實，所有批次重新送審。
+隨後由[候選檢查](../tooling/git/candidates.py) 核對所需測試分流的最新紀錄：
 
 - 測試輸入的路徑、Git blob 與 mode 全部相同，只有已登錄的一般文件改變時，
   沿用測試結果並補做文件格式、連結及 SRS 結構檢查。
@@ -778,8 +804,8 @@ PR 與本機合併候選先按整體差異決定檢查範圍，文件語意審�
 - 紀錄缺失、無法解析、執行中、失敗或不完整時不重用；不以最後一個文件 commit
   掩蓋更早的未驗證程式修改，也不退回較舊的成功紀錄。
 
-[紀錄工具](../tooling/git/receipts.py) 將每個分流的最新狀態保存於 Git common directory
-下的 `tradingdev-checks/`，不加入版本控制；同分流使用鎖避免同時寫入。每次先保存
+Git common directory 下的 `tradingdev-checks/` 保存[測試紀錄](../tooling/git/receipts.py)，
+文件審查紀錄位於其中的 `review-batches/`。各測試分流使用鎖，每次先保存
 執行中狀態，才探查環境或補做檢查，避免後續磁碟寫入失敗時留下舊成功紀錄。
 一般文件品質失敗仍阻擋候選；確認清理與環境正常後，可保留原測試 tree 的成功紀錄，
 修正文件後只需補驗證文件。逾時、中斷或清理未確認則不恢復該紀錄。紀錄綁定實際
@@ -843,7 +869,7 @@ uv run --no-sync python -m tooling.review_docs \
 | 為何選到這些文件？ | `behavior_contexts`、`requirement_contracts`、`development_contexts` 與各批 `document_sections` 列出責任及來源；`fallback_scope` 表示仍採該 owner 的保守背景。各 owner 批次都會承接同 owner 其他變更路徑的 registered behavior／development obligations，即使那些路徑在不同的 source units。 |
 | 必要來源是否在同一批？ | `source_contexts` 列出登錄來源及 Git 版本，再核對各批完整檔案與章節；交付清單或雜湊不等於原文，也不是審查通過證明。 |
 | 容量花在哪裡？ | `evidence_utf8_bytes` 是唯一原文；`delivered_original_*` 與 `repeated_original_*` 顯示交付及重複量，`prompt_overhead_*` 是指引與封裝成本。 |
-| 模型實際收到多少輸入？ | 查看各 `batches` 的 prompt 大小及 `total_prompt_*` 合計；`source_pool_utf8_bytes` 只是本機資料池，不是模型輸入。 |
+| 這次會送多少輸入？ | `total_prompt_utf8_bytes` 是完整計畫的輸入量，`source_pool_utf8_bytes` 是本機資料池大小。`Submitting` 顯示本次送審的批數與 UTF-8 bytes，跨範圍批次每次送審。`Reused batch` 列出沿用批次與先前通過的 tree。 |
 
 大小分別以 UTF-8 bytes 與 Unicode 字元計量，兩者都不是 tokens。若預設容量讓
 `--plan-only` 中止，可明示容量選項取得完整計畫；這不代表已核實模型容量。
@@ -852,8 +878,15 @@ uv run --no-sync python -m tooling.review_docs \
 文件脈絡分批，且每批都會重複完整的 assigned files 與 diff；partition 不能拆開
 assigned files。各 owner 批次的跨路徑承接會把同 owner 的 registered obligations
 放進該批的 selected context，即使那些路徑不在同一 source unit；這不限於保守 fallback，
-估容量時要一併計入。
+估容量時要一併計入。同一 owner 的相鄰批次若能以固定 Git blob 全文涵蓋原選章節、
+其餘章節一致，工具會在請求數不增加且總輸入較小時合併。
 若單批 prompt 仍超過上限，須拆分變更，或核實模型容量後調整上限。
+
+若 Markdown 差異區塊的正文提到 `tradingdev-statistics`，或候選差異涉及其已登錄的審查路徑，
+負責批次與跨範圍批次會取得同一 Git 版本的 `pyproject.toml`。用 `[project.scripts]`
+確認該版本是否提供這個命令，以及登錄的入口函式。
+審查保存統計契約文件，或在含此功能的版本審查 MCP run 工具模組時，負責批次可用同版的
+`src/tradingdev/mcp/tools/runs.py` 和 `src/tradingdev/mcp/server.py` 核對工具定義與 server 註冊。
 
 無工具 reviewer 無法自行開啟參照。必要原文須出現在需要它的批次；來源清單或
 其他批次的結論不能代替原文。缺少來源時，以 `--review-context-for SCOPE:PATH`

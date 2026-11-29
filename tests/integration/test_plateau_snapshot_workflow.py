@@ -30,7 +30,8 @@ def test_plateau_survives_stdio_restart_without_experiments() -> None:
                     for tool in tools
                     if tool.name == "get_evaluation_series_page"
                 )
-                assert description and "leaderboard" in description
+                assert description and "rank_candidates" in description
+                assert "rank_candidates" in {tool.name for tool in tools}
                 assert "analyze_parameter_plateau" in description
                 result = await client.call(
                     "analyze_parameter_plateau",

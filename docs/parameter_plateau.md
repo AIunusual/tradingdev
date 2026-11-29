@@ -130,7 +130,7 @@ evidence first; failure never authorizes a new experiment automatically.
 
 ## MCP workflow and delivery
 
-Discover saved signal candidates with `leaderboard`; jobs, generic artifacts and
+Discover saved signal candidates with `rank_candidates` and a `signal.<metric>`; jobs, generic artifacts and
 optional pointwise-series artifacts are separate inventories. An empty series
 list does not establish that no saved candidates exist.
 

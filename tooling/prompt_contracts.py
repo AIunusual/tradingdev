@@ -15,11 +15,10 @@ from tooling.context_budget import audit_environment, json_size, tool_context_re
 # Maintenance budgets, not model token limits or a client compatibility promise.
 BUDGETS = {
     "instructions": 11000,
-    # Saved-grid creation and fixed-snapshot continuation add registered schemas.
-    # Ownership/duplication review retains entry guidance and typed input bounds.
-    # These UTF-8 maintenance bounds do not assert a model's token capacity.
-    "model_tools": 80000,
-    "initial_total": 91000,
+    # Includes typed inputs for saved-grid creation and continuation. Detailed
+    # score and evidence semantics live in the output schema and saved pages.
+    "model_tools": 83500,
+    "initial_total": 94500,
     "strategy_section": 16000,
     "indicator_reference": 10000,
     "discovery_response": 20000,

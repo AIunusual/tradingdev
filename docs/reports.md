@@ -35,9 +35,11 @@ The parent's binding and report completeness are mechanically checked; natural
 language completeness, parameter/metric correspondence and navigation wording
 also require semantic review. Single-run delivery still identifies its run ID.
 
-`app/report_ml.py` reads one complete leaderboard file generation; missing IDs,
-corrupt records and duplicate stored identities fail without publishing a partial
-report. It does not load model pickle, retrain, rerun predictions or download data.
+The report reads the selected entries from one leaderboard generation. Its ranking
+and `source_sha256` cover the same ordered records, including entries outside
+the current MCP page. Missing IDs, corrupt records or duplicate stored identities
+stop publication. Generating this snapshot requires no model loading, retraining,
+prediction or data download.
 Leaderboard records carry the training dataset of the artifact they name, when it
 records one. Equality with the evaluation dataset means the score is in-sample only
 when the backend produced the signal from that artifact; under a caller-supplied
@@ -92,7 +94,7 @@ The selected candidates must satisfy the
 
 | MCP argument | CLI flag | Purpose |
 | --- | --- | --- |
-| `ml_ranking_metric` | `--ml-ranking-metric` | Choose the score. The default is `ic_mean`. |
+| `ml_ranking_metric` | `--ml-ranking-metric` | Use the bare signal metric name. For a ranking on `signal.rank_ic_mean`, pass `rank_ic_mean`. The default is `ic_mean`. |
 | `ml_allow_parameter_axes` | `--ml-allow-parameter-axes` | Allow a parameter sweep under the ML comparison rules. |
 | `ml_allow_mixed` | `--ml-allow-mixed` | Include otherwise incompatible evaluation contexts with a caveat to interpret their ranks as display order only. |
 | `ml_require_verified_baseline` | `--ml-require-verified-baseline` | Require valid saved raw evidence and matching baselines across the selected datasets. |
@@ -384,6 +386,8 @@ That hash identifies the content read for this report, not proof of external dat
 provenance. The block contains all candidate metrics, parameters and context,
 including the saved `producer_source`. Candidate tables and details display that
 source so same-name evaluations from different origins remain distinguishable.
+In ML block schema 3, `ranking.rank_by_scope_id` preserves shared ranks for ties.
+Earlier blocks record only display order.
 Legacy origin stays unknown; report generation does not consult the current model
 registry to fill it in. Interpret the model's training dataset with the saved
 source under the [ML evaluation contract](ml_research.md#recorded-signal-evaluations).

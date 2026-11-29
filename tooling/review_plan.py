@@ -25,6 +25,7 @@ from tooling.review_evidence import (
     automatic_document_paths,
 )
 from tooling.review_scope import (
+    CLI_REGISTRY,
     SCOPES,
     BehaviorContext,
     DevelopmentContext,
@@ -50,7 +51,7 @@ if TYPE_CHECKING:
 
 MAX_PROMPT_BYTES = 240_000
 MAX_TOTAL_PROMPT_BYTES = 3_000_000
-SCOPE_POLICY_VERSION = 15
+SCOPE_POLICY_VERSION = 18
 
 REVIEW_INSTRUCTIONS = (
     "Review documentation consistency for the supplied immutable Git change. "
@@ -185,17 +186,26 @@ def _bytes(value: str) -> int:
 
 
 def _expected_source_contexts(
-    changed_paths: Iterable[str], candidate_paths: Iterable[str]
+    diffs: dict[str, str],
+    candidate_paths: Iterable[str],
+    base_blob_paths: Iterable[str],
 ) -> dict[str, dict[str, Any]]:
     """Recompute required support from registered anchors, not supplied metadata."""
+    changed = set(diffs)
     present = set(candidate_paths)
+    previous = (present - changed) | set(base_blob_paths)
     return {
         path: {
             "version": "candidate" if path in present else "base",
             "paths": sorted(set(context.required_paths)),
         }
-        for path in sorted(changed_paths)
-        if (context := source_context_for_path(path)) is not None
+        for path in sorted(changed)
+        if (
+            context := source_context_for_path(
+                path, present if path in present else previous, diff=diffs[path]
+            )
+        )
+        is not None
     }
 
 
@@ -857,6 +867,39 @@ class ReviewPlan:
     prompts: tuple[str, ...]
     manifest: dict[str, Any]
 
+    def scope_keys(self) -> list[str | None]:
+        """Identify verified scope inputs independently of snapshot provenance."""
+        keys: list[str | None] = []
+        prefix = REVIEW_INSTRUCTIONS + SCOPE_INSTRUCTIONS
+        for prompt, batch in zip(self.prompts, self.manifest["batches"], strict=True):
+            if batch["phase"] != "scope":
+                keys.append(None)  # Always submit the complete cross-scope diff.
+                continue
+            content = json.loads(prompt.removeprefix(prefix))
+            del content["candidate_tree"]
+            # Other owners can split their work and renumber this unit. Its
+            # assigned paths, sections and partition responsibilities stay bound.
+            del (
+                content["source_unit"],
+                content["batch"]["index"],
+                content["batch"]["count"],
+            )
+            for section in content["document_sections"]:
+                # Unselected lines share this blob. Keep the exact selected text,
+                # path, version, headings, line range and assignment in the key.
+                del section["blob_oid"]
+            keys.append(
+                _digest(
+                    [
+                        prefix,
+                        content,
+                        self.manifest["scope_policy_version"],
+                        self.manifest["candidate_policy_blob"],
+                    ]
+                )
+            )
+        return keys
+
     def verify(self) -> None:
         payload = {
             key: value for key, value in self.manifest.items() if key != "plan_hash"
@@ -867,10 +910,38 @@ class ReviewPlan:
             self.manifest["prompt_hashes"]
         ):
             raise ReviewError("Review prompts differ from the prepared plan.")
+        if len(self.prompts) != len(self.manifest["batches"]):
+            raise ReviewError("Review batches and prepared prompts differ.")
+        contents = []
+        diffs: dict[str, str] = {}
+        for prompt, batch in zip(self.prompts, self.manifest["batches"], strict=True):
+            instruction = (
+                SCOPE_INSTRUCTIONS
+                if batch["phase"] == "scope"
+                else CROSS_SCOPE_INSTRUCTIONS
+            )
+            prefix = REVIEW_INSTRUCTIONS + instruction
+            if not prompt.startswith(prefix):
+                raise ReviewError("Review batch instructions changed.")
+            content = json.loads(prompt[len(prefix) :])
+            contents.append(content)
+            for path, diff in content["path_diffs"].items():
+                if diffs.setdefault(path, diff) != diff:
+                    raise ReviewError(
+                        f"Review batches disagree on the original diff: {path}"
+                    )
+        if diffs.keys() != set(self.manifest["changed_paths"]) - set(
+            self.manifest["excluded_from_content"]
+        ):
+            raise ReviewError("Review prompts do not cover every changed path.")
         contexts = _expected_source_contexts(
-            set(self.manifest["changed_paths"])
-            - set(self.manifest["excluded_from_content"]),
+            diffs,
             self.manifest["candidate_tree_inventory"],
+            (
+                path
+                for batch in self.manifest["batches"]
+                for path in batch["base_file_blobs"]
+            ),
         )
         if contexts != self.manifest.get("source_contexts", {}):
             raise ReviewError("Review supporting source obligations changed.")
@@ -891,24 +962,11 @@ class ReviewPlan:
             required_sources
         ):
             raise ReviewError("Review supporting source inventory is incomplete.")
-        if len(self.prompts) != len(self.manifest["batches"]):
-            raise ReviewError("Review batches and prepared prompts differ.")
         audit = self.manifest.get("cross_scope_audit")
         audit_parts = []
         units = self.manifest["source_units"]
         unit_by_id = {unit["id"]: unit for unit in units}
-        contents = []
-        for prompt, batch in zip(self.prompts, self.manifest["batches"], strict=True):
-            instruction = (
-                SCOPE_INSTRUCTIONS
-                if batch["phase"] == "scope"
-                else CROSS_SCOPE_INSTRUCTIONS
-            )
-            prefix = REVIEW_INSTRUCTIONS + instruction
-            if not prompt.startswith(prefix):
-                raise ReviewError("Review batch instructions changed.")
-            content = json.loads(prompt[len(prefix) :])
-            contents.append(content)
+        for content, batch in zip(contents, self.manifest["batches"], strict=True):
             for key in (
                 "phase",
                 "scope",
@@ -928,7 +986,6 @@ class ReviewPlan:
                 "path_owners",
                 "excluded_from_content",
                 "exclusion_reasons",
-                "scoped_context_paths",
                 "presentation_context_paths",
                 "unchanged_presentation_context_paths",
                 "requirement_context_paths",
@@ -939,6 +996,13 @@ class ReviewPlan:
                 self.manifest["candidate_tree_inventory"]
             ):
                 raise ReviewError("Review candidate tree inventory changed.")
+            explicit_sources = self.manifest["scoped_context_paths"]
+            if batch["phase"] == "scope":
+                explicit_sources = {
+                    k: v for k, v in explicit_sources.items() if k == batch["scope"]
+                }
+            if content.get("scoped_context_paths") != explicit_sources:
+                raise ReviewError("Review scoped context assignment changed.")
             if (
                 content.get("context_partition") != batch.get("context_partition")
                 or content.get("assigned_document_sections")
@@ -982,11 +1046,14 @@ class ReviewPlan:
                     raise ReviewError("Review document inventory changed.")
                 _verify_fixed_context(content, audit, regular_context)
                 audit_parts.append(batch)
-                continue
-            unit = unit_by_id.get(batch.get("source_unit"))
-            if unit is None:
-                raise ReviewError("Review scope batch has no source unit.")
-            _verify_fixed_context(content, unit, regular_context)
+                # Other entries identify sources delivered to individual scopes.
+                # The registry is also mandatory in the audit itself.
+                delivered = [item for item in delivered if item["path"] == CLI_REGISTRY]
+            else:
+                unit = unit_by_id.get(batch.get("source_unit"))
+                if unit is None:
+                    raise ReviewError("Review scope batch has no source unit.")
+                _verify_fixed_context(content, unit, regular_context)
             for item in delivered:
                 version, path = item["version"], item["path"]
                 source_key = (
@@ -1117,7 +1184,9 @@ def build_review_plan(
     for path in diffs:
         if path in raw["candidate_tree_inventory"] and path not in files:
             raise ReviewError(f"Missing complete changed candidate file: {path}")
-    source_contexts = _expected_source_contexts(diffs, raw["candidate_tree_inventory"])
+    source_contexts = _expected_source_contexts(
+        diffs, raw["candidate_tree_inventory"], raw["base_file_blobs"]
+    )
     if raw.get("source_contexts", {}) != source_contexts:
         raise ReviewError("Registered supporting source provenance is inconsistent.")
     required_sources = _source_requirements(source_contexts, diffs)
@@ -1680,6 +1749,9 @@ def build_review_plan(
         return common | {
             "phase": "scope",
             "scope": scope,
+            "scoped_context_paths": {scope: context_mapping[scope]}
+            if scope in context_mapping
+            else {},
             "assigned_paths": paths,
             "path_diffs": {p: diffs[p] for p in paths if p in diffs},
             "candidate_files": {p: files[p] for p in sorted(included) if p in files},
@@ -1761,6 +1833,18 @@ def build_review_plan(
     batches: list[dict[str, Any]] = []
     source_units: list[dict[str, Any]] = []
 
+    document_inventory: dict[str, list[dict[str, Any]]] = {}
+
+    def record_document_sections(sections: Iterable[dict[str, Any]]) -> None:
+        for section in sections:
+            item = {
+                key: section[key]
+                for key in ("version", "blob_oid", "start_line", "end_line", "headings")
+            }
+            index = document_inventory.setdefault(section["path"], [])
+            if item not in index:
+                index.append(item)
+
     def partition_document_context(
         batch: dict[str, Any], *, required: bool = True
     ) -> list[dict[str, Any]]:
@@ -1839,16 +1923,33 @@ def build_review_plan(
             for index, part in enumerate(parts, start=1)
         ]
 
+    def same_remaining_sections(
+        original: dict[str, Any], combined: dict[str, Any]
+    ) -> bool:
+        # A full candidate in every joint partition covers sections of that
+        # exact Git blob. Base sections and all other selections must match.
+        remaining = [
+            section
+            for section in original["document_sections"]
+            if not (
+                section["version"] == "candidate"
+                and combined["candidate_file_blobs"].get(section["path"])
+                == section["blob_oid"]
+            )
+        ]
+        joint_sections: list[dict[str, Any]] = combined["document_sections"]
+        return remaining == joint_sections
+
     def append_source_unit(batch: dict[str, Any]) -> None:
         identifier = len(source_units) + 1
-        complete_sections = batch["document_sections"]
         parts = partition_document_context(batch)
-        if source_units and len(parts) > 1:
+        # These selections reach the reviewer as slices or as the identical
+        # full blob after a merge. Preserve their line ranges for the audit.
+        record_document_sections(batch["document_sections"])
+        if source_units:
             previous = source_units[-1]
-            previous_parts = [
-                part for part in batches if part["source_unit"] == previous["id"]
-            ]
-            if previous["scope"] == batch["scope"] and len(previous_parts) > 1:
+            if previous["scope"] == batch["scope"]:
+                previous_parts = batches[-batches[-1]["context_partition"]["count"] :]
                 owner_paths = owner_contract_paths(previous["scope"])
                 previous_batch = scope_batch(
                     previous["scope"],
@@ -1860,13 +1961,9 @@ def build_review_plan(
                     previous["assigned_paths"] + batch["assigned_paths"],
                     owner_paths=owner_paths,
                 )
-                # Identical selected originals keep the audit inventory and
-                # review obligations unchanged; no broader context is discarded.
-                if (
-                    previous_batch["document_sections"]
-                    == complete_sections
-                    == combined["document_sections"]
-                ):
+                if same_remaining_sections(
+                    previous_batch, combined
+                ) and same_remaining_sections(batch, combined):
                     joint_parts = partition_document_context(combined, required=False)
                     separate = previous_parts + numbered_parts(parts, identifier)
                     joint = numbered_parts(joint_parts, previous["id"])
@@ -1893,7 +1990,7 @@ def build_review_plan(
                 "delivered_source_inventory": batch["delivered_source_inventory"],
                 "document_sections": [
                     {key: value for key, value in section.items() if key != "text"}
-                    for section in complete_sections
+                    for section in batch["document_sections"]
                 ],
             }
         )
@@ -1933,19 +2030,15 @@ def build_review_plan(
         audit_context = additional | scoped.get("cross_scope", set())
         if not presentation & PRESENTATION_ARTIFACT_PATHS:
             audit_context |= presentation
+        if ("candidate", CLI_REGISTRY) in required_sources:
+            audit_context.add(CLI_REGISTRY)
+        audit_base = (
+            {CLI_REGISTRY: base_sources[CLI_REGISTRY]}
+            if ("base", CLI_REGISTRY) in required_sources
+            else {}
+        )
         audit_sections = document_context("cross_scope", audit_context, [])
-        delivered_sections = [
-            section for batch in batches for section in batch["document_sections"]
-        ] + audit_sections
-        document_inventory: dict[str, list[dict[str, Any]]] = {}
-        for section in delivered_sections:
-            item = {
-                key: section[key]
-                for key in ("version", "blob_oid", "start_line", "end_line", "headings")
-            }
-            index = document_inventory.setdefault(section["path"], [])
-            if item not in index:
-                index.append(item)
+        record_document_sections(audit_sections)
         for path in sorted(set(owners) & doc_index.keys()):
             document_inventory[path] = [
                 part
@@ -1965,9 +2058,9 @@ def build_review_plan(
             "assigned_paths": [],
             "path_diffs": diffs,
             "candidate_files": {p: files[p] for p in sorted(audit_context)},
-            "base_source_files": {},
-            "base_file_blobs": {},
-            "base_file_modes": {},
+            "base_source_files": audit_base,
+            "base_file_blobs": {p: raw["base_file_blobs"][p] for p in audit_base},
+            "base_file_modes": {p: raw["base_file_modes"][p] for p in audit_base},
             "delivered_source_inventory": sorted(
                 {
                     (item["version"], item["path"]): item
@@ -2059,6 +2152,7 @@ def build_review_plan(
         sum(size.characters for size in overhead_sizes),
     )
     manifest: dict[str, Any] = common | {
+        "candidate_policy_blob": raw["candidate_file_blobs"].get("AGENTS.md"),
         "schema_version": 3,
         "status": "planned_not_reviewed",
         "requested_scopes": review_scopes,

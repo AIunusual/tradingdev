@@ -8,6 +8,7 @@ responsibility registry cannot hide new content.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -18,7 +19,7 @@ from tooling.documentation import markdown_heading_locations
 from tooling.requirements import DOCUMENT_SCOPES, markdown_lines
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Collection, Iterable
 
     from markdown_it.token import Token
 
@@ -433,6 +434,7 @@ _DOC_HEADINGS["docs/execution_plans.md"].update(
 # context until its responsibility has been reviewed and registered.
 _WHOLE_DOC_SCOPES: dict[str, frozenset[str]] = {
     **{path: frozenset(scopes) for path, scopes in DOCUMENT_SCOPES.items()},
+    "docs/statistics_analysis.md": frozenset({"results", "interfaces"}),
     "docs/talks/tradingdev-introduction/README.md": frozenset(
         {"presentation", "tooling"}
     ),
@@ -611,6 +613,7 @@ _DEVELOPMENT_CONTEXTS: dict[str, DevelopmentContext] = {
         "tooling/git/check_pr.py",
         "tooling/git/change_scope.py",
         "tooling/review_docs.py",
+        "tooling/review_batches.py",
         "tooling/review_options.py",
         "tooling/review_scope.py",
         "tooling/review_plan.py",
@@ -631,7 +634,9 @@ _DEVELOPMENT_CONTEXTS: dict[str, DevelopmentContext] = {
         "tests/tooling/test_pr_base_refresh.py",
         "tests/tooling/test_review_docs.py",
         "tests/tooling/test_review_scope.py",
+        "tests/tooling/test_review_statistics_sources.py",
         "tests/tooling/test_review_plan.py",
+        "tests/tooling/test_review_plan_packing.py",
     ),
     **_development_paths(
         {"candidate_review", "environment_quality"},
@@ -722,6 +727,7 @@ _EXACT_SCOPES = {
     "research/mae_analysis.py": "tooling",
     "tests/test_mae_analysis.py": "tooling",
     "docs/strategy_contract.md": "strategy",
+    "docs/statistics_analysis.md": "results",
     "docs/run_artifacts.md": "results",
     "docs/ml_research.md": "ml",
     "docs/execution_plans.md": "execution",
@@ -749,6 +755,7 @@ _MODULE_EXACT_SCOPES = {
             "__main__.py",
             "adapters/test_cli.py",
             "adapters/test_cli_execution_guidance.py",
+            "adapters/test_statistics_cli.py",
             "adapters/test_cli_report.py",
             "adapters/test_codex_recording.py",
             "main.py",
@@ -805,6 +812,7 @@ _MODULE_EXACT_SCOPES = {
             "adapters/test_quantstats_report.py",
             "adapters/test_research_report.py",
             "app/benchmark_service.py",
+            "app/contracts/statistics.py",
             "app/contracts/conversations.py",
             "app/contracts/research.py",
             "app/contracts/research_notes.py",
@@ -820,6 +828,8 @@ _MODULE_EXACT_SCOPES = {
             "app/test_metric_json_contract.py",
             "app/test_research_notes.py",
             "app/test_research_report_service.py",
+            "app/statistics_service.py",
+            "app/test_statistics_analysis.py",
             "app/test_saved_walk_forward.py",
             "app/test_volume_monthly_loss_artifacts.py",
             "domain/benchmark.py",
@@ -1340,6 +1350,16 @@ _STATISTICS_ARCHITECTURE_REFERENCE = (
     "績效計算與對話摘要",
 )
 _TEST_DESIGN_REFERENCE = ("docs/development.md", "測試設計與精簡")
+_SAVED_STATISTICS_SERVICE = "src/tradingdev/app/statistics_service.py"
+_SAVED_STATISTICS_SCHEMA = "src/tradingdev/app/contracts/statistics.py"
+CLI_REGISTRY = "pyproject.toml"
+_STATISTICS_COMMAND = re.compile(r"(?<![\w-])tradingdev-statistics(?![\w-])", re.ASCII)
+_STATISTICS_CLI = "src/tradingdev/adapters/cli/statistics.py"
+_SAVED_STATISTICS_CONTEXT = BehaviorContext(
+    frozenset({"FR-RES-009", "NFR-DATA-001"}),
+    frozenset(),
+    (_STATISTICS_ARCHITECTURE_REFERENCE,),
+)
 _PRODUCT_BENCHMARK_REFERENCE = ("docs/performance_artifacts.md", "benchmarks")
 _STATISTICS_API_CONTEXT = BehaviorContext(
     frozenset(), frozenset(), (_STATISTICS_ARCHITECTURE_REFERENCE,)
@@ -1369,6 +1389,24 @@ _RESEARCH_BENCHMARK_TEST_CONTEXT = BehaviorContext(
 # the conservative owner-based fallback. Changed Markdown is selected from its
 # actual changed sections, not assigned a whole-document behavior here.
 _BEHAVIOR_CONTEXTS: dict[str, BehaviorContext] = {
+    **dict.fromkeys(
+        (_SAVED_STATISTICS_SERVICE, _SAVED_STATISTICS_SCHEMA, _STATISTICS_CLI),
+        _SAVED_STATISTICS_CONTEXT,
+    ),
+    **dict.fromkeys(
+        (
+            "tests/app/test_statistics_analysis.py",
+            "tests/adapters/test_statistics_cli.py",
+            "tests/e2e/test_llm_statistics.py",
+        ),
+        BehaviorContext(
+            _SAVED_STATISTICS_CONTEXT.requirement_ids,
+            frozenset(),
+            (_STATISTICS_ARCHITECTURE_REFERENCE, _TEST_DESIGN_REFERENCE),
+        ),
+    ),
+    "src/tradingdev/domain/statistics/performance.py": _STATISTICS_API_CONTEXT,
+    "tests/domain/statistics/test_statistics_performance.py": _STATISTICS_TEST_CONTEXT,
     "src/tradingdev/adapters/storage/sqlite.py": _SQLITE_STORAGE_CONTEXT,
     "src/tradingdev/domain/statistics/benchmark.py": _RESEARCH_BENCHMARK_CONTEXT,
     "src/tradingdev/domain/statistics/comparison.py": _STATISTICS_API_CONTEXT,
@@ -1635,9 +1673,84 @@ def _statistics_sources(*modules: str) -> tuple[str, ...]:
     return tuple(f"src/tradingdev/domain/statistics/{module}.py" for module in modules)
 
 
+_SAVED_STATISTICS_INPUTS = _statistics_sources(
+    "sharpe", "breakeven", "performance", "periods"
+) + (
+    "src/tradingdev/domain/performance/sampling.py",
+    "src/tradingdev/app/trade_history_service.py",
+)
+_SAVED_STATISTICS_API = (_SAVED_STATISTICS_SERVICE, _SAVED_STATISTICS_SCHEMA)
+_SAVED_STATISTICS_DOCUMENT = "docs/statistics_analysis.md"
+_STATISTICS_MODEL_TEST = "tests/e2e/test_llm_statistics.py"
+_STATISTICS_MCP = "src/tradingdev/mcp/tools/runs.py"
+_MCP_SERVER = "src/tradingdev/mcp/server.py"
+_CONTRACT_VALIDATION = "src/tradingdev/app/contracts/common.py"
+_SAVED_STATISTICS_CONTRACTS = (
+    _SAVED_STATISTICS_DOCUMENT,
+    "docs/requirements/results.md",
+)
+# Shared entry points exist in trees predating the saved-run feature. If any
+# feature entry survives, require the complete registered evidence and fail on
+# a missing dependency. A deleted anchor uses the inventory of its base tree.
+_SHARED_STATISTICS_SOURCES = {
+    _STATISTICS_MCP: (*_SAVED_STATISTICS_API, _CONTRACT_VALIDATION, _MCP_SERVER),
+    _MCP_SERVER: (_STATISTICS_MCP, _SAVED_STATISTICS_SERVICE),
+    "tests/mcp/test_history_contracts.py": (
+        *_SAVED_STATISTICS_API,
+        _STATISTICS_MCP,
+        _CONTRACT_VALIDATION,
+    ),
+    "tests/integration/test_mcp_contracts.py": (_STATISTICS_MCP,),
+    "src/tradingdev/domain/statistics/performance.py": (_SAVED_STATISTICS_SERVICE,),
+    "tests/domain/statistics/test_statistics_performance.py": (
+        _SAVED_STATISTICS_SERVICE,
+    ),
+}
+
+
 # Only these reviewed consumers request supporting sources. In particular, this
 # is not a directory-wide rule for existing or future statistics modules/tests.
 _SOURCE_CONTEXTS: dict[str, SourceContext] = {
+    _SAVED_STATISTICS_DOCUMENT: SourceContext(
+        (
+            *_SAVED_STATISTICS_API,
+            *_SAVED_STATISTICS_INPUTS,
+            _CONTRACT_VALIDATION,
+            _STATISTICS_MODEL_TEST,
+            _STATISTICS_CLI,
+            CLI_REGISTRY,
+            _STATISTICS_MCP,
+            _MCP_SERVER,
+        )
+    ),
+    _SAVED_STATISTICS_SERVICE: SourceContext(
+        (_SAVED_STATISTICS_SCHEMA, *_SAVED_STATISTICS_INPUTS)
+    ),
+    _SAVED_STATISTICS_SCHEMA: SourceContext(
+        (_SAVED_STATISTICS_SERVICE, _CONTRACT_VALIDATION)
+    ),
+    _STATISTICS_CLI: SourceContext((*_SAVED_STATISTICS_API, CLI_REGISTRY)),
+    "tests/app/test_statistics_analysis.py": SourceContext(
+        _SAVED_STATISTICS_API + _SAVED_STATISTICS_INPUTS
+    ),
+    "tests/adapters/test_statistics_cli.py": SourceContext(
+        (_STATISTICS_CLI, _SAVED_STATISTICS_SERVICE)
+    ),
+    _STATISTICS_MODEL_TEST: SourceContext(
+        (
+            *_SAVED_STATISTICS_API,
+            _STATISTICS_MCP,
+            "tests/app/test_statistics_analysis.py",
+        )
+    ),
+    "src/tradingdev/domain/statistics/performance.py": SourceContext(
+        _statistics_sources("periods", "sharpe")
+        + ("src/tradingdev/domain/performance/sampling.py",)
+    ),
+    "tests/domain/statistics/test_statistics_performance.py": SourceContext(
+        _statistics_sources("performance", "periods", "sharpe")
+        + ("src/tradingdev/domain/performance/sampling.py",)
+    ),
     "src/tradingdev/domain/statistics/benchmark.py": SourceContext(
         _statistics_sources("comparison", "periods", "sharpe", "_validation")
         + ("src/tradingdev/domain/benchmark.py",)
@@ -1677,7 +1790,24 @@ _SOURCE_CONTEXTS: dict[str, SourceContext] = {
 }
 
 
-def source_context_for_path(path: str) -> SourceContext | None:
+def _mentions_statistics_command(diff: str) -> bool:
+    """Match original Markdown lines, excluding Git headers and line markers."""
+    in_hunk = False
+    for line in diff.split("\n"):
+        if line.startswith("@@ "):
+            in_hunk = True
+        elif (
+            in_hunk
+            and line.startswith((" ", "+", "-"))
+            and _STATISTICS_COMMAND.search(line[1:])
+        ):
+            return True
+    return False
+
+
+def source_context_for_path(
+    path: str, tree_paths: Collection[str] = (), *, diff: str = ""
+) -> SourceContext | None:
     """Return exact registered sources without inferring new responsibilities."""
     normalized = PurePosixPath(path)
     if (
@@ -1686,7 +1816,18 @@ def source_context_for_path(path: str) -> SourceContext | None:
         or normalized.as_posix() != path
     ):
         return None
-    return _SOURCE_CONTEXTS.get(path)
+    context = _SOURCE_CONTEXTS.get(path)
+    shared = _SHARED_STATISTICS_SOURCES.get(path)
+    if shared and any(
+        marker in tree_paths
+        for marker in (*_SAVED_STATISTICS_API, _SAVED_STATISTICS_DOCUMENT)
+    ):
+        required = context.required_paths if context is not None else ()
+        return SourceContext((*required, *shared, *_SAVED_STATISTICS_CONTRACTS))
+    if path.endswith(".md") and _mentions_statistics_command(diff):
+        required = context.required_paths if context else ()
+        return SourceContext(tuple(dict.fromkeys((*required, CLI_REGISTRY))))
+    return context
 
 
 def behavior_context_for_path(path: str) -> BehaviorContext | None:

@@ -43,18 +43,13 @@ def register(mcp: MCPServer, service: PlateauService) -> None:
     ) -> PlateauResponse | PlateauError:
         """Analyze saved parameter stability and save a fixed collection.
 
-        Select run_id + run.<metric> (all trial/*/train only), or explicit entry_ids
-        + signal.<metric>. Parameter axes are JSON pointers (/window, /threshold).
-        Bare horizon/window/n_quantiles are signal-evaluation settings only.
-        Include every numeric level, even undefined.
-        Run axes must match the saved search; signal axes describe the selection.
-        Fixed conditions must match; cross-horizon verifies raw inputs/evaluation
-        rows. Duplicate coordinates, categories and incomplete evidence are refused.
-        Radius uses grid indices; min_neighborhood limits plateau-best eligibility.
-        No new experiments or sample filter. Values retain units; minimizing negates
-        score only. Stability is no out-of-sample/profit proof. Response limitations
-        define scores; get_parameter_plateau continues analysis_id. Deliver artifact
-        via get_artifact_download or verified host file delivery.
+        Select run_id + run.<metric> for the full training grid, or explicit
+        entry_ids + signal.<metric>. Include all numeric levels, even undefined.
+        Use parameter JSON pointers (/window, /threshold); bare horizon, window
+        and n_quantiles are signal evaluation settings. Radius counts grid steps;
+        min_neighborhood sets the neighbor count needed for plateau-best.
+        Read limitations and derived_definitions before interpreting results.
+        Continue with get_parameter_plateau; deliver the complete JSON artifact.
         """
         payload = service.analyze(
             metric=metric,
@@ -82,12 +77,7 @@ def register(mcp: MCPServer, service: PlateauService) -> None:
         offset: PageOffset = 0,
         limit: PageLimit = 20,
     ) -> PlateauResponse | PlateauError:
-        """Read a hash-verified page of one fixed plateau collection after creation.
-
-        Follow cells.next_offset; total includes undefined/absent cells. Summary,
-        source_hash and artifact stay fixed across pages, restarts and updates.
-        Missing/tampered artifacts fail. Artifact retains complete source evidence.
-        """
+        """Read a fixed analysis by ID. Follow cells.next_offset for all cells."""
         payload = service.read(analysis_id, offset=offset, limit=limit)
         return (PlateauResponse if payload["success"] else PlateauError).model_validate(
             payload

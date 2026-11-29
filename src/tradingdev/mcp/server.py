@@ -21,8 +21,10 @@ from tradingdev.app.job_store import JobStore
 from tradingdev.app.ml_service import MLService
 from tradingdev.app.plateau_service import PlateauService
 from tradingdev.app.report_service import ReportService
+from tradingdev.app.representative_service import RepresentativeService
 from tradingdev.app.research_note_service import ResearchNoteService
 from tradingdev.app.run_service import RunService
+from tradingdev.app.statistics_service import StatisticsService
 from tradingdev.app.strategy_cleanup_service import StrategyCleanupService
 from tradingdev.app.strategy_service import StrategyService
 from tradingdev.app.trade_history_service import TradeHistoryService
@@ -38,6 +40,7 @@ from tradingdev.mcp.tools import (
     jobs,
     ml,
     plateau,
+    representatives,
     research_notes,
     runs,
     strategy,
@@ -141,6 +144,7 @@ def create_server(
     execution.register(mcp, execution_service)
     jobs.register(mcp, job_service)
     runs.register(mcp, run_service)
+    runs.register_statistics(mcp, StatisticsService(workspace=workspace, store=store))
     history.register(
         mcp,
         TradeHistoryService(workspace=workspace, store=store),
@@ -150,6 +154,7 @@ def create_server(
         mcp, artifact_service, public_base_url=public_base_url
     )
     research_notes.register(mcp, ResearchNoteService(workspace, store), downloads)
+    representatives.register(mcp, RepresentativeService(workspace, store))
     feature_requests.register(mcp, feature_request_service)
     ml.register(mcp, MLService(workspace=workspace, data_service=data_service))
     plateau.register(mcp, PlateauService(workspace=workspace, store=store))

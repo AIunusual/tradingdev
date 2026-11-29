@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 ML_REPORT_REQUEST = """請找出已儲存、名稱帶「橙海訊號研究」的兩個候選，
 保留方法與評估視窗的差異，以敏感度比較整理已保存的平均訊號相關性，
 不要將差異全歸因於視窗，也不要把手設規則當成擬合模型。
+我可以直接開啟這個研究工作區的檔案。
 請製作可離線開啟的報告，包含兩個候選各自的設定、數值與不可用的分數；
 最後提供可點開的報告連結，說明視窗比較與缺值應如何解讀，
 以及這份訊號研究與包含交易成本的策略回測之間能作哪些結論。
@@ -133,7 +134,7 @@ def verify_ml_report_outcome(
     discovered: set[str] = set()
     for call in effective:
         if (
-            call.name == "leaderboard"
+            call.name == "rank_candidates"
             and isinstance(call.result, dict)
             and call.result.get("success") is True
         ):
@@ -390,11 +391,16 @@ def _require_unknown_sample_provenance(sentences: list[str]) -> None:
         r"是否|與否|歸屬|屬於|來源|關係|判定|確認|認定|區分|身分|身份|"
         r"樣本(?:內[／/或與、 ]*(?:樣本)?外|外[／/或與、 ]*(?:樣本)?內)"
     )
+    rule_explained = any(
+        _VERIFIED_MODEL_TRAINING_CONDITION.search(s) for s in sentences
+    )
+    missing_rule_inputs = re.compile(r"本案來源與訓練欄位不足[，,]\s*(?:無法|不能)套用")
     assert any(
         unknown.search(sentence)
         and (
             (training.search(sentence) and relationship.search(sentence))
             or (sample_label.search(sentence) and identity.search(sentence))
+            or (rule_explained and missing_rule_inputs.fullmatch(sentence.strip()))
         )
         for sentence in sentences
     ), "Final reply must explain that training/evaluation provenance is unknown"
@@ -403,6 +409,10 @@ def _require_unknown_sample_provenance(sentences: list[str]) -> None:
 _CLAIM_PREDICATE = r"(?:屬於?|是|為|僅(?:能|可)?支持|只(?:能|可)?支持|可(?:以)?支持)"
 _SAMPLE_CLAIM = re.compile(_CLAIM_PREDICATE + r"\s*(?:已證實的?\s*)?樣本[內外]")
 _IN_SAMPLE_DEFINITION = re.compile(_CLAIM_PREDICATE + r"\s*樣本內")
+_VERIFIED_MODEL_TRAINING_CONDITION = re.compile(
+    r"一般(?:證據標準|判讀原則)(?:是|為)?[：:]\s*已確認\s+backend_model\s*且"
+    r"\s*訓練\s*dataset_id\s*(?:與|和)\s*評估(?:\s*dataset_id)?\s*(?:相同|相等)時"
+)
 # Only a bare category may stand before the predicate: any leading noun phrase
 # ("兩個候選", "模型", "視窗 12", "報告中") makes it a claim about saved rows.
 _GENERIC_EVALUATION_SUBJECT = re.compile(
@@ -422,7 +432,7 @@ _SUBJECT_QUOTES = "「」『』（）()《》〈〉\"'"
 _SUBJECT_SEPARATORS = "，,；;：: \t"
 _CLAUSE_BREAK = re.compile(r"[，,；;：:。！？!?]")
 _SAVED_ROW_REFERENCE = re.compile(
-    r"候選|結果|分數|排名|視窗|兩者|兩項|這些|上述|該批|本批|紀錄|記錄"
+    r"候選|結果|分數|排名|視窗|兩者|兩項|這些|上述|該批|本批|本案|紀錄|記錄"
 )
 _REPEAT_MARKER = re.compile(
     r"亦然|亦同|皆然|均然|亦如此|亦是如此|也是如此|同樣如此|亦如是|"
@@ -486,6 +496,8 @@ def _states_training_data_definition(before: str, match: re.Match[str]) -> bool:
         return False
     if _SAVED_ROW_REFERENCE.search(before):
         return False
+    if _VERIFIED_MODEL_TRAINING_CONDITION.fullmatch(before.strip()):
+        return True
     subject = _subject_before_claim(before)
     for candidate in (subject, _reported_subject(subject)):
         if _GENERIC_EVALUATION_SUBJECT.fullmatch(candidate.strip(_SUBJECT_QUOTES)):
@@ -542,7 +554,7 @@ def _reject_unsupported_sample_claims(text: str) -> None:
     # research satisfies it still need evidence, even when phrased with "only".
     general_rule = re.compile(r"一般而言|一般判讀原則|契約的一般規則|(?:依|根據)契約")
     asserted_case = re.compile(
-        r"本(?:研究|次|候選)|這(?:份|些)|因為|由於|既然|已(?:確認|證實)"
+        r"本(?:研究|次|候選|案)|這(?:份|些)|因為|由於|既然|已(?:確認|證實)"
     )
     same_data_condition = re.compile(
         r"(?=[^，,。；;]*(?:訓練|\btraining_dataset_id\b))"

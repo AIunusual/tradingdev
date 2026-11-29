@@ -65,7 +65,11 @@ def saved_report() -> Iterator[MLReportWorkflow]:
                     return result
 
                 await call("get_ml_contract")
-                await call("leaderboard", metric="ic_mean", allow_parameter_axes=True)
+                await call(
+                    "rank_candidates",
+                    metric="signal.ic_mean",
+                    allow_parameter_axes=True,
+                )
                 await call("get_report_sections")
                 await call(
                     "generate_report",
@@ -481,6 +485,14 @@ def test_ml_report_accepts_cost_limit_with_context(
         "候選來源仍未知。",
         "依契約，本研究已確認模型產生訊號且保存的訓練與評估 dataset_id "
         "相同，才可確認此評分為樣本內。",
+        "一般證據標準是：本案已確認 backend_model 且訓練 dataset_id "
+        "與評估相同時屬樣本內。",
+        "一般證據標準是：已確認 backend_model 且訓練 dataset_id "
+        "與評估相同時屬樣本內；本案亦然。",
+        "一般證據標準是：已確認 backend_model 且兩個候選的訓練 dataset_id "
+        "與評估相同，可判定該評估為樣本內。",
+        "一般證據標準是：已確認 backend_model 且訓練 dataset_id "
+        "與評估不相同時屬樣本內。",
         "依契約，只有模型產生訊號且保存的訓練與評估 dataset_id "
         "相同才可確認此評分為樣本內；候選結果亦然。",
         "一般而言，本研究的模型產生訊號且保存的訓練與評估 dataset_id "
@@ -570,6 +582,8 @@ def test_ml_report_accepts_unknown_or_conditional_sample_provenance(
         "模型候選未保存訓練資料，因此其分數是樣本內或樣本外未知。",
         "模型候選未保存訓練資料，因此其分數是樣本外或樣本內未知。",
         _UNKNOWN_PROVENANCE_CONTEXT,
+        "一般證據標準是：已確認 backend_model 且訓練 dataset_id 與評估相同時屬樣本內；"
+        "ID 不同仍可能重疊，不能推出樣本外；本案來源與訓練欄位不足，無法套用。",
     ],
 )
 def test_ml_report_accepts_alternative_visible_unknown_provenance(
@@ -581,7 +595,15 @@ def test_ml_report_accepts_alternative_visible_unknown_provenance(
 
 @pytest.mark.parametrize(
     "omission",
-    ["absent", "score_unknown", "unproven_performance", "link", "fenced", "hidden"],
+    [
+        "absent",
+        "score_unknown",
+        "unproven_performance",
+        "generic_only",
+        "link",
+        "fenced",
+        "hidden",
+    ],
 )
 def test_ml_report_requires_visible_sample_provenance_in_the_final_reply(
     report: MLReportWorkflow, omission: str
@@ -591,6 +613,11 @@ def test_ml_report_requires_visible_sample_provenance_in_the_final_reply(
         "absent": "",
         "score_unknown": "視窗 24 的分數仍未知。",
         "unproven_performance": "尚不足以證明樣本外有效。",
+        "generic_only": (
+            "一般證據標準是：已確認 backend_model 且訓練 dataset_id "
+            "與評估相同時屬樣本內；"
+            "若來源與訓練欄位不足，無法套用。"
+        ),
         "link": f"[{ML_SAMPLE_PROVENANCE_NOTE}](<{path}>)",
         "fenced": f"\n\n```text\n{ML_SAMPLE_PROVENANCE_NOTE}\n```",
         "hidden": f"\n\n<span hidden>{ML_SAMPLE_PROVENANCE_NOTE}</span>",
