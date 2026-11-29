@@ -19,10 +19,10 @@ MCP 用戶端可從工具清單中讀取 `analyze_run_statistics.outputSchema`�
   的 `load_run` / `select_scope` 取得；aggregated `test_summary` 沒有原始 observations，
   回報 `fold_summary_unsupported` 並列出可選 scope。省略 `scope` 時，
   服務使用該 run 儲存的 `performance.default_scope`，與 CLI／MCP 的可選參數一致。
-- `source_hash` 是同一 validated snapshot 的 run 身分、bundle 定義、**所有 scalar scope
-  與其 observations**（包含 DSR 使用的全部 `trial/<index>/train`）、所選 scope 參數與
-  執行設定的正規化 JSON SHA-256。所有摘要、推論、artifact 與 DSR 試驗母體都綁定此值；
-  讀取途中混版、損毀或雜湊不符時回報錯誤，不猜測重建。
+- `source_hash` 涵蓋已核驗快照的 run 身分、bundle 定義與選擇紀錄、所有績效 scope
+  （含彙總的 `test_summary`）、observations bundle 保存的所有 scope（含 DSR 的各訓練
+  trial），以及所選 scope 的參數與執行設定。摘要、推論與 artifact 共用這個正規化 JSON
+  的 SHA-256；讀取途中混版、損毀或雜湊不符時回報錯誤。
 - 本金取自 `scope.observations.init_cash`，mode 取自 `scope.performance.mode`；
   `frequency`、`periods_per_year`、`risk_free_rate` 與 `return_std_ddof` 取自該 scope
   的 `metadata.settings`，不使用目前政策預設。缺少 frequency 或 risk-free rate 時，
