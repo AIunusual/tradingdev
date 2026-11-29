@@ -51,6 +51,13 @@
 - **契約**：[保存結果排名](../run_artifacts.md#ranking-saved-run-scopes)、[搜尋證據](../performance_artifacts.md#optimization-selection-evidence)。
 - **驗證**：[排序與證據續讀](../../tests/app/test_selection_evidence.py) 核對搜尋規模、分頁及歷史證據，[最佳化 MCP 流程](../../tests/integration/test_mcp_optimization.py) 核對 worker 發布及部分結果的排名行為。
 
+## FR-RES-008 保存與比較策略代表
+
+- **需求**：研究者可透過 MCP 為每個研究群組中的策略選定一筆保存結果作為代表，記下選擇理由，並指定代表版本進行排名。
+- **驗收**：重啟後仍可讀取目前與歷史選擇。修訂須核對預期版本，衝突時保留原選擇。新增較新或較高分的實驗不會改選。排名只比較指定版本，保留實際 run、scope、有效參數與比較條件，拒絕重複選擇及不合資格的 scope。來源遺失或損壞時，保留可讀的歷史選擇並說明略過排名的原因。選為代表不構成樣本外或策略有效性的證據。
+- **契約**：[保存與排名策略代表](../run_artifacts.md#ranking-saved-run-scopes)。
+- **驗證**：[代表保存](../../tests/app/test_representatives.py)核對版本與衝突，[代表排名](../../tests/app/test_representative_ranking.py)核對選取、來源不可用及比較行為。[MCP 重啟情境](../../tests/integration/test_representative_workflow.py)與[真實模型選取情境](../../tests/e2e/test_llm_representatives.py)檢查保存後的查詢、明確修訂及排名。
+
 ## NFR-DATA-001 保存完整性與可追溯性
 
 - **需求**：歷史結果固定各自保存的設定與來源身分；回測 run 另保存當時指標定義。讀取及發佈須核對相關證據，區分完整結果、部分狀態與不可用資料，並區分指標定義的取得時點。
