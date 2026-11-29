@@ -119,6 +119,7 @@ class BreakevenSummaryRecord(ContractModel):
     annual_cost: float
     cost_per_turnover: float | None
     annual_cost_drag: float | None
+    unavailable: dict[str, str]
 
 
 class InferenceConfig(ContractModel):
@@ -166,6 +167,7 @@ class DSRRecord(ContractModel):
     trial_sharpe_std_annualised: float | None
     trial_scope_count: int
     search_population: Literal["selected_training_scope"]
+    unavailable: dict[str, str]
 
 
 class InferenceOutcome[T](ContractModel):
@@ -221,10 +223,17 @@ class StatisticsAnalysisResponse(ContractModel):
     """Bounded analysis of one saved run/scope; no raw observations are returned."""
 
     success: Literal[True]
-    schema_version: Literal[1]
+    schema_version: Literal[2]
     algorithm_version: str
     source: StatisticsSource
     settings: StatisticsSettings
+    metric_guidance: dict[str, StatisticsUnavailable] = Field(
+        description=(
+            "For a null statistic, look up its result.unavailable reason code here "
+            "for the next step and saved source. Includes nested trade groups, "
+            "break-even metrics and trial dispersion. Frozen settings are inputs."
+        )
+    )
     # Descriptions are part of the advertised outputSchema so MCP clients can
     # interpret the bounded JSON objects without reading repository files.
     summary: StatisticsOutcome[dict[str, JsonValue]] = Field(

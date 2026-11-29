@@ -69,9 +69,10 @@ MCP 用戶端可從工具清單中讀取 `analyze_run_statistics.outputSchema`�
 這項核對適用於選定範圍及 DSR 使用的每個 trial。頻率判定見
 [`daily_observation_unavailable_reason` 與 `bar_duration_ns`](../src/tradingdev/domain/performance/sampling.py)。
 
-每個 **unavailable 分析 outcome**（`summary`、`breakeven`、`interval`、`psr`、`dsr`）
-至少有 `reason`、`next_step`、`source`，可附 `detail`。摘要內的逐指標 unavailable
-仍保留 domain 函式的 `dict[str, str]` 原因；MCP/CLI 回傳時一併呈現，不另造下一步與來源。
+整項分析不可用時，`unavailable` 含 `reason`、`next_step` 和 `source`。分析可用時，
+個別無法計算的指標保留 `null`，從該結果或交易群組的 `unavailable[指標名]` 取得原因碼，
+再查同一回覆的 `metric_guidance[原因碼]`，取得下一步與已核驗的 run/scope 來源。
+例如沒有交易時，損益兩平勝率的原因為 `no_trades`；交易成本仍可為零。
 若成交金額或其衍生比率溢位，損益兩平分析回報 `non_finite_result`，其他可用分析仍可查詢及保存。
 結果不得為 NaN、inf 或以零假裝成功；ContractModel 在 MCP 邊界再次拒絕非有限值。
 回傳不包含原始 equity、trades 或分頁 observable。

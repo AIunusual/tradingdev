@@ -701,6 +701,12 @@ def test_statistics_mcp_reports_missing_return_ddof(tmp_path: Path) -> None:
         assert isinstance(unavailable, dict)
         assert unavailable["sharpe_ratio"] == "unsupported_return_std_ddof"
         assert unavailable["return_information_ratio"] == "unsupported_return_std_ddof"
+        guidance = response.metric_guidance["unsupported_return_std_ddof"]
+        assert (
+            guidance.reason == "unsupported_return_std_ddof"
+            and "ddof=1" in guidance.next_step
+        )
+        assert response.source.source_hash[:12] in guidance.source
 
     asyncio.run(check())
 
@@ -730,6 +736,7 @@ def test_statistics_output_schema_documents_result_semantics(tmp_path: Path) -> 
         "interval result keys",
         "psr result keys",
         "dsr result keys",
+        "metric_guidance",
         "correlated trials",
         "selected training scope",
     ):

@@ -99,6 +99,7 @@ def _publish(
     mode: str = "signal",
     settings: dict[str, Any] | None = None,
     optimization: bool = False,
+    trial_count: int = 3,
     summary: bool = False,
     trial_slopes: dict[str, float] | None = None,
     trial_skip_days: dict[str, int] | None = None,
@@ -169,8 +170,9 @@ def _publish(
         timestamps=timestamps,
         trades=trades,
     )
+    selected_train = "trial/0/train" if trial_count == 1 else "trial/1/train"
     names = (
-        ["trial/0/train", "trial/1/train", "trial/2/train", "test"]
+        [*(f"trial/{index}/train" for index in range(trial_count)), "test"]
         if optimization
         else ["full"]
     )
@@ -223,13 +225,13 @@ def _publish(
         )
     selection = (
         OptimizationSelection(
-            selected_train_scope="trial/1/train",
+            selected_train_scope=selected_train,
             objective="sharpe_ratio",
             direction="maximize",
-            planned=3,
-            raw_attempted=3,
-            completed=3,
-            objective_available=3,
+            planned=trial_count,
+            raw_attempted=trial_count,
+            completed=trial_count,
+            objective_available=trial_count,
             objective_unavailable=0,
         )
         if optimization
@@ -242,7 +244,7 @@ def _publish(
         default,
         scopes,
         raw,
-        selected_train_scope="trial/1/train" if optimization else None,
+        selected_train_scope=selected_train if optimization else None,
         optimization_selection=selection,
     )
     PerformanceStore(workspace, store).publish(artifacts)
@@ -274,6 +276,74 @@ def storage(tmp_path: Path) -> tuple[WorkspacePaths, SQLiteStore, StatisticsServ
     workspace = WorkspacePaths(tmp_path / "workspace")
     store = SQLiteStore(workspace)
     return workspace, store, StatisticsService(workspace=workspace, store=store)
+
+
+@pytest.mark.parametrize(
+    ("pnls", "sample_reason"),
+    [
+        ([], "no_trades"),
+        ([0.0], "no_decisive_trades"),
+        ([2.0], "no_losing_trades"),
+        ([-2.0], "no_winning_trades"),
+    ],
+)
+def test_null_statistics_explain_the_observations_needed(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+    capsys: pytest.CaptureFixture[str],
+    pnls: list[float],
+    sample_reason: str,
+) -> None:
+    workspace, store, _ = storage
+    _publish(
+        workspace,
+        store,
+        mode="volume",
+        equity=_equity(6, mode="volume"),
+        trades=[_trade(status="closed", pnl=pnl) for pnl in pnls],
+    )
+    statistics_cli(
+        ["--workspace", str(workspace.root), "--run-id", "run", "--save-artifact"]
+    )
+    response = StatisticsAnalysisResponse.model_validate_json(capsys.readouterr().out)
+    summary = _summary(response)
+    breakeven = _breakeven(response)
+    assert response.artifact is not None
+    artifact = Path(response.artifact.path).read_text(encoding="utf-8")
+    all_codes: set[str] = set()
+    for record in (summary, summary.closed_trades, summary.marked_trades, breakeven):
+        all_codes.update(record.unavailable.values())
+        absent = {name for name, value in record.model_dump().items() if value is None}
+        assert record.unavailable.keys() == absent - {"init_cash", "periods_per_year"}
+        for name, code in record.unavailable.items():
+            problem = response.metric_guidance[code]
+            assert (
+                problem.reason == code
+                and problem.next_step
+                and problem.next_step in artifact
+            )
+            assert problem.source == f"run:full@{response.source.source_hash[:12]}"
+            assert name in artifact
+    assert all_codes == response.metric_guidance.keys()
+    assert breakeven.unavailable["breakeven_win_rate"] == sample_reason
+    assert breakeven.unavailable["annual_turnover"] == "no_capital_basis"
+    assert breakeven.total_cost == pytest.approx(len(pnls) * 0.2)
+    assert summary.unavailable["total_return"] == "not_applicable"
+
+
+def test_cost_per_turnover_requires_positive_traded_notional(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+) -> None:
+    workspace, store, service = storage
+    trades = [_trade(status="closed", pnl=pnl) for pnl in [-2.0, 4.0]]
+    for trade in trades:
+        trade.update(size_quote=0.0, size=0.0)
+    _publish(workspace, store, trades=trades)
+    response = StatisticsAnalysisResponse.model_validate(service.analyze("run"))
+    breakeven = _breakeven(response)
+    assert breakeven.breakeven_win_rate == pytest.approx(1 / 3)
+    assert breakeven.traded_notional == 0.0 and breakeven.cost_per_turnover is None
+    assert breakeven.unavailable == {"cost_per_turnover": "zero_traded_notional"}
+    assert "sizes" in response.metric_guidance["zero_traded_notional"].next_step
 
 
 def test_overflowing_trade_notional_preserves_other_saved_analysis(
@@ -465,6 +535,22 @@ def test_dsr_only_for_verified_selected_training_scope(
     assert test.inference.dsr.status == "unavailable"
     assert test.inference.dsr.unavailable is not None
     assert test.inference.dsr.unavailable.reason == "not_selected_training_scope"
+
+
+def test_single_trial_identifies_why_sharpe_dispersion_is_absent(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+) -> None:
+    workspace, store, service = storage
+    _publish(workspace, store, optimization=True, trial_count=1)
+    response = StatisticsAnalysisResponse.model_validate(
+        service.analyze("run", "trial/0/train")
+    )
+    result = _dsr(response)
+    assert result is not None and result.trial_sharpe_std_annualised is None
+    code = result.unavailable["trial_sharpe_std_annualised"]
+    assert code == "insufficient_trials"
+    assert "two" in response.metric_guidance[code].next_step
+    assert "trial/0/train" in response.metric_guidance[code].source
 
 
 def test_non_selected_trial_without_timestamps_makes_dsr_unavailable(

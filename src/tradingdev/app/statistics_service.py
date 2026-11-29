@@ -14,7 +14,7 @@ import json
 import math
 import os
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Any
 
@@ -52,6 +52,7 @@ if TYPE_CHECKING:
         LoadedHistoryRun,
         LoadedHistoryScope,
     )
+    from tradingdev.domain.statistics.breakeven import BreakevenSummary
 
 ALGORITHM_VERSION = "statistics-analysis-v1"
 BOOTSTRAP_REPS = 1000
@@ -101,7 +102,7 @@ _NEXT = {
         "Use a run with a fixed, parseable bar frequency such as 1h or 1d."
     ),
     "not_applicable": (
-        "Use a signal-mode account-equity scope for return-based inference; "
+        "Use a signal-mode account-equity scope for return-based statistics; "
         "volume-mode cumulative P&L has no capital-relative return."
     ),
     "insufficient_observations": (
@@ -137,6 +138,58 @@ _NEXT = {
     ),
     "insufficient_time_range": (
         "Use a scope with at least two distinct observation timestamps."
+    ),
+    "no_trades": (
+        "This group has no trades. Inspect a scope with trades; a break-even "
+        "win rate needs both winning and losing trades."
+    ),
+    "no_decisive_trades": (
+        "All trades broke even. Inspect a scope with profitable or losing trades; "
+        "the break-even threshold needs both."
+    ),
+    "no_winning_trades": (
+        "Inspect a scope containing profitable trades; the payoff ratio and "
+        "break-even threshold need both wins and losses."
+    ),
+    "no_losing_trades": (
+        "Inspect a scope containing losing trades; the payoff ratio and "
+        "break-even threshold need both wins and losses."
+    ),
+    "zero_traded_notional": (
+        "Inspect recorded trade sizes; cost per turnover needs positive traded "
+        "notional."
+    ),
+    "no_capital_basis": (
+        "Use a signal-mode scope with recorded initial capital for "
+        "capital-relative turnover or cost drag."
+    ),
+    "nonpositive_capital": (
+        "Inspect the saved equity path for a nonpositive capital base before "
+        "interpreting relative returns."
+    ),
+    "insufficient_data": (
+        "Use a scope with at least two observed daily periods to estimate a "
+        "return ratio."
+    ),
+    "unknown_bar_frequency": (
+        "Inspect the frozen bar frequency; use a scope with a recognized fixed "
+        "duration."
+    ),
+    "unsupported_daily_sampling": (
+        "Use a scope with recorded bars no coarser than one day to derive daily "
+        "observations."
+    ),
+    "zero_denominator": (
+        "Inspect the ratio's denominator: gross losses for profit factor or daily "
+        "return dispersion for a return ratio."
+    ),
+    "unbounded": (
+        "Inspect gross losses for profit factor or daily return dispersion for a "
+        "return ratio; the ratio has no finite value."
+    ),
+    "insufficient_trials": (
+        "Inspect a search with at least two same-basis training trials to "
+        "estimate their Sharpe dispersion."
     ),
     "non_finite_result": (
         "Inspect the saved trade sizes, prices and fees; the derived break-even "
@@ -247,10 +300,13 @@ class StatisticsService:
         )
         payload: dict[str, Any] = {
             "success": True,
-            "schema_version": 1,
+            "schema_version": 2,
             "algorithm_version": ALGORITHM_VERSION,
             "source": source,
             "settings": settings.contract(),
+            "metric_guidance": _metric_guidance(
+                summary, breakeven, inference, source_label
+            ),
             "summary": summary,
             "breakeven": breakeven,
             "inference": inference,
@@ -351,7 +407,9 @@ class StatisticsService:
                 unavailable=_unavailable("invalid_equity", source, str(exc)),
             )
         try:
-            record = BreakevenSummaryRecord.model_validate(result, from_attributes=True)
+            record = BreakevenSummaryRecord.model_validate(
+                asdict(result) | {"unavailable": _breakeven_reasons(result)}
+            )
         except ValidationError as exc:
             if any(error["type"] != "finite_number" for error in exc.errors()):
                 raise
@@ -594,6 +652,11 @@ class StatisticsService:
             "trial_sharpe_std_annualised": result.trial_sharpe_std_annualised,
             "trial_scope_count": len(trial_ids),
             "search_population": "selected_training_scope",
+            "unavailable": (
+                {"trial_sharpe_std_annualised": "insufficient_trials"}
+                if result.trial_sharpe_std_annualised is None
+                else {}
+            ),
         }
 
     def _publish_artifact(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -850,6 +913,58 @@ def _render_artifact(payload: dict[str, Any]) -> str:
         + encoded
         + "\n```\n"
     )
+
+
+def _breakeven_reasons(result: BreakevenSummary) -> dict[str, str]:
+    reasons = {}
+    if result.avg_win is None:
+        reasons["avg_win"] = "no_winning_trades" if result.total_trades else "no_trades"
+    if result.avg_loss is None:
+        reasons["avg_loss"] = "no_losing_trades" if result.total_trades else "no_trades"
+    if result.win_rate is None:
+        reasons["win_rate"] = (
+            "no_decisive_trades" if result.total_trades else "no_trades"
+        )
+    if result.payoff_ratio is None:
+        # With no decisive trades both sides are absent. Otherwise exactly one
+        # missing side explains all three payoff-dependent figures.
+        sample = (
+            reasons.get("win_rate") or reasons.get("avg_win") or reasons["avg_loss"]
+        )
+        reasons.update(
+            dict.fromkeys(
+                ("payoff_ratio", "breakeven_win_rate", "win_rate_edge"), sample
+            )
+        )
+    if result.cost_per_turnover is None:
+        reasons["cost_per_turnover"] = (
+            "zero_traded_notional" if result.total_trades else "no_trades"
+        )
+    if result.annual_turnover is None:
+        reasons.update(
+            annual_turnover="no_capital_basis", annual_cost_drag="no_capital_basis"
+        )
+    return reasons
+
+
+def _metric_guidance(
+    summary: dict[str, Any],
+    breakeven: dict[str, Any],
+    inference: dict[str, Any],
+    source: str,
+) -> dict[str, Any]:
+    performance = summary["result"] or {}
+    records = (
+        performance,
+        performance.get("closed_trades", {}),
+        performance.get("marked_trades", {}),
+        breakeven["result"] or {},
+        inference["dsr"]["result"] or {},
+    )
+    reasons = {
+        code for record in records for code in record.get("unavailable", {}).values()
+    }
+    return {code: _unavailable(code, source) for code in sorted(reasons)}
 
 
 def _trade_record(summary: Any) -> dict[str, Any]:
