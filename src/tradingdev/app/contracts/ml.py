@@ -336,8 +336,8 @@ class RankedRunRow(ContractModel):
     metric_source: Literal["bundle", "legacy_summary"]
     """Whether the value came from the performance bundle or a legacy summary."""
     selection_evidence: SelectionEvidence | None = None
-    representative: RepresentativeBinding | None = None
     """Training-search context for an optimization, with a saved evidence reference."""
+    representative: RepresentativeBinding | None = None
 
 
 class SkippedRunRow(ContractModel):

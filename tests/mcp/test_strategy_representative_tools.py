@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -15,6 +16,7 @@ from tradingdev.adapters.storage.filesystem import WorkspacePaths
 from tradingdev.adapters.storage.sqlite import SQLiteStore
 from tradingdev.app.ml_service import MLService
 from tradingdev.app.representative_service import RepresentativeService
+from tradingdev.domain.performance.catalog import METRIC_CATALOG
 from tradingdev.mcp.strict_server import StrictMCPServer
 from tradingdev.mcp.tools import ml, representatives
 
@@ -217,6 +219,41 @@ def test_duplicate_versions_aliases_empty_selection_and_source_mixing_are_refuse
         assert call(server, "rank_candidates", **arguments)["success"] is False
     with pytest.raises(ToolError, match="at least 1"):
         call(server, "rank_candidates", metric="run.sharpe_ratio", representatives=[])
+
+
+@pytest.mark.parametrize("group_count", [1, 2])
+def test_verified_representatives_keep_scope_identity_after_metric_definition_change(
+    runtime: tuple[MCPServer, WorkspacePaths, SQLiteStore],
+    monkeypatch: pytest.MonkeyPatch,
+    group_count: int,
+) -> None:
+    server, workspace, store = runtime
+    publish_representative_run(workspace, store, "A", optimization=True, bundled=True)
+    refs = []
+    for index in range(group_count):
+        saved = call(
+            server,
+            "create_strategy_representative",
+            group_id=f"group-{index}",
+            run_id="A",
+            scope="test",
+        )
+        refs.append({"representative_id": saved["representative_id"], "version": 1})
+    metric = "sharpe_ratio"
+    monkeypatch.setitem(
+        METRIC_CATALOG, metric, replace(METRIC_CATALOG[metric], provider="new-provider")
+    )
+    result = call(
+        server, "rank_candidates", metric=f"run.{metric}", representatives=refs
+    )
+    if group_count == 2:
+        assert result["code"] == "duplicate_selections"
+    else:
+        assert result["n_ranked"] == 0
+        (row,) = result["skipped"]
+        assert row["source_available"] is True
+        assert "provider" in row["metric_unavailable_reason"]
+        assert row["selection_evidence"]["scope_role"] == "selected_test"
 
 
 def test_strict_mcp_rejects_forged_parameters_revision_and_unknown_selection_fields(

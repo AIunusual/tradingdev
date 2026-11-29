@@ -73,6 +73,10 @@ def _run_details(candidate: RunCandidate) -> dict[str, Any]:
     return result
 
 
+class _MetricDefinitionMismatchError(ValueError):
+    """A saved value cannot be compared under the current metric definition."""
+
+
 def _check_definition(
     run_id: str, scope: str, name: str, recorded: MetricDefinitionSnapshot
 ) -> None:
@@ -82,7 +86,7 @@ def _check_definition(
     original = recorded.model_dump()
     differences = [key for key, value in current.items() if original.get(key) != value]
     if differences:
-        raise ValueError(
+        raise _MetricDefinitionMismatchError(
             f"{run_id} {scope}: recorded metric definition differs "
             f"from the current catalog: {', '.join(differences)}"
         )
@@ -341,6 +345,7 @@ class RankingService:
             requested.add((run_id, scope))
         candidates = []
         skipped: list[dict[str, Any]] = []
+        resolved_pairs: list[tuple[str, str]] = []
         for run_id, scope in selections:
             try:
                 candidate = self._load_candidate(run_id, scope, metric)
@@ -353,16 +358,25 @@ class RankingService:
                 )
                 continue
             candidates.append(candidate)
+            resolved_pairs.append((candidate.payload.run_id, candidate.payload.scope))
 
         for ref in refs:
             record = None
             source_available = False
+            evidence = None
             try:
                 resolved = self._representatives.resolve(
                     ref.representative_id, ref.version
                 )
                 record = resolved.record
                 source_available = True
+                resolved_pairs.append((record.snapshot.run_id, record.snapshot.scope))
+                evidence = self._selection.describe(
+                    record.snapshot.manifest,
+                    resolved.performance,
+                    record.snapshot.performance_sha256,
+                    record.snapshot.scope,
+                )
                 selected = record.snapshot.performance
                 name = metric[len(_RUN_PREFIX) :]
                 if name in selected.values:
@@ -372,12 +386,6 @@ class RankingService:
                         name,
                         record.snapshot.definitions[name],
                     )
-                evidence = self._selection.describe(
-                    record.snapshot.manifest,
-                    resolved.performance,
-                    record.snapshot.performance_sha256,
-                    record.snapshot.scope,
-                )
                 payload = self._representative_candidate(record, evidence)
                 candidates.append(
                     to_ranking_candidate(
@@ -387,11 +395,13 @@ class RankingService:
             except (ValueError, OSError, sqlite3.Error) as exc:
                 if isinstance(exc, RepresentativeSourceError):
                     record = exc.record
-                details = (
-                    _run_details(self._representative_candidate(record))
+                details: dict[str, Any] = (
+                    _run_details(self._representative_candidate(record, evidence))
                     if record is not None
                     else {"representative": ref.model_dump(mode="json")}
                 )
+                if isinstance(exc, _MetricDefinitionMismatchError):
+                    details["metric_unavailable_reason"] = str(exc)
                 skipped.append(
                     {
                         "candidate_id": (
@@ -407,8 +417,7 @@ class RankingService:
         # (alpha, "full") can be the same measurement while looking different.
         # The check runs on resolved pairs, not on what the caller typed.
         seen_resolved: set[tuple[str, str]] = set()
-        for candidate in candidates:
-            pair = (candidate.payload.run_id, candidate.payload.scope)
+        for pair in resolved_pairs:
             if pair in seen_resolved:
                 return _duplicate_error(
                     f"duplicate selection: {pair[0]} scope {pair[1]} was selected twice"
