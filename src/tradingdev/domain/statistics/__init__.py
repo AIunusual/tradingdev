@@ -9,9 +9,10 @@
 * 「UTC 日／月邊界上發生了什麼？」→ ``periods`` 的 ``equity_series``、
   ``period_closing_equity``、``period_pnl``、``period_returns``。首期基準是
   首筆觀測權益，不是原始本金；缺期不補零。
-* 「引擎摘要和原始權益／交易一致嗎？」→ ``performance`` 的
-  ``summarize_performance`` 與 ``daily_excess_returns``。本金、頻率、年化與
-  無風險利率由呼叫端明示；期間描述 std 與 Sharpe 的樣本 std 用途不同。
+* 「如何從原始權益／交易獨立驗算摘要？」→ ``performance`` 的
+  ``summarize_performance`` 與 ``daily_excess_returns``。它不讀取引擎回報的
+  metrics；本金、頻率、年化與無風險利率由呼叫端明示，期間描述 std 與
+  Sharpe 的樣本 std 用途不同。
 * 「目前勝率要多少才損益兩平，成本與周轉多大？」→ ``breakeven`` 的
   ``summarize_breakeven``。
 * 「年化 Sharpe 有多不確定？」→ ``sharpe`` 的 ``sharpe_ratio``、

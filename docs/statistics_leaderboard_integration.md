@@ -19,7 +19,7 @@
 | 訊號候選 | `signal:<entry_id>`、評估 dataset 身分與保存的 scalar 值；指標定義取自目前 signal catalog，不是歷史快照。 | 逐點訊號／IC 序列、holdout 資格。 |
 | 回測候選 | `run:<run_id>#<scope>`、策略版本、參數、交易條件與保存的績效值。 | 另一 scope 的觀測、未保存的原始序列。 |
 | fingerprint 與 `training_dataset_id` | 來源或訓練資料的紀錄身分；不足時明確為未知。 | 證明評估資料未被使用、證明跨 horizon 使用同一來源行情。 |
-| 逐點序列 | 由原評估保存的序列 artifact，附上訓練／評估範圍與可用原因。 | 由 scalar 值或名稱重算、補齊缺失歷史。 |
+| 逐點序列 | 由原評估保存的序列 artifact；`signal_evaluation` 帶 dataset、`training_status` 與 `holdout_relationship`，`fold_validation` 的列才帶 fold 與 train/eval 範圍。 | 由 scalar 值或名稱重算、補齊缺失歷史。 |
 
 `market_comparison` 只能回報已驗證、不符或未知及原因；不同的 dataset id 可能重疊，相同的名稱也不證明資料來源一致。缺證據時要說不能分析，不能靠推定的來源補齊。
 
