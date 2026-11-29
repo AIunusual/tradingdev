@@ -41,7 +41,8 @@ MCP 用戶端可從工具清單中讀取 `analyze_run_statistics.outputSchema`�
   兩者不可互換。初始成本或第一筆觀察前的虧損不得被丟棄。
 - `closed_trades` 僅統計已平倉交易；`marked_trades` 包含留在期末的未平倉部位，
   並使用已保存的市值。分析不補造出場成交、手續費或滑價。
-- 日／月 UTC 分桶使用 `domain/statistics/periods.py` 的 observed-period 規則：
+- 摘要的日／月損益平均與標準差需要日頻或更細的 K 棒。保存的頻率粗於日頻或無法辨識時，
+  這些指標會附原因回傳 `null`。可計算時，依 `domain/statistics/periods.py` 的 observed-period 規則在 UTC 分桶，
   缺日期不填零，period P&L 使用 `ddof=0`，Sharpe 使用 `ddof=1` 與執行時固定的
   annualization / risk-free rate。通用 `period_returns` 以首筆權益為基準，
   不能當作引擎的完整日報酬；服務改用
