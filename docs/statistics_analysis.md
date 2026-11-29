@@ -41,13 +41,12 @@ MCP 用戶端可從工具清單中讀取 `analyze_run_statistics.outputSchema`�
   兩者不可互換。初始成本或第一筆觀察前的虧損不得被丟棄。
 - `closed_trades` 僅統計已平倉交易；`marked_trades` 包含留在期末的未平倉部位，
   並使用已保存的市值。分析不補造出場成交、手續費或滑價。
-- 摘要的日／月損益平均與標準差需要日頻或更細的 K 棒。保存的頻率粗於日頻或無法辨識時，
-  這些指標會附原因回傳 `null`。可計算時，依 `domain/statistics/periods.py` 的 observed-period 規則在 UTC 分桶，
-  缺日期不填零，period P&L 使用 `ddof=0`，Sharpe 使用 `ddof=1` 與執行時固定的
-  annualization / risk-free rate。通用 `period_returns` 以首筆權益為基準，
-  不能當作引擎的完整日報酬；服務改用
-  [`daily_excess_returns`](../src/tradingdev/domain/statistics/performance.py)，
-  首日 opening equity 是原始本金。
+- 日／月損益以 UTC 分桶。第一個有觀測值的期間，以收盤權益減原始本金（volume 模式減 0）；
+  後續期間減上一個有觀測值的收盤權益，缺期不填零。損益標準差使用 `ddof=0`。
+  K 棒頻率粗於日頻或無法辨識時，日／月損益平均與標準差會附原因回傳 `null`。
+- 通用的 `period_pnl` 與 `period_returns` 都從首筆觀測權益起算。保存結果的 Sharpe 從原始本金起算，
+  採用日超額報酬、`ddof=1` 與執行時固定的年化及無風險利率。推論的序列入口是
+  [`daily_excess_returns`](../src/tradingdev/domain/statistics/performance.py)。
 - 損益兩平分析可獨立於報酬推論使用。成本取自已保存的成交費，未平倉交易只計進場金額。
   周轉率與成本拖累使用原始本金及觀察起訖的實際經過時間（每年 365.25 天），volume 模式
   缺少本金時不提供這兩項比率。交易損益、名目金額與成本的計算見
