@@ -1,6 +1,6 @@
 # Sharpe 推論方法：選擇依據與證據分界
 
-這份導覽給要決定「用區間、PSR、DSR，還是只做描述統計」的讀者。它只回答方法為何這樣選、證據到哪裡為止；欄位、錯誤碼與產品回覆由[單一 run/scope 統計分析契約](statistics_analysis.md)維護，函式簽名與輸入限制由[sharpe.py](../src/tradingdev/domain/statistics/sharpe.py)維護。本文不重抄數值結果表，也不把校準數字當成產品保證。
+這份導覽給要決定「用區間、PSR、DSR，還是只做描述統計」的讀者。它只回答方法為何這樣選、證據到哪裡為止；欄位、錯誤碼與產品回覆由[單一 run/scope 統計分析契約](statistics_analysis.md)維護，函式簽名與輸入限制由[sharpe.py](../src/tradingdev/domain/statistics/sharpe.py)與[comparison.py](../src/tradingdev/domain/statistics/comparison.py)維護。本文不重抄數值結果表，也不把校準數字當成產品保證。
 
 ## 方法選擇
 
@@ -12,7 +12,13 @@
 | 兩條序列的差額是否可分辨？ | `difference_interval` / `difference_interval_outcome` | 先對齊共同時間戳，再由配對差值本身估計區塊長度，並用同一組抽樣索引重抽兩側。 | p 值由同一組 percentile 分位數反推，不是獨立的顯著性檢定；不處理多重比較。 |
 | 只是描述這段期間嗎？ | `summarize_performance` | 期間損益描述 std 用 `ddof=0`，Sharpe 的樣本 std 用 `ddof=1`。 | 兩者用途不同，不可互換；描述標準差不是區間推論。 |
 
-每日／每月推論都要求呼叫端明示頻率、年化期數與無風險設定；本套件不提供「365」或固定零利率的隱藏預設，也不沿用已移除的 `sharpe_confidence_interval`。
+Domain 層的設定邊界要分開看：`sharpe_ratio`、`sharpe_interval_outcome` 與
+`deflated_sharpe_ratio` 要求正且有限的 `periods_per_year`，但它們不接收頻率或
+無風險利率；`probabilistic_sharpe_ratio` 的 `benchmark_sr` 是每期值且預設為 0。
+需要非零無風險基準時，呼叫端必須先傳入超額報酬。`difference_interval` 系列由對齊
+後的序列與 statistic 決定，不接收年化或利率設定。產品層 `StatisticsService` 只做
+日頻推論，從 run 的凍結設定產生日超額報酬；本文不宣稱有每月產品推論。本文不提供
+「365」或固定零利率的隱藏預設，也不沿用已移除的 `sharpe_confidence_interval`。
 
 ## 文獻結果
 
