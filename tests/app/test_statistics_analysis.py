@@ -583,13 +583,17 @@ def test_derived_artifact_is_reproducible_and_source_bundle_unchanged(
     assert hashlib.sha256(source.read_bytes()).hexdigest() == before
     artifact = store.get_artifact(first.artifact.artifact_id)
     assert artifact is not None and artifact["sha256"] == first.artifact.sha256
-    text = Path(str(artifact["path"])).read_text(encoding="utf-8")
+    content = Path(str(artifact["path"])).read_bytes()
+    assert hashlib.sha256(content).hexdigest() == first.artifact.sha256
+    text = content.decode("utf-8")
     assert first.source.source_hash in text
     assert "Fixed settings and limits" in text
 
 
+@pytest.mark.parametrize("change", ["truncate", "line_endings"])
 def test_tampered_published_artifact_is_rejected(
     storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+    change: str,
 ) -> None:
     workspace, store, service = storage
     _publish(workspace, store)
@@ -600,10 +604,17 @@ def test_tampered_published_artifact_is_rejected(
     digest_prefix = first.artifact.artifact_id.rsplit(":", 1)[-1]
     path = workspace.runs / "run" / "statistics_analysis" / f"{digest_prefix}.md"
     assert path.exists()
-    original = path.read_text(encoding="utf-8")
-    path.write_text(original[: len(original) // 2], encoding="utf-8")
+    original = path.read_bytes()
+    changed = (
+        original[: len(original) // 2]
+        if change == "truncate"
+        else original.replace(b"\n", b"\r\n")
+    )
+    assert changed != original
+    path.write_bytes(changed)
     error = StatisticsQueryError.model_validate(
         service.analyze("run", save_artifact=True)
     )
     assert error.success is False
     assert error.code == "statistics_artifact_failed"
+    assert path.read_bytes() == changed

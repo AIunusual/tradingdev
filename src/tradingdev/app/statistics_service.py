@@ -13,8 +13,8 @@ import hashlib
 import json
 import math
 import os
+from contextlib import suppress
 from dataclasses import dataclass
-from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Any
 
@@ -22,7 +22,7 @@ import pandas as pd
 
 from tradingdev.adapters.storage.filesystem import (
     WorkspacePaths,
-    sha256_text,
+    sha256_file,
 )
 from tradingdev.adapters.storage.sqlite import SQLiteStore, get_sqlite_store
 from tradingdev.app.trade_history_service import HistoryReadError, TradeHistoryService
@@ -605,33 +605,25 @@ class StatisticsService:
 
     def _publish_artifact(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Publish a content-addressed, immutable Markdown analysis artifact."""
-        document = _render_artifact(payload)
-        digest = sha256_text(document)
+        content = _render_artifact(payload).encode("utf-8")
+        digest = hashlib.sha256(content).hexdigest()
         run_id = str(payload["source"]["run_id"])
         artifact_id = f"{run_id}:{ARTIFACT_TYPE}:{digest[:16]}"
         path = self._workspace.runs / run_id / ARTIFACT_TYPE / f"{digest[:16]}.md"
         if path.is_symlink() or not path.resolve().is_relative_to(self._workspace.root):
             raise ValueError("Analysis artifact path leaves the workspace")
         path.parent.mkdir(parents=True, exist_ok=True)
-        if path.exists() and (
-            not path.is_file() or path.read_text(encoding="utf-8") != document
-        ):
-            raise ValueError("Existing analysis artifact differs")
         if not path.exists():
-            with NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=path.parent, delete=False
-            ) as stream:
-                temporary = Path(stream.name)
-                stream.write(document)
+            with NamedTemporaryFile(dir=path.parent, delete_on_close=False) as stream:
+                stream.write(content)
                 stream.flush()
                 os.fsync(stream.fileno())
-            try:
-                os.link(temporary, path)
-            except FileExistsError:
-                if path.read_text(encoding="utf-8") != document:
-                    raise ValueError("Existing analysis artifact differs") from None
-            finally:
-                temporary.unlink(missing_ok=True)
+                stream.close()
+                # A concurrent publisher's file is verified below.
+                with suppress(FileExistsError):
+                    os.link(stream.name, path)
+        if path.is_symlink() or not path.is_file() or sha256_file(path) != digest:
+            raise ValueError("Existing analysis artifact differs")
         existing = self._store.get_artifact(artifact_id)
         if existing is not None and (
             existing["path"] != str(path) or existing["sha256"] != digest
