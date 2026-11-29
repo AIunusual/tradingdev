@@ -768,6 +768,44 @@ def test_derived_artifact_is_reproducible_and_source_bundle_unchanged(
     assert "Fixed settings and limits" in text
 
 
+def test_artifact_registration_failure_leaves_a_verified_retry(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    workspace, store, service = storage
+    _publish(workspace, store)
+    with store.connection() as connection:
+        connection.execute(
+            """CREATE TRIGGER reject_analysis BEFORE INSERT ON artifacts
+               WHEN NEW.artifact_type = 'statistics_analysis'
+               BEGIN SELECT RAISE(ABORT, 'registration unavailable'); END"""
+        )
+    with pytest.raises(SystemExit) as caught:
+        statistics_cli(
+            ["--workspace", str(workspace.root), "--run-id", "run", "--save-artifact"]
+        )
+    assert caught.value.code == 1
+    error = StatisticsQueryError.model_validate_json(capsys.readouterr().out)
+    assert error.code == "statistics_artifact_failed"
+    assert "registration unavailable" in error.error
+    assert error.unavailable is not None and "retry" in error.unavailable.next_step
+    folder = workspace.runs / "run" / "statistics_analysis"
+    (pending,) = folder.glob("*.md")
+    digest = hashlib.sha256(pending.read_bytes()).hexdigest()
+    artifact_id = f"run:statistics_analysis:{digest[:16]}"
+    assert pending.stem == digest[:16] and store.get_artifact(artifact_id) is None
+    with store.connection() as connection:
+        connection.execute("DROP TRIGGER reject_analysis")
+    retry = StatisticsAnalysisResponse.model_validate(
+        service.analyze("run", save_artifact=True)
+    )
+    assert retry.artifact is not None and retry.artifact.artifact_id == artifact_id
+    assert retry.artifact.sha256 == digest and Path(retry.artifact.path) == pending
+    record = store.get_artifact(artifact_id)
+    assert record is not None and record["sha256"] == digest
+    assert list(folder.glob("*.md")) == [pending]
+
+
 @pytest.mark.parametrize("change", ["truncate", "line_endings"])
 def test_tampered_published_artifact_is_rejected(
     storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],

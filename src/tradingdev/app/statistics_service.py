@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 import os
+import sqlite3
 from contextlib import suppress
 from dataclasses import asdict, dataclass
 from tempfile import NamedTemporaryFile
@@ -79,6 +80,11 @@ _NEXT = {
         "Retry analyze_run_statistics for this run with a scope from "
         "available_scopes (CLI: --scope). If none are listed, choose a run "
         "with saved observations."
+    ),
+    "statistics_artifact_failed": (
+        "Check the publication error and the file or registry it identifies. "
+        "After resolving the error, retry the same run and scope with artifact "
+        "saving enabled. Omit saving to read the analysis alone."
     ),
     "settings_unavailable": (
         "Use a run with a complete frozen settings record; do not apply current "
@@ -322,7 +328,7 @@ class StatisticsService:
         if save_artifact:
             try:
                 payload["artifact"] = self._publish_artifact(payload)
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, sqlite3.Error) as exc:
                 return _query_error(
                     HistoryReadError(
                         "statistics_artifact_failed",

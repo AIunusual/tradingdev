@@ -87,6 +87,9 @@ MCP 用戶端可從工具清單中讀取 `analyze_run_statistics.outputSchema`�
 內容 SHA-256 的前 16 位定址；相同分析重複呼叫重用同一檔，內容不同則產生新 ID，
 已註冊身分不符時失敗。檔案置於該 run 的 `statistics_analysis/` 下，只新增 artifact
 metadata，不修改 `performance.json`、`observations.json` 或既有報告。
+首次保存若已寫入 Markdown，但資料庫登錄失敗，回覆 `statistics_artifact_failed`。檔案會保留在原路徑，
+首次登錄成功後才能透過 artifact 工具找到。排除錯誤後，以相同 run、scope 與分析設定再次保存；
+服務會核對既有檔案的完整 SHA-256，內容相符才重用並登錄。
 服務不自動刪除舊分析；保留期限由使用者依工作區政策處理。
 
 回傳的 `path` 可能只是 MCP server 本機路徑，不能當作下載網址。MCP 用戶端應使用
