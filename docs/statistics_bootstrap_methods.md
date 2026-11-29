@@ -1,6 +1,6 @@
 # Sharpe 推論方法：選擇依據與證據分界
 
-這份導覽給要決定「用區間、PSR、DSR，還是只做描述統計」的讀者。它只回答方法為何這樣選、證據到哪裡為止；欄位、錯誤碼與產品回覆由[單一 run/scope 統計分析契約](statistics_analysis.md)維護，函式簽名與輸入限制由[sharpe.py](../src/tradingdev/domain/statistics/sharpe.py)與[comparison.py](../src/tradingdev/domain/statistics/comparison.py)維護。本文不重抄數值結果表，也不把校準數字當成產品保證。
+這份導覽給要決定「用區間、PSR、DSR，還是只做描述統計」的讀者。它只回答方法為何這樣選、證據到哪裡為止；欄位、錯誤碼與產品回覆由[單一 run/scope 統計分析契約](statistics_analysis.md)維護，函式簽名與輸入限制由[sharpe.py](../src/tradingdev/domain/statistics/sharpe.py)與[comparison.py](../src/tradingdev/domain/statistics/comparison.py)與[performance.py](../src/tradingdev/domain/statistics/performance.py)維護。本文不重抄數值結果表，也不把校準數字當成產品保證。
 
 ## 方法選擇
 
