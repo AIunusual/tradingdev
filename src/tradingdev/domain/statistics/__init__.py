@@ -23,8 +23,10 @@
   ``plateau_summary``、``plateau_grid``。這是純網格計算，保存到 MCP／CLI 的
   接線尚未接入。
 * 「兩條報酬序列在共同時間上是否有差異？」→ ``comparison`` 的
-  ``align_returns``、``difference_interval``、``interval_table``。scalar 訊號
-  指標不能代替逐點序列。
+  ``align_returns`` 與 ``difference_interval``／``difference_interval_outcome``。
+  scalar 訊號指標不能代替逐點序列。
+* 「個別序列的不確定性？」→ ``comparison.interval_table`` 只報告各序列的
+  個別區間，不檢驗配對差額。
 * 「策略相對價格基準如何共動？」→ ``benchmark`` 的 ``buy_and_hold_returns``、
   ``compare_to_benchmark``。研究用基準不收成本；產品 ``domain/benchmark.py``
   收進場及期末出場成本，兩者不是同一種測量。
