@@ -76,7 +76,9 @@ _LIMITATIONS = (
 
 _NEXT = {
     "fold_summary_unsupported": (
-        "Select an original scalar run/scope from find_runs or get_run_metrics."
+        "Retry analyze_run_statistics for this run with a scope from "
+        "available_scopes (CLI: --scope). If none are listed, choose a run "
+        "with saved observations."
     ),
     "settings_unavailable": (
         "Use a run with a complete frozen settings record; do not apply current "
@@ -268,7 +270,7 @@ class StatisticsService:
                 exc = HistoryReadError(
                     "fold_summary_unsupported",
                     "Fold summaries are descriptive aggregates without observations",
-                    list(loaded.performance.scopes),
+                    exc.available_scopes,
                 )
             return _query_error(exc, run_id, scope)
         if selected.performance.kind != "backtest":

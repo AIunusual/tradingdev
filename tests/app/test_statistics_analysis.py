@@ -498,16 +498,23 @@ def test_gap_is_not_compressed_into_adjacent_bootstrap_periods(
     assert response.inference.interval.unavailable.next_step
 
 
-def test_fold_summary_is_an_explicit_unsupported_scope(
+@pytest.mark.parametrize("scope", [None, "test_summary"])
+def test_fold_summary_returns_only_scopes_with_saved_observations(
     storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+    scope: str | None,
 ) -> None:
     workspace, store, service = storage
     _publish(workspace, store, summary=True)
-    error = StatisticsQueryError.model_validate(service.analyze("run"))
-    assert error.success is False
+    error = StatisticsQueryError.model_validate(service.analyze("run", scope))
     assert error.code == "fold_summary_unsupported"
-    assert "test_summary" in error.available_scopes
-    assert error.unavailable is not None and error.unavailable.next_step
+    assert error.unavailable is not None
+    assert "available_scopes" in error.unavailable.next_step
+    assert "analyze_run_statistics" in error.unavailable.next_step
+    assert error.available_scopes == ["full"]
+    recovered = StatisticsAnalysisResponse.model_validate(
+        service.analyze("run", error.available_scopes[0])
+    )
+    assert recovered.source.scope == "full" and recovered.summary.status == "available"
 
 
 def test_corrupt_observation_artifact_is_not_reconstructed(

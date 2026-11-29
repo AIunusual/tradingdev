@@ -829,8 +829,10 @@ uv run --locked tradingdev-statistics \
   --save-artifact
 ```
 
-`--run-id` 指定已保存的回測。預設分析該次回測的預設範圍，也可用
-`--scope trial/1/train` 指定已保存的訓練範圍。命令直接讀取保存結果，無須重跑或下載行情。
+省略 `--scope` 時會使用該 run 的預設範圍。分析需要保存原始觀察值的個別回測範圍，
+例如最佳化的 `--scope trial/1/train`。若預設是 walk-forward 彙總 `test_summary`，
+請從錯誤回覆的 `available_scopes` 選一個範圍，以 `--scope` 重試；清單為空時，改選有原始觀察值的 run。
+命令直接讀取保存結果，無須重跑或下載行情。
 結果以 JSON 輸出，加上 `--save-artifact` 可另存 Markdown 分析檔，原始報告保持原樣。
 用腳本呼叫時，結束碼 1 表示整體查詢失敗；結束碼 0 時仍需檢查個別分析的可用狀態。
 結果欄位、限制與不可用原因見[統計分析契約](docs/statistics_analysis.md)。
