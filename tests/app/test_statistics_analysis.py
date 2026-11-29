@@ -33,6 +33,7 @@ from tradingdev.domain.performance.artifacts import (
     ScopeObservations,
     build_artifacts,
 )
+from tradingdev.domain.statistics.sharpe import deflated_sharpe_ratio
 from tradingdev.domain.strategies.execution import StrategyExecution
 
 FIRST = pd.Timestamp("2024-01-01", tz="UTC")
@@ -127,7 +128,7 @@ def _publish(
     search = (
         OptimizationSpec.model_validate(
             {
-                "param_ranges": {"fast": [10, 11, 12]},
+                "param_ranges": {"fast": list(range(10, 10 + trial_count))},
                 "optimization_metric": "sharpe_ratio",
                 "train_start": "2024-01-01",
                 "train_end": "2024-02-01",
@@ -170,7 +171,8 @@ def _publish(
         timestamps=timestamps,
         trades=trades,
     )
-    selected_train = "trial/0/train" if trial_count == 1 else "trial/1/train"
+    selected_index = 0 if trial_count == 1 else 1
+    selected_train = f"trial/{selected_index}/train"
     names = (
         [*(f"trial/{index}/train" for index in range(trial_count)), "test"]
         if optimization
@@ -197,13 +199,17 @@ def _publish(
             trades=trades,
         )
         raw[name] = value
+        trial_index = int(name.split("/")[1]) if name.startswith("trial/") else None
+        fast = 12
+        if optimization:
+            fast = 10 + (selected_index if trial_index is None else trial_index)
         scopes[name] = PerformanceScope.model_validate(
             {
                 "mode": mode,
                 "values": {"total_pnl": 30.0, "sharpe_ratio": 2.0},
-                "parameters": {"fast": 12},
+                "parameters": {"fast": fast},
                 "split": "train" if name.startswith("trial") else "test",
-                "trial_index": int(name[6]) if name.startswith("trial") else None,
+                "trial_index": trial_index,
                 "metadata": {
                     "execution_context": config["backtest"],
                     "settings": frozen,
@@ -535,6 +541,54 @@ def test_dsr_only_for_verified_selected_training_scope(
     assert test.inference.dsr.status == "unavailable"
     assert test.inference.dsr.unavailable is not None
     assert test.inference.dsr.unavailable.reason == "not_selected_training_scope"
+
+
+def test_overflowing_dsr_hurdle_preserves_probabilities_and_artifact(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    workspace, store, _ = storage
+    _publish(workspace, store, optimization=True, trial_count=4)
+    # Exercise the documented domain return at the saved-analysis boundary.
+    edge = deflated_sharpe_ratio(
+        [0.01, -0.02, 0.03, -0.01], [1.5e308, -1.5e308] * 2, periods_per_year=365
+    )
+    assert edge is not None and math.isinf(edge.hurdle_annualised)
+    monkeypatch.setattr(
+        "tradingdev.app.statistics_service.deflated_sharpe_ratio",
+        lambda *args, **kwargs: edge,
+    )
+    scope = "trial/1/train"
+    statistics_cli(
+        [
+            "--workspace",
+            str(workspace.root),
+            "--run-id",
+            "run",
+            "--scope",
+            scope,
+            "--save-artifact",
+        ]
+    )
+    response = StatisticsAnalysisResponse.model_validate_json(capsys.readouterr().out)
+    result = _dsr(response)
+    assert result is not None and result.hurdle_annualised is None
+    assert (result.dsr, result.psr_vs_zero) == (edge.dsr, edge.psr_vs_zero)
+    assert result.trial_sharpe_std_annualised == edge.trial_sharpe_std_annualised
+    assert result.unavailable == {"hurdle_annualised": "annualised_hurdle_overflow"}
+    guidance = response.metric_guidance["annualised_hurdle_overflow"]
+    assert guidance.reason == "annualised_hurdle_overflow"
+    assert guidance.source == f"run:{scope}@{response.source.source_hash[:12]}"
+    assert "trial" in guidance.next_step
+    assert (
+        response.inference.interval.status
+        == response.inference.psr.status
+        == "available"
+    )
+    assert response.artifact is not None
+    content = Path(response.artifact.path).read_text(encoding="utf-8")
+    assert guidance.source in content and guidance.next_step in content
 
 
 def test_single_trial_identifies_why_sharpe_dispersion_is_absent(

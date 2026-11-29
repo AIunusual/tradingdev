@@ -162,7 +162,7 @@ class DSRRecord(ContractModel):
 
     dsr: float
     psr_vs_zero: float
-    hurdle_annualised: float
+    hurdle_annualised: float | None
     n_trials: int
     trial_sharpe_std_annualised: float | None
     trial_scope_count: int
@@ -202,8 +202,10 @@ class InferenceSection(ContractModel):
     dsr: InferenceOutcome[dict[str, JsonValue]] = Field(
         description=(
             "dsr result keys: dsr, psr_vs_zero, hurdle_annualised, n_trials, "
-            "trial_sharpe_std_annualised, trial_scope_count and "
-            "search_population. It is computed only for the selected training "
+            "trial_sharpe_std_annualised, trial_scope_count, search_population "
+            "and unavailable. A null annualised hurdle or trial dispersion has "
+            "a reason in unavailable and guidance in metric_guidance. "
+            "DSR is computed only for the selected training "
             "scope; correlated trials may under- or over-correct the hurdle."
         )
     )

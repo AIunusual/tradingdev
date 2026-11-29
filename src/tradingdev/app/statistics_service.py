@@ -191,6 +191,10 @@ _NEXT = {
         "Inspect a search with at least two same-basis training trials to "
         "estimate their Sharpe dispersion."
     ),
+    "annualised_hurdle_overflow": (
+        "Inspect the annualised training trial Sharpe dispersion and trial count. "
+        "The DSR probability uses the finite per-period hurdle."
+    ),
     "non_finite_result": (
         "Inspect the saved trade sizes, prices and fees; the derived break-even "
         "figures exceed the finite numeric range."
@@ -644,19 +648,21 @@ class StatisticsService:
             return _unavailable("inference_error", source, str(exc)), None
         if result is None:
             return _unavailable("undefined_statistic", source), None
+        hurdle = _finite_or_none(result.hurdle_annualised)
+        unavailable = {}
+        if hurdle is None:
+            unavailable["hurdle_annualised"] = "annualised_hurdle_overflow"
+        if result.trial_sharpe_std_annualised is None:
+            unavailable["trial_sharpe_std_annualised"] = "insufficient_trials"
         return None, {
             "dsr": result.dsr,
             "psr_vs_zero": result.psr_vs_zero,
-            "hurdle_annualised": result.hurdle_annualised,
+            "hurdle_annualised": hurdle,
             "n_trials": result.n_trials,
             "trial_sharpe_std_annualised": result.trial_sharpe_std_annualised,
             "trial_scope_count": len(trial_ids),
             "search_population": "selected_training_scope",
-            "unavailable": (
-                {"trial_sharpe_std_annualised": "insufficient_trials"}
-                if result.trial_sharpe_std_annualised is None
-                else {}
-            ),
+            "unavailable": unavailable,
         }
 
     def _publish_artifact(self, payload: dict[str, Any]) -> dict[str, Any]:

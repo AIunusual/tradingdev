@@ -74,6 +74,7 @@ MCP 用戶端可從工具清單中讀取 `analyze_run_statistics.outputSchema`�
 再查同一回覆的 `metric_guidance[原因碼]`，取得下一步與已核驗的 run/scope 來源。
 例如沒有交易時，損益兩平勝率的原因為 `no_trades`；交易成本仍可為零。
 若成交金額或其衍生比率溢位，損益兩平分析回報 `non_finite_result`，其他可用分析仍可查詢及保存。
+若 DSR 的年化門檻溢位，只有 `hurdle_annualised` 回傳 `null`；以有限的每期門檻計算的 DSR 機率仍可使用。
 結果不得為 NaN、inf 或以零假裝成功；ContractModel 在 MCP 邊界再次拒絕非有限值。
 回傳不包含原始 equity、trades 或分頁 observable。
 
