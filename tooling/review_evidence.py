@@ -312,11 +312,11 @@ def build_evidence(
     source_contexts: dict[str, dict[str, str | list[str]]] = {}
     source_paths: dict[str, set[str]] = {"candidate": set(), "base": set()}
     for anchor in relevant:
-        profile = source_context_for_path(anchor)
-        if profile is None:
-            continue
         version = "candidate" if anchor in entries else "base"
         source_entries = entries if version == "candidate" else base_entries
+        profile = source_context_for_path(anchor, source_entries)
+        if profile is None:
+            continue
         if anchor not in source_entries:
             raise ReviewError(f"Registered changed source has no Git entry: {anchor}")
         paths = sorted(set(profile.required_paths))
