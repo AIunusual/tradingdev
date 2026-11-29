@@ -27,11 +27,16 @@ from tradingdev.app.contracts.research import (
     RunScopeSelection,
     RunSummary,
 )
+from tradingdev.app.contracts.statistics import (
+    StatisticsAnalysisResponse,
+    StatisticsQueryError,
+)
 
 if TYPE_CHECKING:
     from mcp.server import MCPServer
 
     from tradingdev.app.run_service import RunService
+    from tradingdev.app.statistics_service import StatisticsService
 
 
 def register(mcp: MCPServer, service: RunService) -> None:
@@ -214,3 +219,28 @@ def register(mcp: MCPServer, service: RunService) -> None:
         if payload.get("success") is False:
             return MetricQueryError.model_validate(payload)
         return RunMetricsResponse.model_validate(payload)
+
+
+def register_statistics(mcp: MCPServer, statistics: StatisticsService) -> None:
+    """Register saved-run analysis for the caller's workspace."""
+
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            read_only_hint=False,
+            destructive_hint=False,
+            idempotent_hint=True,
+            open_world_hint=False,
+        )
+    )
+    def analyze_run_statistics(
+        run_id: str, scope: str | None = None, save_artifact: bool = False
+    ) -> StatisticsAnalysisResponse | StatisticsQueryError:
+        """Analyze a saved run's default or specified scope without rerunning it.
+
+        Returns a summary, breakeven and available Sharpe inference using frozen
+        settings. Set save_artifact to publish an immutable Markdown analysis.
+        """
+        payload = statistics.analyze(run_id, scope, save_artifact=save_artifact)
+        if payload.get("success") is False:
+            return StatisticsQueryError.model_validate(payload)
+        return StatisticsAnalysisResponse.model_validate(payload)
