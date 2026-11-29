@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from tradingdev.domain.ml.leaderboard import LeaderboardEntry
 
-ML_REPORT_SCHEMA_VERSION = 2
+ML_REPORT_SCHEMA_VERSION = 3
 ML_SIGNAL_KIND = "ml_signal"
 ML_SIGNAL_MODE = "signal"
 ML_SAMPLE_PROVENANCE_NOTE = (
@@ -166,7 +166,7 @@ def ml_report_block(ranking: SignalRanking) -> dict[str, Any]:
     produced ``ranking`` owns those decisions, so the report cannot drift from
     the MCP answer for the same selected candidates.
     """
-    block: dict[str, Any] = {
+    return {
         "schema_version": ML_REPORT_SCHEMA_VERSION,
         "kind": ML_SIGNAL_KIND,
         "scopes": [ml_signal_scope(entry) for entry in ranking.entries],
@@ -182,6 +182,9 @@ def ml_report_block(ranking: SignalRanking) -> dict[str, Any]:
             "metric": ranking.metric,
             "direction": ranking.direction,
             "ranked_scope_ids": [item.entry.entry_id for item in ranking.ranked],
+            "rank_by_scope_id": {
+                item.entry.entry_id: item.rank for item in ranking.ranked
+            },
             "skipped": [
                 {
                     "scope_id": item.entry.entry_id,
@@ -195,7 +198,5 @@ def ml_report_block(ranking: SignalRanking) -> dict[str, Any]:
             ],
         },
         "caveats": list(ranking.caveats),
+        "market_comparison": ranking.market_comparison,
     }
-    if ranking.market_comparison is not None:
-        block["market_comparison"] = ranking.market_comparison
-    return block

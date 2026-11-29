@@ -378,6 +378,9 @@ class TestRanking:
         self, service: MLService, two_candidates: str
     ) -> None:
         assert len(service.leaderboard("ic_mean", top_k=1)["ranked"]) == 1
+        for invalid_limit in (0, -1):
+            with pytest.raises(ValueError, match="top_k must be at least 1"):
+                service.leaderboard("ic_mean", top_k=invalid_limit)
 
     def test_quantile_metrics_are_ranked_too(
         self, service: MLService, two_candidates: str
@@ -777,7 +780,7 @@ class TestParameterSurface:
         self, service: MLService, workspace: WorkspacePaths
     ) -> None:
         dataset_id = self._sweep(service, workspace, (20, 30, 40))
-        page = service.leaderboard_page(
+        page = service.rank_signal_candidates(
             "ic_mean", dataset_id=dataset_id, limit=1, allow_parameter_axes=True
         )
         assert page["n_candidates"] == 3
@@ -1088,7 +1091,7 @@ def test_horizon_surface_retains_rankings_with_unverified_sources(
         realized, realized, window=20, record=True, dataset_id=second
     )
 
-    board = service.leaderboard_page(
+    board = service.rank_signal_candidates(
         "ic_mean", limit=1, allow_parameter_axes=True, allow_mixed=change == "symbol"
     )
     assert board["n_candidates"] == 2

@@ -428,6 +428,10 @@ def test_invalid_saved_evidence_is_not_silently_skipped(
             stream.write(json.dumps(entry.to_record()) + "\n")
     else:
         leaderboard.record(replace(entry, metrics={"ic_mean": 0.2, "invented": 1.0}))
+        ranking = MLService(workspace).rank_signal_candidates("ic_mean")
+        assert [(row["entry_id"], row["value"]) for row in ranking["ranked"]] == [
+            (entry.entry_id, 0.2)
+        ]
     result = service.generate_report(ml_entry_ids=["first"])
     assert result["code"] == "report_ml_evidence_invalid"
     assert not list((workspace.root / "reports").glob("**/*"))
@@ -440,7 +444,7 @@ def test_no_ml_request_report_bytes_are_pinned(
     # renderer must still be absent from a request that never asks for it.
     _, store, service = context
     _save(context)
-    with store.connect() as connection:
+    with store.connection() as connection:
         connection.execute("update runs set created_at=?", ("2026-01-01T00:00:00Z",))
     result = service.generate_report(["run"], sections=[])
     payload, manifest = _read(result)
@@ -599,12 +603,12 @@ def test_signal_assembly_refuses_duplicate_saved_entries(tmp_path: Path) -> None
         )
 
 
-def test_leaderboard_page_rejects_invalid_offset_before_reading(
+def test_rank_signal_candidates_rejects_invalid_offset_before_reading(
     tmp_path: Path,
 ) -> None:
     ml = MLService(workspace=WorkspacePaths(tmp_path / "workspace"))
     with pytest.raises(ValueError, match="offset must be a non-negative integer"):
-        ml.leaderboard_page("ic_mean", offset=-1)
+        ml.rank_signal_candidates("ic_mean", offset=-1)
 
 
 def test_protect_evaluation_series_counts_distinct_ids(
