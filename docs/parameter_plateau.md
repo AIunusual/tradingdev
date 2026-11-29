@@ -116,8 +116,9 @@ limitations and selected source evidence. Source identity binds the verified run
 manifest/performance and observation digest, or all selected signal records and
 verified dataset manifests. Observations themselves remain in original run files.
 
-`PlateauService.read(analysis_id, offset, limit)` verifies registration and exact
-file content before returning a bounded page. Each page carries the same source
+Call `service.read(analysis_id, offset=offset, limit=limit)` on the
+`PlateauService` instance to read a bounded page. It verifies the artifact
+registration and exact file content before returning the page. Each page carries the same source
 hash, settings, summary and artifact reference. Candidate updates, new candidates
 or server restart do not change existing pages. Changes to source data require a
 new analysis. The artifact can be read independently; the original sources and
@@ -149,9 +150,7 @@ field bounds. It writes only the derived artifact, so its tool annotation is
 mutating and idempotent. It does not acquire market data or execute experiments.
 `get_parameter_plateau(analysis_id, offset, limit)` is the read-only continuation;
 follow `cells.next_offset` until null. Its output schema describes original values,
-algorithm scores, cell states and the fixed artifact identity. The ordinary ML
-contract points threshold-sweep users here instead of presenting ranking pages as
-a complete parameter grid.
+algorithm scores, cell states and the fixed artifact identity.
 
 Use `get_artifact` to inspect registered metadata or hash-bound text pages.
 For HTTP, `get_artifact_download` supports the `parameter_plateau` artifact as
