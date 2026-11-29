@@ -147,6 +147,8 @@ fold checks do not reconstruct the original dataset or prove its split geometry.
 The core index stores jobs, completed runs, registered artifacts, job events and
 the per-job optimization ledger in `optimization_trials`. See
 [Optimization trial results](#optimization-trial-results) for ledger behavior.
+It also stores the current [representative selection](#ranking-saved-run-scopes)
+for each group and strategy, and indexes saved versions by their referenced run.
 Plans and editable notes have separate table-owning stores; use the
 [table definitions](#artifact-references) for exact columns and JSON payloads.
 Schema initialization is not permission to migrate old execution evidence.
