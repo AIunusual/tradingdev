@@ -22,7 +22,8 @@ MCP 用戶端可從工具清單中讀取 `analyze_run_statistics.outputSchema`�
 - `source_hash` 涵蓋已核驗快照的 run 身分、bundle 定義與選擇紀錄、所有績效 scope
   （含彙總的 `test_summary`）、observations bundle 保存的所有 scope（含 DSR 的各訓練
   trial），以及所選 scope 的參數與執行設定。摘要、推論與 artifact 共用這個正規化 JSON
-  的 SHA-256；讀取途中混版、損毀或雜湊不符時回報錯誤。
+  的 SHA-256。讀取時核對各檔已登錄的雜湊與 run、manifest 及 scope 的關聯。
+  若從備份還原工作區，請先完成檔案與資料庫的還原再查詢。
 - 本金取自 `scope.observations.init_cash`，mode 取自 `scope.performance.mode`；
   `frequency`、`periods_per_year`、`risk_free_rate` 與 `return_std_ddof` 取自該 scope
   的 `metadata.settings`，不使用目前政策預設。缺少 frequency 或 risk-free rate 時，
@@ -85,7 +86,7 @@ MCP 用戶端可從工具清單中讀取 `analyze_run_statistics.outputSchema`�
 `save_artifact=true` 時，同一分析額外出版一份 UTF-8 Markdown：內容包含演算法版本、
 固定設定、限制、完整結果、unavailable 原因與 `source_hash`。檔名與 artifact ID 以
 內容 SHA-256 的前 16 位定址；相同分析重複呼叫重用同一檔，內容不同則產生新 ID，
-已註冊身分不符時失敗。檔案置於該 run 的 `statistics_analysis/` 下，只新增 artifact
+已登錄的路徑或完整 SHA-256 與本次產物不符時，保存失敗。檔案置於該 run 的 `statistics_analysis/` 下，只新增 artifact
 metadata，不修改 `performance.json`、`observations.json` 或既有報告。
 首次保存若已寫入 Markdown，但資料庫登錄失敗，回覆 `statistics_artifact_failed`。檔案會保留在原路徑，
 首次登錄成功後才能透過 artifact 工具找到。排除錯誤後，以相同 run、scope 與分析設定再次保存；
