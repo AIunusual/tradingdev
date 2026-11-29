@@ -876,9 +876,9 @@ assigned files。各 owner 批次的跨路徑承接會把同 owner 的 registere
 其餘章節一致，工具會在請求數不增加且總輸入較小時合併。
 若單批 prompt 仍超過上限，須拆分變更，或核實模型容量後調整上限。
 
-審查已保存結果的統計 CLI、其統計契約，或 Markdown 差異區塊的正文提到 `tradingdev-statistics` 時，
-負責批次會取得同一 Git 版本的 `pyproject.toml`，可從 `[project.scripts]` 核對命令入口。
-有跨範圍比對時，該批也會取得註冊原文。
+若 Markdown 差異區塊的正文提到 `tradingdev-statistics`，或候選差異涉及其已登錄的審查路徑，
+負責批次與跨範圍批次會取得同一 Git 版本的 `pyproject.toml`。用 `[project.scripts]`
+確認該版本是否提供這個命令，以及登錄的入口函式。
 
 無工具 reviewer 無法自行開啟參照。必要原文須出現在需要它的批次；來源清單或
 其他批次的結論不能代替原文。缺少來源時，以 `--review-context-for SCOPE:PATH`
