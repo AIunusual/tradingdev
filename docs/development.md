@@ -799,8 +799,8 @@ PR 與本機合併候選先按整體差異決定檢查範圍，文件語意審�
 - 紀錄缺失、無法解析、執行中、失敗或不完整時不重用；不以最後一個文件 commit
   掩蓋更早的未驗證程式修改，也不退回較舊的成功紀錄。
 
-[紀錄工具](../tooling/git/receipts.py) 將每個分流的最新狀態保存於 Git common directory
-下的 `tradingdev-checks/`，不加入版本控制；同分流使用鎖避免同時寫入。每次先保存
+Git common directory 下的 `tradingdev-checks/` 保存[測試紀錄](../tooling/git/receipts.py)，
+文件審查紀錄位於其中的 `review-batches/`。各測試分流使用鎖，每次先保存
 執行中狀態，才探查環境或補做檢查，避免後續磁碟寫入失敗時留下舊成功紀錄。
 一般文件品質失敗仍阻擋候選；確認清理與環境正常後，可保留原測試 tree 的成功紀錄，
 修正文件後只需補驗證文件。逾時、中斷或清理未確認則不恢復該紀錄。紀錄綁定實際
@@ -864,7 +864,7 @@ uv run --no-sync python -m tooling.review_docs \
 | 為何選到這些文件？ | `behavior_contexts`、`requirement_contracts`、`development_contexts` 與各批 `document_sections` 列出責任及來源；`fallback_scope` 表示仍採該 owner 的保守背景。各 owner 批次都會承接同 owner 其他變更路徑的 registered behavior／development obligations，即使那些路徑在不同的 source units。 |
 | 必要來源是否在同一批？ | `source_contexts` 列出登錄來源及 Git 版本，再核對各批完整檔案與章節；交付清單或雜湊不等於原文，也不是審查通過證明。 |
 | 容量花在哪裡？ | `evidence_utf8_bytes` 是唯一原文；`delivered_original_*` 與 `repeated_original_*` 顯示交付及重複量，`prompt_overhead_*` 是指引與封裝成本。 |
-| 這次會送多少輸入？ | `total_prompt_utf8_bytes` 是完整計畫的輸入量，`source_pool_utf8_bytes` 是本機資料池大小。執行時，`Submitting` 顯示本次送審的批數與 UTF-8 bytes，`Reused batch` 列出沿用批次與先前通過的 tree。 |
+| 這次會送多少輸入？ | `total_prompt_utf8_bytes` 是完整計畫的輸入量，`source_pool_utf8_bytes` 是本機資料池大小。`Submitting` 顯示本次送審的批數與 UTF-8 bytes，跨範圍批次每次送審。`Reused batch` 列出沿用批次與先前通過的 tree。 |
 
 大小分別以 UTF-8 bytes 與 Unicode 字元計量，兩者都不是 tokens。若預設容量讓
 `--plan-only` 中止，可明示容量選項取得完整計畫；這不代表已核實模型容量。
