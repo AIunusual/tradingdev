@@ -199,7 +199,8 @@ class RankingService:
         """Rank one source, chosen by the metric id's prefix.
 
         ``signal.`` reads recorded evaluations and selects them with filters;
-        ``run.`` reads saved scopes named as ``(run_id, scope)`` pairs. The two
+        ``run.`` reads saved scopes selected by run/scope pairs or by explicit
+        representative versions. The two metric sources
         cannot share a table because they do not share a metric definition, so
         arguments belonging to the other source are refused rather than ignored:
         a half-filled table would look like a ranking of two things.
@@ -318,7 +319,7 @@ class RankingService:
         representatives: Sequence[RepresentativeRef] | None = None,
         top_k: int | None = None,
     ) -> dict[str, Any]:
-        """Rank ``(run_id, scope)`` pairs by one stored backtest metric.
+        """Rank run/scope pairs or pinned representative versions by one stored metric.
 
         Each pair is one candidate, so several parameter sets of a single run can be
         compared side by side. A null scope selects that run's default. A pair whose

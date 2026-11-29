@@ -913,8 +913,11 @@ Selecting a representative means inclusion in comparison, not verified holdout
 status or evidence that a strategy is valid. These operations save representative
 records; they do not execute strategies or publish runs/results.
 
-For ranking, pass `representatives=[{representative_id, version}]` to
-`rank_candidates` with `run.<metric>`, or to `RankingService.rank_run_scopes`.
+For ranking, MCP `rank_candidates` accepts `representatives` with a
+`run.<metric>` ID. Each selection object names a `representative_id` and a
+`version`. In Python, pass a sequence of `RepresentativeRef`
+values through `representatives` to either `RankingService.rank_candidates`
+or `RankingService.rank_run_scopes`.
 Use explicit versions, separately from unsaved `runs`/tuple selections and signal
 filters. [`RepresentativeSelections`](../src/tradingdev/domain/representatives.py)
 applies `MAX_REPRESENTATIVE_SELECTIONS` to each request. MCP clients can read
@@ -944,11 +947,14 @@ recorded. The MCP `rank_candidates` tool exposes it through
 `RankingService.rank_candidates`: a `run.<metric>` id with explicit `runs`
 or representative-version selections is the public form of this contract, and
 [the ML research contract](ml_research.md) documents the shared response shape,
-source selection and paging. The Python library accepts `(run_id, scope)` tuples
-and `top_k`; MCP accepts selection objects and pages with `offset`/`limit`.
+source selection and paging. For direct run selections, Python takes
+`(run_id, scope)` tuples and MCP takes objects with `run_id` and `scope`.
+Both forms of `rank_candidates` page with `offset` and `limit`.
+`RankingService.rank_run_scopes` accepts `top_k` for a top-ranked subset.
 Arguments are exclusive to a source. A run ranking refuses signal filters and
 the signal options `allow_mixed=True`, `allow_parameter_axes=True` and
-`require_verified_baseline=True`. A signal ranking refuses `runs`.
+`require_verified_baseline=True`. A signal ranking refuses both `runs` and
+`representatives`.
 
 A null `scope` selects that run's saved default. Duplicates are refused in two
 layers. Identical requested pairs are refused before anything is loaded, so a
