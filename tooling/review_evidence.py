@@ -309,12 +309,39 @@ def build_evidence(
     # Explicit context can supply text outside automatic selection. If changed,
     # it also needs an owner and its exact diff; do not still label it excluded.
     relevant = sorted(set(relevant) | (all_context & set(changed)))
+    candidate_files = {
+        path: _text_blob(repo, candidate_tree, path, entries[path])
+        for path in sorted(docs | context | all_context | (set(relevant) & files))
+    }
+    # Force textual diffs only after validating both sides. Git attributes must
+    # not hide selected source changes behind a "Binary files differ" marker.
+    for path in relevant:
+        if path in base_entries:
+            _text_blob(repo, base_tree, path, base_entries[path])
+    path_diffs = {
+        path: _git(
+            repo,
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--text",
+            "--unified=5",
+            base_tree,
+            candidate_tree,
+            "--",
+            path,
+        )
+        for path in relevant
+    }
     source_contexts: dict[str, dict[str, str | list[str]]] = {}
     source_paths: dict[str, set[str]] = {"candidate": set(), "base": set()}
     for anchor in relevant:
         version = "candidate" if anchor in entries else "base"
         source_entries = entries if version == "candidate" else base_entries
-        profile = source_context_for_path(anchor, source_entries)
+        profile = source_context_for_path(
+            anchor, source_entries, diff=path_diffs[anchor]
+        )
         if profile is None:
             continue
         if anchor not in source_entries:
@@ -338,42 +365,13 @@ def build_evidence(
                 )
         source_contexts[anchor] = {"version": version, "paths": paths}
         source_paths[version].update(paths)
-    candidate_files = {
-        path: _text_blob(repo, candidate_tree, path, entries[path])
-        for path in sorted(
-            docs
-            | context
-            | all_context
-            | source_paths["candidate"]
-            | (set(relevant) & files)
-        )
-    }
+    for path in sorted(source_paths["candidate"] - candidate_files.keys()):
+        candidate_files[path] = _text_blob(repo, candidate_tree, path, entries[path])
     base_source_files = {
         path: _text_blob(repo, base_tree, path, base_entries[path])
         for path in sorted(source_paths["base"])
     }
     base_evidence_paths = (set(relevant) & base_entries.keys()) | source_paths["base"]
-    # Force textual diffs only after validating both sides. Git attributes must
-    # not hide selected source changes behind a "Binary files differ" marker.
-    for path in relevant:
-        if path in base_entries:
-            _text_blob(repo, base_tree, path, base_entries[path])
-    path_diffs = {
-        path: _git(
-            repo,
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-renames",
-            "--text",
-            "--unified=5",
-            base_tree,
-            candidate_tree,
-            "--",
-            path,
-        )
-        for path in relevant
-    }
     excluded = sorted(set(changed) - set(relevant))
     evidence = {
         "base_tree": base_tree,
