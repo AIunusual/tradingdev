@@ -879,6 +879,8 @@ assigned files。各 owner 批次的跨路徑承接會把同 owner 的 registere
 若 Markdown 差異區塊的正文提到 `tradingdev-statistics`，或候選差異涉及其已登錄的審查路徑，
 負責批次與跨範圍批次會取得同一 Git 版本的 `pyproject.toml`。用 `[project.scripts]`
 確認該版本是否提供這個命令，以及登錄的入口函式。
+審查保存統計契約文件，或在含此功能的版本審查 MCP run 工具模組時，負責批次可用同版的
+`src/tradingdev/mcp/tools/runs.py` 和 `src/tradingdev/mcp/server.py` 核對工具定義與 server 註冊。
 
 無工具 reviewer 無法自行開啟參照。必要原文須出現在需要它的批次；來源清單或
 其他批次的結論不能代替原文。缺少來源時，以 `--review-context-for SCOPE:PATH`
