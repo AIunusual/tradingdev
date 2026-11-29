@@ -768,7 +768,8 @@ uv run --no-sync python -m tooling.git.change_scope --base origin/main --tree HE
 仍只要求其分流需要的工具。環境確認不取代候選內容、版本與執行結果驗證。
 
 須有乾淨且已提交的工作樹、可存取 repository 的 `gh`，以及開啟且指向主線的 PR。
-工具在隔離 repository 檢查合併候選，不切換開發分支：
+工具在隔離 repository 檢查合併候選，不切換開發分支。同一 PR 或同組本機 refs
+已有文件審查執行時，待其結束再重試。
 
 | 候選變更 | 執行檢查 |
 | --- | --- |
@@ -863,7 +864,7 @@ uv run --no-sync python -m tooling.review_docs \
 | 為何選到這些文件？ | `behavior_contexts`、`requirement_contracts`、`development_contexts` 與各批 `document_sections` 列出責任及來源；`fallback_scope` 表示仍採該 owner 的保守背景。各 owner 批次都會承接同 owner 其他變更路徑的 registered behavior／development obligations，即使那些路徑在不同的 source units。 |
 | 必要來源是否在同一批？ | `source_contexts` 列出登錄來源及 Git 版本，再核對各批完整檔案與章節；交付清單或雜湊不等於原文，也不是審查通過證明。 |
 | 容量花在哪裡？ | `evidence_utf8_bytes` 是唯一原文；`delivered_original_*` 與 `repeated_original_*` 顯示交付及重複量，`prompt_overhead_*` 是指引與封裝成本。 |
-| 模型實際收到多少輸入？ | 查看各 `batches` 的 prompt 大小及 `total_prompt_*` 合計；`source_pool_utf8_bytes` 只是本機資料池，不是模型輸入。 |
+| 這次會送多少輸入？ | `total_prompt_utf8_bytes` 是完整計畫的輸入量，`source_pool_utf8_bytes` 是本機資料池大小。執行時，`Submitting` 顯示本次送審的批數與 UTF-8 bytes，`Reused batch` 列出沿用批次與先前通過的 tree。 |
 
 大小分別以 UTF-8 bytes 與 Unicode 字元計量，兩者都不是 tokens。若預設容量讓
 `--plan-only` 中止，可明示容量選項取得完整計畫；這不代表已核實模型容量。
@@ -885,15 +886,6 @@ assigned files。各 owner 批次的跨路徑承接會把同 owner 的 registere
 無工具 reviewer 無法自行開啟參照。必要原文須出現在需要它的批次；來源清單或
 其他批次的結論不能代替原文。缺少來源時，以 `--review-context-for SCOPE:PATH`
 補入完整候選檔案；跨範圍比對使用 `cross_scope`。各批均須獨立通過。
-
-複查同一 PR 或同一組本機 refs 時，工具重新規劃完整候選，容量上限仍按完整計畫核對。
-責任批次的基準、指引、diff、來源、實際選取的章節及 reviewer 設定相同時，可沿用上輪
-已通過的批次。輸出列出沿用批次及其通過的 tree，`Submitting` 列出本次送審批數及
-UTF-8 bytes。跨範圍批次每次送審。舊版日誌不能建立紀錄，首次使用須完整審查。
-
-逐批紀錄存於 Git common directory 的 `tradingdev-checks/review-batches/`。
-同輪若只有文件意見，保留其他已通過的批次；中斷、執行失敗或清理未確認時，下次全部重跑。
-單獨執行 `tooling.review_docs` 預設重新送審，`--plan-only` 只量測完整計畫。
 
 補充及必要背景來源須為一般 UTF-8 文字檔，不接受符號連結。一般變更中的
 符號連結只審查連結自身，不讀取其目標內容。
