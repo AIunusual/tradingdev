@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 from tests.strategy_fixtures import GENERATED_PROGRAM
 
+from tradingdev.adapters.cli.statistics import main as statistics_cli
 from tradingdev.adapters.storage.execution_manifests import ExecutionManifestStore
 from tradingdev.adapters.storage.filesystem import WorkspacePaths
 from tradingdev.adapters.storage.performance import PerformanceStore
@@ -273,6 +274,28 @@ def storage(tmp_path: Path) -> tuple[WorkspacePaths, SQLiteStore, StatisticsServ
     workspace = WorkspacePaths(tmp_path / "workspace")
     store = SQLiteStore(workspace)
     return workspace, store, StatisticsService(workspace=workspace, store=store)
+
+
+def test_overflowing_trade_notional_preserves_other_saved_analysis(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    workspace, store, _ = storage
+    trade = _trade(status="closed", pnl=1.0, fee=1.0)
+    trade.update(size_quote=1e308, entry_price=1.0, exit_price=1.0)
+    _publish(workspace, store, equity=[1000.0, 1001.0], trades=[trade])
+    statistics_cli(
+        ["--workspace", str(workspace.root), "--run-id", "run", "--save-artifact"]
+    )
+    response = StatisticsAnalysisResponse.model_validate_json(capsys.readouterr().out)
+    assert _summary(response).total_pnl == 1.0
+    assert response.breakeven.status == "unavailable"
+    assert response.breakeven.result is None
+    reason = response.breakeven.unavailable
+    assert reason is not None and reason.reason == "non_finite_result"
+    assert reason.next_step and response.source.source_hash[:12] in reason.source
+    assert response.artifact is not None
+    assert reason.reason in Path(response.artifact.path).read_text(encoding="utf-8")
 
 
 def test_first_equity_is_not_the_capital_basis(

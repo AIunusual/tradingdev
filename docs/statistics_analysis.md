@@ -72,6 +72,7 @@ MCP 用戶端可從工具清單中讀取 `analyze_run_statistics.outputSchema`�
 每個 **unavailable 分析 outcome**（`summary`、`breakeven`、`interval`、`psr`、`dsr`）
 至少有 `reason`、`next_step`、`source`，可附 `detail`。摘要內的逐指標 unavailable
 仍保留 domain 函式的 `dict[str, str]` 原因；MCP/CLI 回傳時一併呈現，不另造下一步與來源。
+若成交金額或其衍生比率溢位，損益兩平分析回報 `non_finite_result`，其他可用分析仍可查詢及保存。
 結果不得為 NaN、inf 或以零假裝成功；ContractModel 在 MCP 邊界再次拒絕非有限值。
 回傳不包含原始 equity、trades 或分頁 observable。
 

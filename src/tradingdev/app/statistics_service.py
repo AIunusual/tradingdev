@@ -19,12 +19,14 @@ from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING, Any
 
 import pandas as pd
+from pydantic import ValidationError
 
 from tradingdev.adapters.storage.filesystem import (
     WorkspacePaths,
     sha256_file,
 )
 from tradingdev.adapters.storage.sqlite import SQLiteStore, get_sqlite_store
+from tradingdev.app.contracts.statistics import BreakevenSummaryRecord
 from tradingdev.app.trade_history_service import HistoryReadError, TradeHistoryService
 from tradingdev.domain.performance.sampling import (
     bar_duration_ns,
@@ -135,6 +137,10 @@ _NEXT = {
     ),
     "insufficient_time_range": (
         "Use a scope with at least two distinct observation timestamps."
+    ),
+    "non_finite_result": (
+        "Inspect the saved trade sizes, prices and fees; the derived break-even "
+        "figures exceed the finite numeric range."
     ),
     "invalid_equity": ("Use a saved scope with finite, aligned equity observations."),
 }
@@ -344,28 +350,15 @@ class StatisticsService:
                 "unavailable",
                 unavailable=_unavailable("invalid_equity", source, str(exc)),
             )
-        return _outcome(
-            "available",
-            result={
-                "total_trades": result.total_trades,
-                "winning_trades": result.winning_trades,
-                "losing_trades": result.losing_trades,
-                "avg_win": result.avg_win,
-                "avg_loss": result.avg_loss,
-                "payoff_ratio": result.payoff_ratio,
-                "breakeven_win_rate": result.breakeven_win_rate,
-                "win_rate": result.win_rate,
-                "win_rate_edge": result.win_rate_edge,
-                "years": result.years,
-                "traded_notional": result.traded_notional,
-                "annual_traded_notional": result.annual_traded_notional,
-                "annual_turnover": result.annual_turnover,
-                "total_cost": result.total_cost,
-                "annual_cost": result.annual_cost,
-                "cost_per_turnover": result.cost_per_turnover,
-                "annual_cost_drag": result.annual_cost_drag,
-            },
-        )
+        try:
+            record = BreakevenSummaryRecord.model_validate(result, from_attributes=True)
+        except ValidationError as exc:
+            if any(error["type"] != "finite_number" for error in exc.errors()):
+                raise
+            return _outcome(
+                "unavailable", unavailable=_unavailable("non_finite_result", source)
+            )
+        return _outcome("available", result=record.model_dump(mode="json"))
 
     def _inference(
         self,
