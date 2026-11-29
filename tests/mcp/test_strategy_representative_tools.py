@@ -137,6 +137,7 @@ def test_skipped_representatives_keep_conditions_missing_reasons_and_source_iden
             store,
             run_id,
             strategy_id=strategy_id,
+            optimization=run_id == "lost",
             value=value,
             fees=fees,
             timeframe=timeframe,
@@ -148,7 +149,7 @@ def test_skipped_representatives_keep_conditions_missing_reasons_and_source_iden
             "create_strategy_representative",
             group_id="group",
             run_id=run_id,
-            scope="full",
+            scope="test" if run_id == "lost" else "full",
         )
         assert selected["success"] is True
         refs.append({"representative_id": selected["representative_id"], "version": 1})
@@ -173,9 +174,15 @@ def test_skipped_representatives_keep_conditions_missing_reasons_and_source_iden
     assert skipped["lost"]["conditions"]["fees"] == 0.003
     assert skipped["lost"]["representative"]["performance_sha256"]
     assert skipped["lost"]["reason"]
+    assert skipped["lost"]["selection_evidence"]["scope_role"] == "selected_test"
+    assert skipped["lost"]["selection_evidence"]["summary"]["planned"] == 2
     read = call(server, "get_strategy_representatives", **refs[-1])
     assert read["source_available"] is False
     assert read["representative"]["snapshot"]["run_id"] == "lost"
+    assert (
+        read["representative"]["snapshot"]["selection_evidence"]
+        == skipped["lost"]["selection_evidence"]
+    )
 
 
 def test_duplicate_versions_aliases_empty_selection_and_source_mixing_are_refused(

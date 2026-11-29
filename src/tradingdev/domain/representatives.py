@@ -2,11 +2,22 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StringConstraints,
+    model_validator,
+)
 
 from tradingdev.domain.execution import ExecutionManifest
+from tradingdev.domain.optimization.selection import (
+    AvailableSelectionEvidence,
+    SelectionEvidence,
+)
 from tradingdev.domain.performance.artifacts import (
     MetricDefinitionSnapshot,
     PerformanceScope,
@@ -56,6 +67,24 @@ class RepresentativeSnapshot(RepresentativeModel):
     effective_parameters: dict[str, JsonValue]
     performance: PerformanceScope
     definitions: dict[str, MetricDefinitionSnapshot]
+    selection_evidence: SelectionEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def check_search_binding(self) -> Self:
+        evidence = self.selection_evidence
+        if isinstance(evidence, AvailableSelectionEvidence) and (
+            self.manifest.optimization is None
+            or evidence.reference.run_id != self.run_id
+            or evidence.reference.manifest_hash != self.manifest.manifest_hash
+            or evidence.reference.performance_sha256 != self.performance_sha256
+            or evidence.scope_role != evidence.role_for(self.scope, evidence.summary)
+        ):
+            raise ValueError(
+                "Search evidence differs from the representative run/scope"
+            )
+        return self
 
 
 class RepresentativeRecord(RepresentativeRef):

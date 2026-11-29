@@ -14,6 +14,7 @@ from tradingdev.adapters.storage.representatives import (
 )
 from tradingdev.app.contracts.common import PageRequest
 from tradingdev.app.rolling_trace_summary import query_metadata
+from tradingdev.app.selection_evidence import describe_verified_selection
 from tradingdev.domain.representatives import (
     RepresentativeConflictError,
     RepresentativeId,
@@ -33,13 +34,13 @@ from tradingdev.domain.research_scope import (
 if TYPE_CHECKING:
     from tradingdev.adapters.storage.filesystem import WorkspacePaths
     from tradingdev.adapters.storage.sqlite import SQLiteStore
-    from tradingdev.domain.performance.artifacts import PerformanceBundle
+    from tradingdev.domain.optimization.selection import SelectionEvidence
 
 
 @dataclass(frozen=True)
 class ResolvedRepresentative:
     record: RepresentativeRecord
-    performance: PerformanceBundle
+    selection_evidence: SelectionEvidence | None
 
 
 class RepresentativeSourceError(ValueError):
@@ -66,11 +67,6 @@ class RepresentativeService:
         self.sources = RepresentativeSources(workspace, store)
 
     def capture(self, run_id: str, scope: str) -> RepresentativeSnapshot:
-        return self._capture(run_id, scope)[0]
-
-    def _capture(
-        self, run_id: str, scope: str
-    ) -> tuple[RepresentativeSnapshot, PerformanceBundle]:
         run_id = TypeAdapter(SavedRunId).validate_python(run_id)
         scope = TypeAdapter(SavedScope).validate_python(scope)
         run, manifest, performance, digest, observations, observations_digest = (
@@ -84,7 +80,7 @@ class RepresentativeService:
                 "A fold summary is not a complete tradable path; "
                 "select a scalar fold scope"
             )
-        verify_research_scopes(manifest, performance, observations)
+        selection = verify_research_scopes(manifest, performance, observations)
         strategy = manifest.config_copy()["strategy"]
         program = manifest.strategy_execution.program
         if manifest.strategy_execution.kind == "generated" and (
@@ -95,7 +91,7 @@ class RepresentativeService:
             raise ValueError(
                 "Generated representative requires its fixed revision/source identity"
             )
-        snapshot = RepresentativeSnapshot.model_validate(
+        return RepresentativeSnapshot.model_validate(
             {
                 "run_id": run_id,
                 "scope": scope,
@@ -114,9 +110,11 @@ class RepresentativeService:
                     }
                 ),
                 "definitions": performance.definitions,
+                "selection_evidence": describe_verified_selection(
+                    manifest, performance, digest, scope, selection
+                ),
             }
         )
-        return snapshot, performance
 
     def create(
         self, group_id: str, run_id: str, scope: str, reason: str = ""
@@ -184,14 +182,21 @@ class RepresentativeService:
 
     def _resolve(self, record: RepresentativeRecord) -> ResolvedRepresentative:
         try:
-            snapshot, performance = self._capture(
-                record.snapshot.run_id, record.snapshot.scope
-            )
-            if snapshot != record.snapshot:
+            saved = record.snapshot
+            snapshot = self.capture(saved.run_id, saved.scope)
+            evidence = snapshot.selection_evidence
+            if (
+                saved.selection_evidence is None
+                and saved.manifest.optimization is not None
+            ):
+                # Earlier versions did not snapshot the search. Compare every
+                # field they did save and expose live evidence only after verification.
+                snapshot = snapshot.model_copy(update={"selection_evidence": None})
+            if snapshot != saved:
                 raise ValueError(
                     "Representative source differs from its saved snapshot"
                 )
-            return ResolvedRepresentative(record, performance)
+            return ResolvedRepresentative(record, evidence)
         except (ValueError, OSError, sqlite3.Error) as exc:
             raise RepresentativeSourceError(record, str(exc)) from exc
 

@@ -102,14 +102,13 @@ def test_concurrent_revision_has_one_winner_and_one_conflict(
         barrier.wait(timeout=10)
         return snapshot
 
-    monkeypatch.setattr(RepresentativeService, "capture", synchronized_capture)
-
     def revise(run: str) -> dict[str, Any]:
         return RepresentativeService(workspace, SQLiteStore(workspace)).revise(
             identity, 1, run, "full"
         )
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with monkeypatch.context() as writes, ThreadPoolExecutor(max_workers=2) as pool:
+        writes.setattr(RepresentativeService, "capture", synchronized_capture)
         outcomes = list(pool.map(revise, ("B", "C")))
     assert sorted(r["success"] for r in outcomes) == [False, True]
     assert (

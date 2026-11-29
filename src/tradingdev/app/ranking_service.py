@@ -30,6 +30,7 @@ from tradingdev.app.rolling_trace_summary import query_metadata
 from tradingdev.app.selection_evidence import PublishedSelectionEvidence
 from tradingdev.domain.backtest.schemas import BacktestConfig
 from tradingdev.domain.execution import ManifestError
+from tradingdev.domain.optimization.selection import UnavailableSelectionEvidence
 from tradingdev.domain.performance.artifacts import MetricDefinitionSnapshot
 from tradingdev.domain.performance.catalog import METRIC_CATALOG
 from tradingdev.domain.ranking import Candidate, MetricDefinition, rank_candidates
@@ -371,12 +372,7 @@ class RankingService:
                 record = resolved.record
                 source_available = True
                 resolved_pairs.append((record.snapshot.run_id, record.snapshot.scope))
-                evidence = self._selection.describe(
-                    record.snapshot.manifest,
-                    resolved.performance,
-                    record.snapshot.performance_sha256,
-                    record.snapshot.scope,
-                )
+                evidence = resolved.selection_evidence
                 selected = record.snapshot.performance
                 name = metric[len(_RUN_PREFIX) :]
                 if name in selected.values:
@@ -395,6 +391,14 @@ class RankingService:
             except (ValueError, OSError, sqlite3.Error) as exc:
                 if isinstance(exc, RepresentativeSourceError):
                     record = exc.record
+                    evidence = record.snapshot.selection_evidence
+                    if (
+                        evidence is None
+                        and record.snapshot.manifest.optimization is not None
+                    ):
+                        evidence = UnavailableSelectionEvidence(
+                            reason="Search evidence was not recorded in this version"
+                        )
                 details: dict[str, Any] = (
                     _run_details(self._representative_candidate(record, evidence))
                     if record is not None

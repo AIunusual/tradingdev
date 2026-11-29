@@ -926,6 +926,13 @@ and source identity whenever the stored record is readable. A lost or changed
 source is skipped with `source_available: false`; a verified source with an
 unusable metric retains `metric_unavailable_reason`, never zero. Corrupt or
 unknown representative records retain the requested ID/version and failure reason.
+An optimization representative preserves the selection evidence at the time of
+the choice. If its source later disappears, the skipped row retains that historical
+search summary, scope role and reference, or the recorded reason the search was
+unavailable. Reading individual trials still requires the original artifacts.
+For older versions that omitted search evidence, a verified source can supply it
+for the current ranking. If that source is lost, the search is reported as
+unavailable and the saved version stays intact.
 Duplicate references and distinct references to the same verified run/scope are
 refused. Saved definition compatibility, optimization search evidence, paging
 and conditional-comparison caveats use the same application ranking path as
