@@ -1777,6 +1777,18 @@ def build_review_plan(
     batches: list[dict[str, Any]] = []
     source_units: list[dict[str, Any]] = []
 
+    document_inventory: dict[str, list[dict[str, Any]]] = {}
+
+    def record_document_sections(sections: Iterable[dict[str, Any]]) -> None:
+        for section in sections:
+            item = {
+                key: section[key]
+                for key in ("version", "blob_oid", "start_line", "end_line", "headings")
+            }
+            index = document_inventory.setdefault(section["path"], [])
+            if item not in index:
+                index.append(item)
+
     def partition_document_context(
         batch: dict[str, Any], *, required: bool = True
     ) -> list[dict[str, Any]]:
@@ -1855,16 +1867,33 @@ def build_review_plan(
             for index, part in enumerate(parts, start=1)
         ]
 
+    def same_remaining_sections(
+        original: dict[str, Any], combined: dict[str, Any]
+    ) -> bool:
+        # A full candidate in every joint partition covers sections of that
+        # exact Git blob. Base sections and all other selections must match.
+        remaining = [
+            section
+            for section in original["document_sections"]
+            if not (
+                section["version"] == "candidate"
+                and combined["candidate_file_blobs"].get(section["path"])
+                == section["blob_oid"]
+            )
+        ]
+        joint_sections: list[dict[str, Any]] = combined["document_sections"]
+        return remaining == joint_sections
+
     def append_source_unit(batch: dict[str, Any]) -> None:
         identifier = len(source_units) + 1
-        complete_sections = batch["document_sections"]
         parts = partition_document_context(batch)
-        if source_units and len(parts) > 1:
+        # These selections reach the reviewer as slices or as the identical
+        # full blob after a merge. Preserve their line ranges for the audit.
+        record_document_sections(batch["document_sections"])
+        if source_units:
             previous = source_units[-1]
-            previous_parts = [
-                part for part in batches if part["source_unit"] == previous["id"]
-            ]
-            if previous["scope"] == batch["scope"] and len(previous_parts) > 1:
+            if previous["scope"] == batch["scope"]:
+                previous_parts = batches[-batches[-1]["context_partition"]["count"] :]
                 owner_paths = owner_contract_paths(previous["scope"])
                 previous_batch = scope_batch(
                     previous["scope"],
@@ -1876,13 +1905,9 @@ def build_review_plan(
                     previous["assigned_paths"] + batch["assigned_paths"],
                     owner_paths=owner_paths,
                 )
-                # Identical selected originals keep the audit inventory and
-                # review obligations unchanged; no broader context is discarded.
-                if (
-                    previous_batch["document_sections"]
-                    == complete_sections
-                    == combined["document_sections"]
-                ):
+                if same_remaining_sections(
+                    previous_batch, combined
+                ) and same_remaining_sections(batch, combined):
                     joint_parts = partition_document_context(combined, required=False)
                     separate = previous_parts + numbered_parts(parts, identifier)
                     joint = numbered_parts(joint_parts, previous["id"])
@@ -1909,7 +1934,7 @@ def build_review_plan(
                 "delivered_source_inventory": batch["delivered_source_inventory"],
                 "document_sections": [
                     {key: value for key, value in section.items() if key != "text"}
-                    for section in complete_sections
+                    for section in batch["document_sections"]
                 ],
             }
         )
@@ -1950,18 +1975,7 @@ def build_review_plan(
         if not presentation & PRESENTATION_ARTIFACT_PATHS:
             audit_context |= presentation
         audit_sections = document_context("cross_scope", audit_context, [])
-        delivered_sections = [
-            section for batch in batches for section in batch["document_sections"]
-        ] + audit_sections
-        document_inventory: dict[str, list[dict[str, Any]]] = {}
-        for section in delivered_sections:
-            item = {
-                key: section[key]
-                for key in ("version", "blob_oid", "start_line", "end_line", "headings")
-            }
-            index = document_inventory.setdefault(section["path"], [])
-            if item not in index:
-                index.append(item)
+        record_document_sections(audit_sections)
         for path in sorted(set(owners) & doc_index.keys()):
             document_inventory[path] = [
                 part

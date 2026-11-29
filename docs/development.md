@@ -872,7 +872,8 @@ uv run --no-sync python -m tooling.review_docs \
 文件脈絡分批，且每批都會重複完整的 assigned files 與 diff；partition 不能拆開
 assigned files。各 owner 批次的跨路徑承接會把同 owner 的 registered obligations
 放進該批的 selected context，即使那些路徑不在同一 source unit；這不限於保守 fallback，
-估容量時要一併計入。
+估容量時要一併計入。同一 owner 的相鄰批次若能以固定 Git blob 全文涵蓋原選章節、
+其餘章節一致，工具會在請求數不增加且總輸入較小時合併。
 若單批 prompt 仍超過上限，須拆分變更，或核實模型容量後調整上限。
 
 無工具 reviewer 無法自行開啟參照。必要原文須出現在需要它的批次；來源清單或
