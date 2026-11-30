@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 
 from tooling.presentations import DECK, PRESENTATION_PATHS, is_presentation_path
-from tooling.review_options import validate_review_options
+from tooling.review_options import ReviewQuestion, validate_review_options
 from tooling.review_scope import source_context_for_path
 
 MAX_EVIDENCE_BYTES = 600_000
@@ -268,6 +268,7 @@ def build_evidence(
     *,
     review_context: tuple[str, ...] = (),
     review_context_for: tuple[tuple[str, str], ...] = (),
+    review_questions: tuple[ReviewQuestion, ...] = (),
 ) -> str:
     """Read candidate blobs, never index or working-tree file contents."""
     base_tree = _git(repo, "rev-parse", "--verify", f"{base}^{{tree}}").strip()
@@ -286,11 +287,18 @@ def build_evidence(
     )
     try:
         validate_review_options(
-            review_context=review_context, review_context_for=review_context_for
+            review_context=review_context,
+            review_context_for=review_context_for,
+            review_questions=review_questions,
         )
     except RuntimeError as exc:
         raise ReviewError(str(exc)) from exc
-    all_context = set(review_context) | {path for _, path in review_context_for}
+    question_context = {path for item in review_questions for path in item.paths}
+    all_context = (
+        set(review_context)
+        | {path for _, path in review_context_for}
+        | question_context
+    )
     for path in all_context:
         relative = Path(path)
         if (
@@ -424,6 +432,7 @@ def build_evidence(
         "base_source_files": base_source_files,
         "additional_context_paths": sorted(set(review_context)),
         "automatic_document_paths": sorted(docs),
+        "question_context_paths": sorted(question_context),
         "scoped_context_paths": {
             scope: sorted(
                 {path for target, path in review_context_for if target == scope}

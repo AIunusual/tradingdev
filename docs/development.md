@@ -825,14 +825,14 @@ daemon 身分／版本／資源及容器映像。Python 與 Node 套件核對已
 ### 檢查期間的主線更新
 
 檢查期間若只有主線前進，且更新僅涉及與 PR 不重疊的已登錄簡報檔案，工具可重建
-候選並補做簡報檢查；PR 身分與 head 必須不變，PR 本身也不能涉及簡報或其工具。成功時輸出
+候選並補做簡報檢查。PR 身分與 head 必須不變，PR 本身也不能涉及簡報或其工具。若更新動到全域、按範圍或具名問題補入的任何原文，須對新候選重查。成功時輸出
 `pr_base_refreshed` JSON，列出最新 base／head／tree、沿用的 `reused_tree` 及補做的
 `checks`。審閱者仍須確認新增差異的語意與必要視覺行為。
 
 其他主線變更、改寫歷史或補驗證期間再次變動均須重新檢查；合併前仍要
 [核對即時遠端版本](#3-在-github-審閱並合併)。若需追查自動補驗證為何不適用，
 查看 [change_scope.py](../tooling/git/change_scope.py) 的 `presentation_only_advance`，
-取得路徑重疊、檔案類型及候選差異的判定條件。跨次測試重用另依
+取得路徑重疊、檔案類型及候選差異的判定條件。[check_pr.py](../tooling/git/check_pr.py) 另核對補充原文的路徑。跨次測試重用另依
 [測試證據規則](#測試證據與文件修正)。
 
 ### 文件審查設定
@@ -880,7 +880,7 @@ assigned files。各 owner 批次的跨路徑承接會把同 owner 的 registere
 放進該批的 selected context，即使那些路徑不在同一 source unit；這不限於保守 fallback，
 估容量時要一併計入。同一 owner 的相鄰批次若能以固定 Git blob 全文涵蓋原選章節、
 其餘章節一致，工具會在請求數不增加且總輸入較小時合併。
-若單批 prompt 仍超過上限，須拆分變更，或核實模型容量後調整上限。
+額外檔案只服務特定跨檔問題時，可將該題所需的原文放在同一個專批。若單項查證所需內容仍超過容量，須拆分變更，或核實模型容量及可調整的界線。
 
 若 Markdown 差異區塊的正文提到 `tradingdev-statistics`，或候選差異涉及其已登錄的審查路徑，
 負責批次與跨範圍批次會取得同一 Git 版本的 `pyproject.toml`。用 `[project.scripts]`
@@ -890,7 +890,19 @@ assigned files。各 owner 批次的跨路徑承接會把同 owner 的 registere
 
 無工具 reviewer 無法自行開啟參照。必要原文須出現在需要它的批次；來源清單或
 其他批次的結論不能代替原文。缺少來源時，以 `--review-context-for SCOPE:PATH`
-補入完整候選檔案；跨範圍比對使用 `cross_scope`。各批均須獨立通過。
+補入完整候選檔案；跨範圍比對使用 `cross_scope`。
+
+同一範圍需要核對多個獨立問題時，可重複使用 `--review-question`。每題寫明要比對的行為，並列出回答時必須一起讀的候選檔。例如，核對 CLI 的使用說明與命令登錄時：
+
+```bash
+./scripts/check-pr.sh 27 \
+  --review-question '{"question":"開發指南列出的命令能否從套件的 CLI 入口啟動？","paths":["docs/development.md","pyproject.toml"]}'
+```
+
+先以 `tooling.review_docs --repo <repo> --base <base> --tree <tree> --plan-only` 傳入相同的 `--review-question`，在 `review_questions` 和 `batches` 核對每題 ID、路徑及容量。
+一般批次仍檢查完整的原有責任，遇到缺證且與已列問題精確相符時可明示轉交其 ID。已有原文支持的文件錯誤仍須回報。
+每個問題專批都會收到完整跨範圍原始 diff、全域補件與該題列出的 Git 檔案全文，並須在同一批得出結論。某個範圍專用的檔案若也要用來回答這一題，請一併列在該題的 `paths`。新缺證、未通過或無效回覆會令候選檢查失敗。
+發生轉交的一般批次與所有問題專批在下次檢查時重審。一般文件或簡報候選若未觸發文件語意審查，候選命令會回報查證問題不適用。要另做語意審查，可對該固定版本直接執行 `tooling.review_docs`。
 
 補充及必要背景來源須為一般 UTF-8 文字檔，不接受符號連結。一般變更中的
 符號連結只審查連結自身，不讀取其目標內容。
@@ -900,6 +912,7 @@ assigned files。各 owner 批次的跨路徑承接會把同 owner 的 registere
 | `--review-scope SCOPE` | 增加審查責任範圍，不可漏掉變更所屬範圍；可重複。 |
 | `--review-context PATH` | 為所有批次補入候選 Git 中的完整文字檔；可重複。 |
 | `--review-context-for SCOPE:PATH` | 僅為指定範圍或 `cross_scope` 補入完整檔案；可重複。 |
+| `--review-question JSON` | 為一項查證指派同批必讀的原文。可重複使用，問題不可重複。 |
 | `--max-evidence-bytes`、`--max-prompt-bytes`、`--max-total-prompt-bytes` | 分別限制唯一原文、單批 prompt 與總 prompt；先量測再設定。 |
 | `--documentation-timeout-seconds` | 所有文件審查批次共用的期限。 |
 | `--snapshot-timeout-seconds` | 品質／測試 snapshot 的期限，不改變測試範圍或工具自身期限。 |

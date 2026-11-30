@@ -35,7 +35,12 @@ from tooling.review_evidence import (
 from tooling.review_evidence import (
     build_evidence as build_evidence,
 )
-from tooling.review_options import add_review_arguments, validate_review_options
+from tooling.review_options import (
+    ReviewQuestion,
+    add_review_arguments,
+    load_review_json,
+    validate_review_options,
+)
 from tooling.review_plan import (
     MAX_PROMPT_BYTES,
     MAX_TOTAL_PROMPT_BYTES,
@@ -51,7 +56,7 @@ MAX_PARALLEL_REVIEWS = 8
 MAX_DIAGNOSTIC_CHARS = 4000
 DEFAULT_REVIEW_MODEL = "gpt-6-luna"
 DEFAULT_REVIEW_REASONING_EFFORT = "high"
-SCHEMA = {
+SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "findings": {
@@ -69,6 +74,14 @@ SCHEMA = {
     },
     "required": ["findings"],
     "additionalProperties": False,
+}
+BASELINE_QUESTION_SCHEMA = {
+    **SCHEMA,
+    "properties": {
+        **SCHEMA["properties"],
+        "delegated_question_ids": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["findings", "delegated_question_ids"],
 }
 
 
@@ -302,9 +315,14 @@ def _run(
         )
 
 
-def _validate_verdict(raw: str) -> None:
-    verdict = json.loads(raw)
-    if not isinstance(verdict, dict) or set(verdict) != {"findings"}:
+def _validate_verdict(
+    raw: str, allowed_questions: frozenset[str] = frozenset()
+) -> frozenset[str]:
+    verdict = load_review_json(raw, duplicate_error=ReviewError)
+    fields = (
+        {"findings", "delegated_question_ids"} if allowed_questions else {"findings"}
+    )
+    if not isinstance(verdict, dict) or set(verdict) != fields:
         raise ReviewError("Codex returned a malformed documentation verdict.")
     findings = verdict["findings"]
     if not isinstance(findings, list):
@@ -318,6 +336,16 @@ def _validate_verdict(raw: str) -> None:
             )
         ):
             raise ReviewError("Codex returned a malformed documentation finding.")
+    delegated = verdict.get("delegated_question_ids", [])
+    if (
+        not isinstance(delegated, list)
+        or any(
+            not isinstance(question, str) or question not in allowed_questions
+            for question in delegated
+        )
+        or len(delegated) != len(set(delegated))
+    ):
+        raise ReviewError("Codex returned malformed documentation question referrals.")
     if findings:
         raise _DocumentationFindingsError(
             "Documentation needs updates:\n"
@@ -325,6 +353,7 @@ def _validate_verdict(raw: str) -> None:
                 f"- {finding['file']}: {finding['explanation']}" for finding in findings
             )
         )
+    return frozenset(delegated)
 
 
 def prepare_review(
@@ -336,6 +365,7 @@ def prepare_review(
     review_scopes: tuple[str, ...] | None = None,
     review_context: tuple[str, ...] = (),
     review_context_for: tuple[tuple[str, str], ...] = (),
+    review_questions: tuple[ReviewQuestion, ...] = (),
     max_prompt_bytes: int | None = None,
     max_total_prompt_bytes: int | None = None,
 ) -> ReviewPlan:
@@ -345,6 +375,7 @@ def prepare_review(
             review_scopes=review_scopes,
             review_context=review_context,
             review_context_for=review_context_for,
+            review_questions=review_questions,
             max_prompt_bytes=max_prompt_bytes,
             max_total_prompt_bytes=max_total_prompt_bytes,
         )
@@ -362,9 +393,11 @@ def prepare_review(
         tree,
         review_context=review_context,
         review_context_for=review_context_for,
+        review_questions=review_questions,
     )
     return build_review_plan(
         evidence,
+        review_questions=review_questions,
         max_evidence_bytes=max_evidence_bytes,
         review_scopes=review_scopes,
         max_prompt_bytes=MAX_PROMPT_BYTES
@@ -401,6 +434,7 @@ def review(
     review_scopes: tuple[str, ...] | None = None,
     review_context: tuple[str, ...] = (),
     review_context_for: tuple[tuple[str, str], ...] = (),
+    review_questions: tuple[ReviewQuestion, ...] = (),
     max_prompt_bytes: int | None = None,
     max_total_prompt_bytes: int | None = None,
     review_series: str | None = None,
@@ -422,6 +456,7 @@ def review(
             review_scopes=review_scopes,
             review_context=review_context,
             review_context_for=review_context_for,
+            review_questions=review_questions,
             max_prompt_bytes=max_prompt_bytes,
             max_total_prompt_bytes=max_total_prompt_bytes,
         )
@@ -456,8 +491,12 @@ def _review_plan(
         flush=True,
     )
 
+    questions = plan.review_question_ids
+    baseline_schema = BASELINE_QUESTION_SCHEMA if questions else SCHEMA
+
     def identify_reviewer() -> str:
-        return reviewer_fingerprint(_command(Path("/review-workspace")), SCHEMA)
+        schemas = [baseline_schema, SCHEMA] if questions else SCHEMA
+        return reviewer_fingerprint(_command(Path("/review-workspace")), schemas)
 
     reviewer = None
     if history.path is not None:
@@ -493,7 +532,7 @@ def _review_plan(
     deadline = time.monotonic() + timeout_seconds
     cancelled = Event()
 
-    def run_batch(prompt: str) -> None:
+    def run_batch(index: int) -> frozenset[str]:
         if time.monotonic() >= deadline:
             raise ReviewError(
                 "Codex documentation review timed out before batch start."
@@ -501,33 +540,58 @@ def _review_plan(
         with process_workspace(
             prefix="tradingdev-doc-review-", label="Documentation review"
         ) as root:
-            (root / "schema.json").write_text(json.dumps(SCHEMA), encoding="utf-8")
-            _run(root, prompt, timeout_seconds, deadline=deadline, cancelled=cancelled)
-            _validate_verdict((root / "verdict.json").read_text(encoding="utf-8"))
+            dedicated = plan.manifest["batches"][index]["phase"] == "question"
+            schema = SCHEMA if dedicated else baseline_schema
+            (root / "schema.json").write_text(json.dumps(schema), encoding="utf-8")
+            _run(
+                root,
+                prompts[index],
+                timeout_seconds,
+                deadline=deadline,
+                cancelled=cancelled,
+            )
+            return _validate_verdict(
+                (root / "verdict.json").read_text(encoding="utf-8"),
+                frozenset() if dedicated else questions,
+            )
 
     try:
         errors: list[str] = []
+        passed_questions: set[str] = set()
         completed_verdicts = True
         cleanup_failures: list[ProcessCleanupError] = []
         with ThreadPoolExecutor(max_workers=MAX_PARALLEL_REVIEWS) as executor:
-            futures: dict[int, Future[None]] = {}
+            futures: dict[int, Future[frozenset[str]]] = {}
             try:
                 for i in pending:
-                    futures[i + 1] = executor.submit(run_batch, prompts[i])
+                    futures[i + 1] = executor.submit(run_batch, i)
                 for index, future in futures.items():
+                    batch = plan.manifest["batches"][index - 1]
+                    label = f"Batch {index}/{len(prompts)}"
+                    if batch["phase"] == "question":
+                        label += f" (question {batch['question_id']})"
                     try:
-                        future.result()
+                        delegated = future.result()
                         key = keys[index - 1]
-                        if key is not None:
+                        if batch["phase"] == "question":
+                            passed_questions.add(batch["question_id"])
+                        elif delegated:
+                            # A referral cannot issue an independent scope receipt.
+                            identifiers = ", ".join(sorted(delegated))
+                            print(
+                                f"{label} delegated questions: {identifiers}.",
+                                flush=True,
+                            )
+                        elif key is not None:
                             passed[key] = plan.manifest["candidate_tree"]
                     except _DocumentationFindingsError as exc:
-                        errors.append(f"Batch {index}/{len(prompts)}: {exc}")
+                        errors.append(f"{label}: {exc}")
                     except ProcessCleanupError as exc:
                         cleanup_failures.append(exc)
-                        errors.append(f"Batch {index}/{len(prompts)}: {exc}")
+                        errors.append(f"{label}: {exc}")
                     except ReviewError as exc:
                         completed_verdicts = False
-                        errors.append(f"Batch {index}/{len(prompts)}: {exc}")
+                        errors.append(f"{label}: {exc}")
                     except (
                         OSError,
                         ValueError,
@@ -536,8 +600,7 @@ def _review_plan(
                     ) as exc:
                         completed_verdicts = False
                         errors.append(
-                            f"Batch {index}/{len(prompts)}: Documentation review "
-                            f"could not complete: {exc}"
+                            f"{label}: Documentation review could not complete: {exc}"
                         )
             except BaseException as interrupted:
                 cancelled.set()
@@ -589,6 +652,10 @@ def _review_plan(
                 interrupted=any(failure.interrupted for failure in cleanup_failures),
             )
         plan.verify()
+        if not errors and passed_questions != questions:
+            raise ReviewError(
+                "A required review question lacks an executed passing verdict."
+            )
         if completed_verdicts and reviewer is not None:
             if identify_reviewer() != reviewer:
                 raise ReviewError("Documentation reviewer changed during this attempt.")
@@ -636,6 +703,7 @@ def main() -> int:
         else tuple(args.review_scopes),
         "review_context": tuple(args.review_context),
         "review_context_for": tuple(args.review_context_for),
+        "review_questions": tuple(args.review_question),
         "max_prompt_bytes": args.max_prompt_bytes,
         "max_total_prompt_bytes": args.max_total_prompt_bytes,
     }

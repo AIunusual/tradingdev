@@ -23,7 +23,11 @@ from tooling.git.candidates import (
 )
 from tooling.git.change_scope import ChangeScope, classify_changes
 from tooling.process_guard import ProcessCleanupError, report_cleanup_failure
-from tooling.review_options import add_review_arguments, validate_review_options
+from tooling.review_options import (
+    ReviewQuestion,
+    add_review_arguments,
+    validate_review_options,
+)
 
 
 def assert_index_unchanged(tree: str) -> None:
@@ -59,6 +63,7 @@ def check_full(
     review_scopes: tuple[str, ...] | None = None,
     review_context: tuple[str, ...] = (),
     review_context_for: tuple[tuple[str, str], ...] = (),
+    review_questions: tuple[ReviewQuestion, ...] = (),
     max_prompt_bytes: int | None = None,
     max_total_prompt_bytes: int | None = None,
     snapshot_timeout_seconds: int = DEFAULT_SNAPSHOT_TIMEOUT_SECONDS,
@@ -69,6 +74,7 @@ def check_full(
         review_scopes=review_scopes,
         review_context=review_context,
         review_context_for=review_context_for,
+        review_questions=review_questions,
         max_prompt_bytes=max_prompt_bytes,
         max_total_prompt_bytes=max_total_prompt_bytes,
     )
@@ -97,6 +103,7 @@ def check_full(
             review_scopes=review_scopes,
             review_context=review_context,
             review_context_for=review_context_for,
+            review_questions=review_questions,
             max_prompt_bytes=max_prompt_bytes,
             max_total_prompt_bytes=max_total_prompt_bytes,
             snapshot_timeout_seconds=snapshot_timeout_seconds,
@@ -194,6 +201,7 @@ def main() -> None:
         ("--review-scope", args.review_scopes),
         ("--review-context", args.review_context or None),
         ("--review-context-for", args.review_context_for or None),
+        ("--review-question", args.review_question or None),
         ("--max-prompt-bytes", args.max_prompt_bytes),
         ("--max-total-prompt-bytes", args.max_total_prompt_bytes),
     ):
@@ -202,10 +210,12 @@ def main() -> None:
     review_scopes = None if args.review_scopes is None else tuple(args.review_scopes)
     review_context = tuple(args.review_context)
     review_context_for = tuple(args.review_context_for)
+    review_questions = tuple(args.review_question)
     validate_review_options(
         review_scopes=review_scopes,
         review_context=review_context,
         review_context_for=review_context_for,
+        review_questions=review_questions,
         max_prompt_bytes=args.max_prompt_bytes,
         max_total_prompt_bytes=args.max_total_prompt_bytes,
     )
@@ -235,6 +245,7 @@ def main() -> None:
             review_scopes=review_scopes,
             review_context=review_context,
             review_context_for=review_context_for,
+            review_questions=review_questions,
             max_prompt_bytes=args.max_prompt_bytes,
             max_total_prompt_bytes=args.max_total_prompt_bytes,
             snapshot_timeout_seconds=snapshot_timeout_seconds,

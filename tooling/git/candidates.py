@@ -23,7 +23,11 @@ from tooling.process_guard import (
     run_captured,
     run_checked,
 )
-from tooling.review_options import review_arguments, validate_review_options
+from tooling.review_options import (
+    ReviewQuestion,
+    review_arguments,
+    validate_review_options,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -416,6 +420,7 @@ def verify_candidate(
     review_scopes: tuple[str, ...] | None = None,
     review_context: tuple[str, ...] = (),
     review_context_for: tuple[tuple[str, str], ...] = (),
+    review_questions: tuple[ReviewQuestion, ...] = (),
     max_prompt_bytes: int | None = None,
     max_total_prompt_bytes: int | None = None,
     snapshot_timeout_seconds: int = DEFAULT_SNAPSHOT_TIMEOUT_SECONDS,
@@ -427,6 +432,7 @@ def verify_candidate(
         review_scopes=review_scopes,
         review_context=review_context,
         review_context_for=review_context_for,
+        review_questions=review_questions,
         max_prompt_bytes=max_prompt_bytes,
         max_total_prompt_bytes=max_total_prompt_bytes,
     )
@@ -438,6 +444,11 @@ def verify_candidate(
     if scope.kind in {"tooling", "code"}:
         check_environment(scope.delivery_profile)
     if "documentation_review" not in checks:
+        if review_questions:
+            raise RuntimeError(
+                f"The {scope.kind} candidate profile has no documentation review. "
+                "Run tooling.review_docs with the candidate base, tree and questions."
+            )
         label = "Documentation-only" if scope.kind == "docs" else "Presentation"
         print(
             f"{label} candidate: running {scope.kind} snapshot checks. "
@@ -499,6 +510,7 @@ def verify_candidate(
                 review_scopes=review_scopes,
                 review_context=review_context,
                 review_context_for=review_context_for,
+                review_questions=review_questions,
                 max_prompt_bytes=max_prompt_bytes,
                 max_total_prompt_bytes=max_total_prompt_bytes,
             )

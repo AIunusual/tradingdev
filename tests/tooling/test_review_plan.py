@@ -16,6 +16,7 @@ from tooling.git.change_scope import classify_changes
 from tooling.presentations import DECK, PRESENTATION_PATHS
 from tooling.requirements import check_requirements
 from tooling.review_evidence import ReviewError, build_evidence
+from tooling.review_options import ReviewQuestion
 from tooling.review_plan import build_review_plan
 from tooling.review_scope import markdown_sections, source_context_for_path
 
@@ -63,6 +64,167 @@ def _prompt_paths(batch: dict[str, Any]) -> list[str]:
         for prefix, filenames in batch["candidate_tree_inventory"].items()
         for filename in filenames
     )
+
+
+def test_joint_question_sources_and_full_diff_are_delivered_in_one_uncached_request(
+    change: tuple[Path, str, str],
+) -> None:
+    repo, base, tree = change
+    questions = (
+        ReviewQuestion(
+            "Is the advertised result consistent with the producer?",
+            (REPORT, "src/context.py"),
+        ),
+        ReviewQuestion("How do the two changed callers interact?", (STRATEGY, REPORT)),
+    )
+
+    def evidence(items: tuple[ReviewQuestion, ...]) -> str:
+        return build_evidence(
+            repo,
+            base,
+            tree,
+            review_context=("README.md",),
+            review_context_for=(("cross_scope", STRATEGY),),
+            review_questions=items,
+        )
+
+    raw = evidence(questions)
+    plan = build_review_plan(raw, review_questions=questions)
+    keys = plan.scope_keys()
+    assert plan.review_question_ids == {q.id for q in questions}
+    diff = json.loads(raw)["path_diffs"]
+    assert set(diff) == {STRATEGY, REPORT}
+    for batch, prompt, key in zip(
+        plan.manifest["batches"], plan.prompts, keys, strict=True
+    ):
+        data = _payload(prompt)
+        if batch["phase"] == "question":
+            question = next(q for q in questions if q.id == batch["question_id"])
+            assert data["review_question"]["question"] == question.question
+            assert data["path_diffs"] == diff
+            assert data["candidate_files"] == {
+                path: (repo / path).read_text()
+                for path in (*question.paths, "README.md")
+            }
+            assert key is None
+        else:
+            assert [entry["id"] for entry in data["review_questions"]] == [
+                q.id for q in questions
+            ]
+            assert "delegated_question_ids" in prompt
+            assert "a concrete cross-file question is a finding" not in prompt
+            assert (
+                "Report any necessary additional original context explicitly"
+                not in prompt
+            )
+            if batch["phase"] == "cross_scope":
+                assert data["path_diffs"] == diff
+                assert STRATEGY in data["candidate_files"]
+                assert key is None
+            else:
+                assert key
+    assert [
+        b["question_id"] for b in plan.manifest["batches"] if b["phase"] == "question"
+    ] == [q.id for q in questions]
+    renamed = (ReviewQuestion(questions[0].question, (REPORT,)), questions[1])
+    changed = build_review_plan(
+        evidence(renamed),
+        review_questions=renamed,
+    )
+    assert {k for k in keys if k}.isdisjoint(changed.scope_keys())
+
+
+def test_one_question_over_budget_cannot_split_its_evidence(
+    change: tuple[Path, str, str],
+) -> None:
+    repo, base, _ = change
+    a, b = "extra/a.py", "extra/b.py"
+    for path in (a, b):
+        _write(repo, path, "a" * 32_000)
+    base = _tree(repo)
+    _write(repo, REPORT, "# changed again\n")
+    tree = _tree(repo)
+    two = (
+        ReviewQuestion("Check the producer", (a,)),
+        ReviewQuestion("Check its consumer", (b,)),
+    )
+
+    def prepare(questions: tuple[ReviewQuestion, ...]) -> review_plan.ReviewPlan:
+        return build_review_plan(
+            build_evidence(repo, base, tree, review_questions=questions),
+            review_questions=questions,
+            max_prompt_bytes=60_000,
+            max_total_prompt_bytes=400_000,
+        )
+
+    plan = prepare(two)
+    assert [b["phase"] for b in plan.manifest["batches"]] == [
+        "scope",
+        "cross_scope",
+        "question",
+        "question",
+    ]
+    with pytest.raises(ReviewError, match="Review question .*joint sources"):
+        prepare((ReviewQuestion("Check their interaction", (a, b)),))
+
+
+@pytest.mark.parametrize(
+    "missing", ["special_diff", "cross_diff", "joint_source", "source_bytes", "catalog"]
+)
+def test_rehashed_question_envelope_cannot_hide_missing_originals_or_duties(
+    change: tuple[Path, str, str],
+    missing: str,
+) -> None:
+    repo, base, tree = change
+    q = ReviewQuestion("Check selected inputs together", (STRATEGY, "src/context.py"))
+    plan = build_review_plan(
+        build_evidence(repo, base, tree, review_questions=(q,)), review_questions=(q,)
+    )
+    manifest = json.loads(json.dumps(plan.manifest))
+    phase = {"cross_diff": "cross_scope", "catalog": "scope"}.get(missing, "question")
+    index = next(i for i, b in enumerate(manifest["batches"]) if b["phase"] == phase)
+    prompts = list(plan.prompts)
+    prefix, payload = prompts[index].rsplit("\n\n", 1)
+    content = json.loads(payload)
+    if missing.endswith("diff"):
+        del content["path_diffs"][REPORT]
+        error = "complete original diff"
+    elif missing == "joint_source":
+        del content["candidate_files"]["src/context.py"]
+        error = "joint source evidence"
+    elif missing == "source_bytes":
+        content["candidate_files"]["src/context.py"] = "forged source"
+        error = "differs from its Git blob"
+    else:
+        content["review_questions"] = []
+        error = "question responsibilities"
+    prompts[index] = prefix + "\n\n" + review_plan._json(content)
+    manifest["prompt_hashes"][index] = hashlib.sha256(
+        prompts[index].encode()
+    ).hexdigest()
+    manifest["plan_hash"] = review_plan._digest(
+        {k: v for k, v in manifest.items() if k != "plan_hash"}
+    )
+    with pytest.raises(ReviewError, match=error):
+        review_plan.ReviewPlan(tuple(prompts), manifest, (q,)).verify()
+
+
+def test_question_declared_in_baseline_cannot_be_missing_from_execution_plan(
+    change: tuple[Path, str, str],
+) -> None:
+    repo, base, tree = change
+    q = ReviewQuestion("Check the selected source", ("src/context.py",))
+    plan = build_review_plan(
+        build_evidence(repo, base, tree, review_questions=(q,)), review_questions=(q,)
+    )
+    manifest = json.loads(json.dumps(plan.manifest))
+    assert manifest["batches"].pop()["question_id"] == q.id
+    manifest["prompt_hashes"].pop()
+    manifest["plan_hash"] = review_plan._digest(
+        {k: v for k, v in manifest.items() if k != "plan_hash"}
+    )
+    with pytest.raises(ReviewError, match="omitted, duplicated or reordered"):
+        review_plan.ReviewPlan(plan.prompts[:-1], manifest, (q,)).verify()
 
 
 def test_default_cross_scope_rejects_omission_also_covered_by_an_owner(

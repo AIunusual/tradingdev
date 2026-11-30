@@ -12,6 +12,7 @@ import pytest
 from tooling import review_docs, review_evidence
 from tooling.environment import EnvironmentCheckError
 from tooling.git import candidates, check_pr, gate
+from tooling.review_options import ReviewQuestion
 
 if TYPE_CHECKING:
     from pytest import CaptureFixture, MonkeyPatch
@@ -54,6 +55,18 @@ def test_candidate_missing_environment_stops_before_review_and_tests(
             gate.check_full("main", "feature/work")
     assert _source_state(scenario.source) == before
     _assert_cleaned(scenario)
+
+
+def test_lightweight_candidate_cannot_silently_skip_a_review_question(
+    lightweight_scenario: Scenario, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        candidates, "run", lambda *_, **__: pytest.fail("Unexpected snapshot or model")
+    )
+    question = ReviewQuestion("Does the documented option exist?", ("README.md",))
+    with pytest.raises(RuntimeError, match="tooling.review_docs"):
+        check_pr.check_pr(7, review_questions=(question,))
+    _assert_cleaned(lightweight_scenario)
 
 
 @pytest.mark.parametrize("runner", ["pr", "full"])

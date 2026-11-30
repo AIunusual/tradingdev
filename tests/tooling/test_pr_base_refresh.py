@@ -15,6 +15,7 @@ import pytest
 from tooling import presentations
 from tooling.git import candidates, check_pr
 from tooling.process_guard import ProcessCleanupError
+from tooling.review_options import ReviewQuestion
 
 if TYPE_CHECKING:
     from typing import Any
@@ -113,6 +114,58 @@ def test_disjoint_main_deck_update_runs_only_fresh_presentation_snapshot(
     after = _source_state(scenario.source)
     assert (after[0], after[2:]) == (before[0], before[2:])
     assert _git(scenario.source, "write-tree") == index
+    _assert_cleaned(scenario)
+
+
+@pytest.mark.parametrize("selection", ["global", "scope", "question", "unrelated"])
+def test_presentation_refresh_checks_explicit_review_sources(
+    scenario: Scenario, monkeypatch: MonkeyPatch, selection: str
+) -> None:
+    slides = f"{presentations.DECK}/slides.md"
+    theme = f"{presentations.DECK}/theme.css"
+    _advance_main(scenario.source, {slides: "reviewed slides", theme: "reviewed theme"})
+    selected = theme if selection == "unrelated" else slides
+    question = ReviewQuestion(
+        "Is this source consistent with the PR?", ("head.txt", selected)
+    )
+    reviewed: list[str] = []
+    snapshots: list[str] = []
+
+    def verify(candidate: candidates.MergeCandidate, **kwargs: Any) -> None:
+        reviewed.append(
+            _git(candidate.repository, "show", f"{candidate.tree}:{selected}")
+        )
+        _advance_main(scenario.source, {slides: "changed after review"})
+
+    def snapshot(tree: str, profile: str, *, repo: Path, timeout_seconds: int) -> None:
+        assert profile == "presentations"
+        assert _git(repo, "show", f"{tree}:{slides}") == "changed after review"
+        snapshots.append(_git(repo, "show", f"{tree}:{selected}"))
+
+    monkeypatch.setattr(check_pr, "verify_candidate", verify)
+    monkeypatch.setattr(check_pr, "check_snapshot", snapshot)
+
+    def run_check() -> None:
+        check_pr.check_pr(
+            7,
+            review_context=(selected,) if selection in {"global", "unrelated"} else (),
+            review_context_for=(("general", selected),)
+            if selection in {"scope", "unrelated"}
+            else (),
+            review_questions=(question,)
+            if selection in {"question", "unrelated"}
+            else (),
+        )
+
+    if selection == "unrelated":
+        run_check()
+        assert reviewed == snapshots == ["reviewed theme"]
+    else:
+        with pytest.raises(RuntimeError, match="review evidence changed") as error:
+            run_check()
+        assert slides in str(error.value)
+        assert reviewed == ["reviewed slides"]
+        assert not snapshots
     _assert_cleaned(scenario)
 
 
