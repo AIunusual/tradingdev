@@ -862,7 +862,7 @@ review_question='{"question":"README 使用的 tradingdev-statistics 是否列�
 
 重現曾檢查的候選時，使用紀錄中的完整 base、head 與 tree SHA，並沿用當時的規劃工具、reviewer 設定與補件。
 如果保存 Git 物件的 repository 已有相符的 tree，可直接執行 `uv run --no-sync python -m tooling.review_docs --repo REPO --base BASE_SHA --tree TREE_SHA --plan-only`。
-若 tree 已清理，先取得原本的兩個提交及共同歷史（GitHub PR 可從完整 clone 執行 `git fetch origin refs/heads/main refs/pull/27/head`，代入實際分支與編號）。
+若 tree 已清理，先取得原本的兩個提交及共同歷史（GitHub PR 可從完整 clone 執行 `git fetch origin refs/heads/main refs/pull/27/head`，代入實際分支與編號）。若分支已移動或改寫，請從仍保留原提交及共同歷史的 repository 重建。
 若只需重跑原候選，可在含有兩個提交的乾淨開發 checkout 執行 `uv run --no-sync python -m tooling.git.gate full --base BASE_SHA --head HEAD_SHA`，帶上適用於該分流的原選項。
 開發工具需要重建 tree 並單獨查證時，以[候選工具](../tooling/git/candidates.py)的 `merge_candidate(source, base_sha, head_sha)` 在隔離的 Git 環境重建候選；取得候選身分與暫存 repository 的用法見[本機候選入口](../tooling/git/gate.py)的 `check_full`。
 在其 context 內核對三個 SHA，以 `candidate.repository` 作為上例的 `--repo`。要實審就移除 `--plan-only` 並傳入原選項，完成後才離開 context。若無法取得相符候選，應回報該次仍未驗證。
@@ -875,7 +875,7 @@ review_question='{"question":"README 使用的 tradingdev-statistics 是否列�
 | 哪一題需要補件？ | 若只見批號，用 `batches` 查對應範圍或題目。出現轉交 ID 時，對照 `review_questions`，等該題的獨立裁決。只有 reviewer 判斷缺證精確對應該題、裁決有效且無 finding 時才顯示轉交。收到失敗診斷就依路徑與理由補件或修正；每題均須獨立通過。 |
 | 為何超量？ | 先看超限批次的完整 diff、必要檔案及章節。計畫的 `evidence_utf8_bytes` 衡量唯一原文，`repeated_original_*` 與 `prompt_overhead_*` 分別衡量重複交付與封裝。`total_prompt_utf8_bytes` 是沿用前全部輸入量。bytes 與字元均非模型 tokens。 |
 
-每題各傳一次 `--review-question`，以單一 JSON 引數列出題文及至少一個候選來源。範圍與跨範圍 reviewer 都會看到所有題文與路徑；各專批的候選全文限於本題路徑及全域補件。專批缺候選全文時，補進原題或全域補件。
+每題各傳一次 `--review-question`，以單一 JSON 引數列出題文及至少一個候選來源。範圍與跨範圍 reviewer 都會看到所有題文與路徑；各專批只取得本題路徑與全域補件的候選全文，不繼承其他批次的自動章節或 base 原文。請把判斷所需的候選契約及支援檔一併列入。
 同題內的路徑與欄位須唯一，題文去除首尾空白後也不能重複。特殊檔名依 JSON 編碼。格式與選項見 [review_options.py](../tooling/review_options.py) 的 `ReviewQuestion` 與 `add_review_arguments`。
 
 路徑依 Git 原樣填寫（如 `README.md`，省略 `./`）。語意審查與規劃時，補件須為候選 tree 中的一般 UTF-8 文字檔。明示補件不存在、為符號連結或不是文字時，可改選提供同一證據的文字來源。所有選入的變更檔都須能讀取兩側存在的文字版本，包含額外選入的檔案。自動選取的檔案若不符，須修正或拆分該變更。排除的頂層目錄見 [review_options.py](../tooling/review_options.py) 的 `RUNTIME_SOURCE_ROOTS`，自訂目錄仍可能納入已追蹤的檔案。已選變更中的連結只提供連結文字，須讀目標時另列原始檔。
@@ -883,7 +883,7 @@ review_question='{"question":"README 使用的 tradingdev-statistics 是否列�
 
 範圍審查有多批、指定具名問題或補給 `cross_scope` 時，會另做跨範圍審查。跨範圍與每題專批都帶有全部已選路徑的 diff。
 同一範圍可將變更檔分組；分送背景章節時仍重送該組的完整檔案、diff 及必要來源，跨範圍分批則重送全部已選 diff。單一章節及其必要上層內容或共用定義也不能拆開。
-若單題放不下完整 diff、全域補件與本題原文，只能將可獨立裁決的問題拆開。同一組原文的唯一證據量不會因此下降，總輸入還可能增加。固定證據本身超限時，縮小變更、移除不必要的補件，或核實模型容量後調整位元組預算。
+若單題放不下完整 diff、全域補件與本題原文，只能將可獨立裁決的問題拆開。同一組原文的唯一證據量不會因此下降，總輸入還可能增加。固定證據本身超限時，縮小變更、移除不必要的補件，或調整位元組預算。調高前須核對模型容量並預留輸出空間；規劃只計量送出的輸入，未計入服務商封裝或模型內部上下文。
 規劃與送審均受 [review_docs.py](../tooling/review_docs.py) 的固定單批字元上限 `MAX_PROMPT_CHARS` 限制，另以 UTF-8 bytes 核對整份計畫。超限時不會呼叫模型。
 
 只跑 snapshot 的候選會檢查全域及範圍補件的路徑拼法，但不讀取檔案。要確認來源可讀，在同一候選上執行 `--plan-only`。
