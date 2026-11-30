@@ -15,6 +15,7 @@ from pydantic import (
 
 # Pydantic resolves these annotations when validating the wire schema.
 from tradingdev.domain.comparison import ComparisonManifest
+from tradingdev.domain.confirmation_cases import CaseEvidence  # noqa: TC001
 from tradingdev.domain.execution import ExecutionKind, ExecutionManifest  # noqa: TC001
 from tradingdev.domain.execution_target import ExecutionTarget  # noqa: TC001
 from tradingdev.domain.strategies.capabilities import TrainingRequirement  # noqa: TC001
@@ -220,8 +221,11 @@ class PreflightPayload(PreflightModel):
     manifest: ExecutionTarget
     original_config_path: str
     receipt: ProgramReceipt
+    cases: CaseEvidence | None = None
 
     @model_validator(mode="after")
     def matching_manifest(self) -> Self:
         verify_program_receipt(self.manifest, self.receipt)
+        if self.cases is not None:
+            self.cases.verify_for_manifest(self.manifest.manifest_hash)
         return self

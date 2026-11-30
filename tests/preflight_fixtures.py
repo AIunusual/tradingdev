@@ -19,9 +19,14 @@ if TYPE_CHECKING:
 
 
 _CODE = """from __future__ import annotations
-from typing import Any
-import pandas as pd
+
+from typing import TYPE_CHECKING, Any
+
 from tradingdev.domain.strategies.base import BaseStrategy
+
+if TYPE_CHECKING:
+    import pandas as pd
+
 
 class SampleStrategy(BaseStrategy):
     def __init__(

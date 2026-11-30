@@ -20,6 +20,7 @@ from tradingdev.app.prepared_execution import (
     PreparedSubmission,
 )
 from tradingdev.domain.comparison import ComparisonManifest
+from tradingdev.domain.confirmation_cases import CaseEvidence  # noqa: TC001
 from tradingdev.domain.preflight import (
     ComparisonPreflightReceipt,
     PreflightPayload,
@@ -53,6 +54,7 @@ class PreflightError(RuntimeError):
 class PreflightResult:
     prepared: PreparedSubmission
     receipt: ProgramReceipt
+    cases: CaseEvidence | None = None
 
 
 class PreflightService:
@@ -167,6 +169,7 @@ class PreflightService:
                 payload.receipt.model_copy(
                     update={"elapsed_seconds": time.monotonic() - started}
                 ),
+                payload.cases,
             )
         finally:
             if cleanup_verified:

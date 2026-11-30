@@ -99,11 +99,14 @@ class SignalContractChecker:
         execution: StrategyExecution | None = None,
         parameter_overrides: dict[str, Any] | None = None,
         raise_execution_errors: bool = False,
+        capture_frame: bool = False,
     ) -> dict[str, Any]:
         """Check effective execution settings without altering revision evidence.
 
         A captured execution uses exactly its frozen constructor settings. Search
         candidates apply the same overrides used by the real strategy loader.
+        ``capture_frame`` returns the exact checked frame for bounded synthetic
+        cases; it never changes validation, which still runs on every call.
         """
         diagnostics: list[StrategyDiagnostic] = []
         effective_config: dict[str, Any] | None = None
@@ -179,6 +182,7 @@ class SignalContractChecker:
                 "diagnostics": diagnostics,
                 "signal_analysis": signal_analysis(result),
                 "effective_config": effective_config,
+                **({"checked_frame": result} if capture_frame else {}),
             }
         except SignalContractError as exc:
             if raise_execution_errors:

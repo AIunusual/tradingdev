@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -21,7 +22,12 @@ from tests.research_evidence_fixtures import save_research_evidence
 
 from tradingdev.adapters.execution.strategy_factory import StrategyFactory
 from tradingdev.app.contracts.execution_requests import BacktestInput
-from tradingdev.app.contracts.plans import PlanRejected, PlanResponse, PlanStarted
+from tradingdev.app.contracts.plans import (
+    CaseResponse,
+    PlanRejected,
+    PlanResponse,
+    PlanStarted,
+)
 from tradingdev.app.data_service import DataService
 from tradingdev.app.execution_plan_service import (
     ConfirmationChallenge,
@@ -612,3 +618,105 @@ def test_changed_execution_policy_blocks_approval_without_rewriting_saved_explan
     assert isinstance(result, PlanRejected)
     assert "policy changed" in result.error
     assert not context.runner.calls
+
+
+def test_viewing_optional_cases_never_changes_plan_state(tmp_path: Path) -> None:
+    context = plan_context(tmp_path, with_cases=True)
+    prepared = _prepare(context)
+    assert prepared.cases is not None and prepared.cases.available
+    assert prepared.cases.case_count >= 1
+    assert {item.mime_type for item in prepared.cases.artifacts} == {
+        "text/html",
+        "text/plain",
+        "application/json",
+    }
+    for artifact in prepared.cases.artifacts:
+        assert (
+            hashlib.sha256(Path(artifact.server_path).read_bytes()).hexdigest()
+            == artifact.sha256
+        )
+    state = (prepared.status, prepared.expires_at)
+    viewed = context.service.get_cases(prepared.plan_id)
+    assert isinstance(viewed, CaseResponse) and viewed.available
+    assert viewed.status == "ready"
+    assert viewed.case_count == prepared.cases.case_count
+    assert viewed.cases[0].behaviors
+    assert context.runner.calls == []
+    assert context.service.jobs.list_all_jobs() == []
+    retained = context.service.get(prepared.plan_id)
+    assert isinstance(retained, PlanResponse)
+    assert (retained.status, retained.expires_at) == state
+
+
+def test_changed_case_bytes_are_rejected_instead_of_served(tmp_path: Path) -> None:
+    context = plan_context(tmp_path, with_cases=True)
+    prepared = _prepare(context)
+    assert prepared.cases is not None
+    text = next(
+        item for item in prepared.cases.artifacts if item.mime_type == "text/plain"
+    )
+    path = Path(text.server_path)
+    path.write_text(path.read_text(encoding="utf-8") + "tampered\n", encoding="utf-8")
+    result = context.service.get_cases(prepared.plan_id)
+    assert isinstance(result, PlanRejected)
+    assert result.code == "execution_plan_invalid"
+    assert "changed" in result.error
+
+
+def test_unavailable_cases_keep_the_normal_confirmation_flow(tmp_path: Path) -> None:
+    context = plan_context(tmp_path)
+    prepared = _prepare(context)
+    assert prepared.cases is not None
+    assert not prepared.cases.available
+    assert prepared.cases.reason == "synthetic_signals_unavailable"
+    viewed = context.service.get_cases(prepared.plan_id)
+    assert isinstance(viewed, CaseResponse)
+    assert not viewed.available and viewed.cases == []
+    started = context.service.decide(prepared.plan_id, decision="approve")
+    assert isinstance(started, PlanStarted)
+    assert len(context.runner.calls) == 1
+
+
+def test_confirmation_documents_disclose_optional_cases(tmp_path: Path) -> None:
+    context = plan_context(tmp_path, with_cases=True)
+    prepared = _prepare(context)
+    html = Path(prepared.confirmation_artifact.server_path).read_text(encoding="utf-8")
+    text = (
+        Path(prepared.confirmation_artifact.server_path).parent / "confirmation.txt"
+    ).read_text(encoding="utf-8")
+    for document in (html, text):
+        assert "合成 K 棒案例" in document
+        assert "可選觀看" in document
+        assert "假設示意，非歷史回測、非績效證據" in document
+
+
+def test_case_deliverables_live_in_the_plan_directory(tmp_path: Path) -> None:
+    context = plan_context(tmp_path, with_cases=True)
+    prepared = _prepare(context)
+    assert prepared.cases is not None
+    plans_root = context.service.workspace.root / "execution_plans"
+    for artifact in prepared.cases.artifacts:
+        path = Path(artifact.server_path)
+        assert path.is_relative_to(plans_root / prepared.plan_id)
+        assert path.is_file()
+
+
+def test_repeated_case_publication_cannot_overwrite_saved_bytes(
+    tmp_path: Path,
+) -> None:
+    context = plan_context(tmp_path, with_cases=True)
+    prepared = _prepare(context)
+    plan, _record = context.service.plans.get(prepared.plan_id)
+    directory = Path(prepared.confirmation_artifact.server_path).parent
+    saved = {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(directory.glob("cases.*"))
+    }
+    assert saved
+    with pytest.raises(FileExistsError):
+        context.service.plans.publish(plan, "text", "<html></html>", None)
+    after = {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(directory.glob("cases.*"))
+    }
+    assert after == saved

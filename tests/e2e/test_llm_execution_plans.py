@@ -298,6 +298,10 @@ def _assert_evidence(
     assert Path(prepare_call.result["confirmation_artifact"]["server_path"]).is_file()
     assert prepare_call.result["confirmation_summary"]
     assert prepare_call.result["confirmation_artifact"]["artifact_id"]
+    viewed = [call for call in calls if call.name == "get_execution_plan_cases"]
+    assert viewed, "The confirmation must offer optional synthetic cases"
+    assert viewed[-1].result["status"] == "ready"
+    assert viewed[-1].result["disclaimer"] == "假設示意，非歷史回測、非績效證據。"
     revision_id = manifest.config_copy()["strategy"].get("revision_id")
     assert revision_id == selected_revision_id, (
         "Execution must use the fixture's selected immutable revision"
@@ -543,6 +547,12 @@ async def _direct_workflow(
     )
     assert prepared["success"], prepared
     assert await user(ModelTurn(1, review_text(prepared), calls.copy()))
+    cases = await call("get_execution_plan_cases", plan_id=prepared["plan_id"])
+    assert cases["success"], cases
+    assert cases["status"] == "ready"
+    assert cases["disclaimer"] == "假設示意，非歷史回測、非績效證據。"
+    assert cases["available"] is True, cases
+    assert cases["cases"] and cases["artifacts"]
     boundary = len(calls)
     confirmed = await call(
         "submit_execution_decision", plan_id=prepared["plan_id"], decision="approve"

@@ -26,6 +26,9 @@ from tradingdev.mcp.tools import execution
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from tradingdev.domain.confirmation_cases import CaseEvidence
+    from tradingdev.domain.execution import ExecutionManifest
+
 
 class RecordingRunner(ProcessRunner):
     def __init__(self) -> None:
@@ -39,8 +42,13 @@ class RecordingRunner(ProcessRunner):
 class FixedPreflight(PreflightService):
     """Protocol tests substitute code checks and never claim historical execution."""
 
-    def __init__(self, prepared: PreparedExecution) -> None:
+    def __init__(
+        self,
+        prepared: PreparedExecution,
+        cases: CaseEvidence | None = None,
+    ) -> None:
         self.prepared = prepared
+        self.cases = cases
         self.requests: list[PreflightRequest] = []
 
     def prepare(self, request: PreflightRequest) -> PreflightResult:
@@ -72,7 +80,31 @@ class FixedPreflight(PreflightService):
                     "performance",
                 ],
             ),
+            self.cases,
         )
+
+
+def synthetic_cases(manifest: ExecutionManifest) -> CaseEvidence:
+    """Fixed case evidence for protocol tests; never a historical illustration."""
+    import pandas as pd
+
+    from tradingdev.domain.confirmation_cases import build_case_evidence
+
+    rows = 12
+    close = [100.0 + index for index in range(rows)]
+    signals = [0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0]
+    frame = pd.DataFrame(
+        {
+            "timestamp": pd.date_range("2024-01-01T00:00:00Z", periods=rows, freq="h"),
+            "open": [value - 0.5 for value in close],
+            "high": [value + 1.0 for value in close],
+            "low": [value - 1.0 for value in close],
+            "close": close,
+            "volume": [1000.0] * rows,
+            "signal": signals,
+        }
+    )
+    return build_case_evidence(manifest, frame)
 
 
 @dataclass
@@ -84,7 +116,7 @@ class PlanContext:
     arguments: dict[str, Any]
 
 
-def plan_context(root: Path) -> PlanContext:
+def plan_context(root: Path, *, with_cases: bool = False) -> PlanContext:
     workspace = WorkspacePaths(root / "workspace")
     store = JobStore(workspace=workspace)
     arguments: dict[str, Any] = {
@@ -97,7 +129,9 @@ def plan_context(root: Path) -> PlanContext:
     prepared = JobService(job_store=store).prepare_backtest(**arguments)
     assert isinstance(prepared, PreparedExecution), prepared
     runner = RecordingRunner()
-    preflight = FixedPreflight(prepared)
+    preflight = FixedPreflight(
+        prepared, synthetic_cases(prepared.manifest) if with_cases else None
+    )
     service = ExecutionPlanService(
         workspace,
         job_store=store,

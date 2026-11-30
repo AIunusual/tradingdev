@@ -206,6 +206,12 @@ ExecutionPlanService 經 PreflightService 在受監督的子程序檢查程式�
 `submit_execution_decision` 只在同意時提交原計畫；拒絕或修改要求取消計畫。
 修改需重新準備、檢查與確認。最初請求、提問或沉默不構成同意。
 
+`domain.confirmation_cases` 在既有的 240 根合成測資上以同一套回測引擎推導有限長度
+案例：訊號、目標持倉、實際成交價與拒單狀態。案例綁定 manifest、測資摘要、執行設定
+與算法版本，存於計畫目錄並以獨立雜湊交付；`get_execution_plan_cases` 唯讀，不改變
+批准狀態。案例只是示意，不是歷史回測或績效證據；內建、需訓練、比較或模擬失敗時
+回報原因並保留正常確認。
+
 伺服器信任助手如實轉交決策，不能證明人類已閱讀或同意。提交仍檢查期限、來源、
 設定與執行政策，並以 reservation 防止重複啟動。確認不依賴 MCP elicitation；
 完整狀態、重試與啟動後寫入失敗的恢復規則見[執行計畫契約](docs/execution_plans.md)。

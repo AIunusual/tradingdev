@@ -50,3 +50,10 @@
 - **驗收**：結果保存成功後才回報完成；執行中工作確認所屬程序清理後才能標為已取消，尚未啟動工作可直接取消。異常與取消不得悄悄變成成功或刪除已保存成果；無法證實停止時明示限制。
 - **契約**：[工作狀態與程序身分](../run_artifacts.md#job-state-and-worker-identity)、[程序控制與清理限制](../../ARCHITECTURE.md#程序控制與清理)。
 - **驗證**：[工作 service](../../tests/app/test_job_service.py)、[真實受監督 worker](../../tests/integration/test_managed_workers.py) 檢查狀態、控制與清理。
+
+## FR-EXEC-008 可選合成案例
+
+- **需求**：確認頁可選擇觀看固定合成 K 棒案例，理解訊號、目標持倉與成交時機；未觀看仍可確認。案例不得取得歷史行情、重跑歷史策略、訓練模型或啟動正式回測，也不得改變計畫的批准狀態。
+- **驗收**：固定合成情境須涵蓋多單、空單、反向翻倉、未平倉、無交易、拒單及訊號與成交相差一根，UTC 與滑價顯示正確；拒單只能標示拒絕，不得畫成買入。案例須保存有限長度的 OHLC、指標、訊號、持倉與必要成交／拒單紀錄，並綁定策略 revision、有效參數、合成測資身分及算法版本；revision、參數或測資變更後，舊案例不得綁定新計畫，並發修改或過期結果不得覆蓋。無法產生有效案例、訓練依賴未滿足或資料不足時，須回報明確原因並保留正常確認流程，不以合成圖代替。HTML 與文字表須可離線閱讀、有容量限制，且交付檔案不隨自動化暫存清理刪除。查看案例不等於批准；自然需求驗證須能選擇預覽、正確解讀限制並正常確認，不得把示意當成績效。
+- **契約**：[執行計畫與確認](../execution_plans.md#execution-plans-and-confirmation-documents)、[閱讀產物交付](../run_artifacts.md#reading-artifact-delivery)。
+- **驗證**：[固定合成情境](../../tests/domain/test_confirmation_cases.py)、[確認頁與計畫狀態](../../tests/app/test_execution_plan_service.py)、[MCP 可選入口](../../tests/mcp/test_execution_plans.py)、[交付位元組](../../tests/app/test_artifact_delivery.py)。

@@ -17,8 +17,10 @@ BUDGETS = {
     "instructions": 11000,
     # Includes typed inputs for saved-grid creation and continuation. Detailed
     # score and evidence semantics live in the output schema and saved pages.
-    "model_tools": 83500,
-    "initial_total": 94500,
+    # Raised deliberately by 1,000 bytes for the optional synthetic-case reader:
+    # one read-only tool plus its output schema, with no new write surface.
+    "model_tools": 84500,
+    "initial_total": 95500,
     "strategy_section": 16000,
     "indicator_reference": 10000,
     "discovery_response": 20000,

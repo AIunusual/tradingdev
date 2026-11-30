@@ -123,6 +123,7 @@ def execute_preflight(
         manifest=prepared.manifest,
         original_config_path=str(prepared.original_config_path),
         receipt=_execution_receipt(prepared, strategies, started),
+        cases=prepared.case_evidence,
     )
 
 

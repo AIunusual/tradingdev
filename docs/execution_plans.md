@@ -144,6 +144,54 @@ reviewable documents. The HTML is registered as `execution_confirmation` under
 both saved file digests. File publication and SQLite updates are separate
 resources; publication rolls back its new directory on handled failure.
 
+**Optional synthetic cases.** A single-execution plan whose preparation ran the
+240-row synthetic fixture may also save bounded K-bar cases. They illustrate the
+strategy's signals, target positions and the execution engine's recorded fills or
+rejections; they are not a historical backtest and not performance evidence.
+Generation reuses the exact frame that passed the signal contract and runs the
+same engine, so the signal delay, open price, costs, stop behavior and rejection
+status are the production rules rather than a second simulator. Cases never
+download market data, train a model, call `fit`, or start a formal run.
+
+Each case keeps at most 40 bars, at most two numeric indicator columns, and at
+most two windows per plan: one starting three bars before the first non-zero
+signal, plus the final 16 bars only when that window is separate and contains a
+fill, rejection or open position. A signal at bar N is displayed at bar N and its
+fill at bar N+1's open; a remaining position is closed at the final close. Fills
+record the side, the price the engine actually used (including slippage where the
+engine adjusts price), size, fees, slippage cost and reason. Rejections record the
+engine status and requested price and are never rendered as buys or sells.
+Timestamps are explicit UTC.
+
+Evidence binds the manifest hash (strategy revision and effective parameters),
+the fixture identity (ID, rows, timeframe, start and OHLCV digest), effective
+execution settings, the execution-policy version and the case-algorithm version in
+a binding hash. It is not part of `plan_hash`; `cases.json`, `cases.html` and
+`cases.txt` are registered as `confirmation_cases`, `confirmation_cases_html` and
+`confirmation_cases_text`. Reads verify the canonical path, registered SHA-256,
+parsed binding and the plan's manifest hash; a changed byte, partial registration
+or another plan's evidence is rejected instead of served. Publication uses
+exclusive creation, so a concurrent or repeated writer cannot overwrite saved
+cases. Files live in the plan directory, not in preflight temporary storage, and
+are not removed by automated temporary-file cleanup.
+
+Availability is explicit. Bundled strategies do not execute signals during
+preparation, training-dependent strategies have no applicable model before
+approval, fixed-comparison plans do not generate per-candidate cases, and engine
+failure or missing synthetic signals all return a reason and the known execution
+rules while leaving the normal confirmation flow intact. A plan never invents a
+case to fill the gap. If the case algorithm changes later, saved cases remain
+readable as historical illustrations but are marked stale and are never bound to a
+new plan.
+
+`get_execution_plan_cases(plan_id)` is read-only. It returns bounded case
+summaries and the three artifact descriptors; it does not change approval state,
+expiry or job state, and reading a case is not approval. Content is read through
+`get_artifact` paging or HTTP delivery with the descriptor's SHA-256. The fixed
+disclaimer `假設示意，非歷史回測、非績效證據。` appears in both HTML and text,
+which remain readable offline and contain no scripts. Capacity limits are 256 KiB
+each for HTML and JSON and 64 KiB for the text table.
+
 Plan states are `ready`, `awaiting_confirmation`, `submitting`, `submitted`,
 `cancelled`, or `failed`. A retained `.approval.lock` and state comparison
 serialize transitions; only one submission reservation can be active. The plan

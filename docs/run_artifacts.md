@@ -669,8 +669,9 @@ A server-local path is not a public download URL.
 ### Reading Artifact Delivery
 
 `get_artifact_download(artifact_id, expected_sha256)` provides a short-lived HTTP
-URL for registered execution confirmation HTML, research report HTML, research
-archive ZIP and parameter plateau JSON. Obtain the identity/hash from the producer response or `get_artifact`
+URL for registered execution confirmation HTML, optional synthetic-case HTML,
+text and JSON, research report HTML, research archive ZIP and parameter plateau
+JSON. Obtain the identity/hash from the producer response or `get_artifact`
 metadata. The [response schema](../src/tradingdev/app/contracts/research.py)
 defines `ArtifactDownload`; [the tool](../src/tradingdev/mcp/tools/artifacts.py)
 provides the client-visible contract. Other artifacts, including conversation
