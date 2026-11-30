@@ -830,7 +830,6 @@ daemon 身分／版本／資源及容器映像。Python 與 Node 套件核對已
 主線更新其他素材、案例或設定，或 PR 本身涉及簡報、建置工具或相關設定，都須重跑。符合補驗條件後，工具才比對新舊候選的淨變更與補件路徑，包含全域 `--review-context`、各範圍的 `--review-context-for` 及各題 `paths`。命中時會列出路徑並停止，原先只跑 snapshot 的候選也須重查。
 
 `pr_base_refreshed` 的新 base／head／tree 只補驗簡報。原檢查若有文件裁決，均對應 `previous_base` 與 `reused_tree`。明示補件的變動會阻擋補驗；自動選取的簡報背景仍可能變更。請核對新增差異對原裁決的影響及必要的視覺行為。
-若要重新查證補驗前的候選，以 `previous_base`、紀錄的 head 與 `reused_tree` 執行[固定版本的文件審查](#規劃證據與補充來源)。
 判定條件見[簡報變更分流](../tooling/git/change_scope.py)的 `presentation_only_advance` 與 [PR 檢查](../tooling/git/check_pr.py)的 `check_pr`。
 
 其他主線變更、改寫歷史或補驗期間再次變動均須重查。合併前仍要[核對即時遠端版本](#3-在-github-審閱並合併)。
@@ -860,17 +859,6 @@ review_question='{"question":"README 使用的 tradingdev-statistics 是否列�
 
 [本機候選](#尚未建立-pr-的本機檢查)的 `full` 也接受相同選項。只估算目前分支內容時，在開發環境執行 `uv run --no-sync python -m tooling.review_docs --repo . --base origin/main --tree HEAD --plan-only`，加上所需題目或補件。
 
-若要對曾檢查的候選重新查證，在含原 base、head 及共同歷史的獨立 clone，依[環境與常用命令](#環境與常用命令)準備工具版本的鎖定環境。要使用當時的審查規則，從原執行工具的 checkout 啟動；換用新版工具可能產生不同計畫。以下 Bash 範例查證上例一題。把 `options` 換成本次要查的所有題目、範圍、原文與容量選項，無選項時用 `options=()`。代入紀錄中的完整 SHA：
-
-```bash
-options=(--review-question "$review_question")
-tree=$(git merge-tree --write-tree BASE_SHA HEAD_SHA) &&
-  test "$tree" = TREE_SHA &&
-  uv run --no-sync python -m tooling.review_docs --repo . --base BASE_SHA --tree TREE_SHA "${options[@]}"
-```
-
-缺少原提交時，先從仍保留它們的 repository 取回；衝突或 tree 不符時，該版本仍未驗證。這是一次新的完整文件審查；帶題目時，一般、跨範圍及專題批次均須通過。當時實際送審、沿用的批次及結果，以原執行日誌為準。只有含語意審查的分流可在[本機候選檢查](#尚未建立-pr-的本機檢查)同時執行題目及 snapshot；純 snapshot 分流依下方兩步分別查證。
-
 `--plan-only` 無須 Codex 登入，`planned_not_reviewed` 只表示證據配置完成。實審須有已登入且有額度的 Codex CLI，`Documentation review passed.` 表示文件審查通過，不列逐題分析。候選檢查另須退出碼為 0，並顯示 `PR checks passed` 或 `Candidate checks passed`。
 
 | 要確認什麼？ | 如何判讀與處理 |
@@ -887,7 +875,13 @@ tree=$(git merge-tree --write-tree BASE_SHA HEAD_SHA) &&
 
 範圍審查分成多批時會另做跨範圍審查；指定具名問題或 `cross_scope` 補件時，一批也會啟用。一般審查可將背景章節分批，每批仍帶齊指派檔案、必要原文與 diff；跨範圍批次則帶齊全部已選 diff。每題也須同時容納全部已選 diff、全域補件及該題必讀原文。超量時先移除無關補件，只有能獨立判斷的問題才拆題。每題都會重送共用 diff，拆題無法縮小共用證據，還可能增加總輸入。若必要內容本身已超限，請縮小變更，或在核實模型容量並預留輸出空間後調整位元組預算。每批另受 [review_docs.py](../tooling/review_docs.py) 的固定字元上限 `MAX_PROMPT_CHARS` 限制。
 
-只跑 snapshot 的候選會檢查補件路徑的寫法及排除的頂層目錄。要確認檔案可讀，可在同一候選上執行 `--plan-only`。這類候選附具名題會在 snapshot 前停止；先省略題目完成候選檢查，再用最後通過的 base、head、tree 依上述步驟連同原題重做文件審查。兩項均須通過。
+只跑 snapshot 的候選會檢查補件路徑的寫法及排除目錄。附具名題會在 snapshot 前停止。若這題是本次驗收條件，先省略題目跑完候選檢查，再從具有該次 base 與 tree 的 repository 執行以下命令，帶上本次所有題目與補件。這會另外執行完整文件審查，兩項都須通過。
+
+```bash
+uv run --no-sync python -m tooling.review_docs --repo . --base BASE_SHA --tree TREE_SHA --review-question "$review_question"
+```
+
+以檢查輸出的完整 SHA 代入。若 PR 分支已跟上主支，取得兩側提交後可用 `git rev-parse 'HEAD_SHA^{tree}'` 核對 PR head 的 tree 是否相符。若本機缺少候選 tree，可先將 PR 分支同步到最新主支後重跑候選檢查，再查證該次通過的版本。只要估算證據或核對原文可讀性，可加 `--plan-only`。
 
 | 需要調整的項目 | 選項 |
 | --- | --- |
@@ -952,7 +946,6 @@ uv run --no-sync python -m tooling.git.gate full --base main
 ```
 
 `full` 使用與 PR 相同的分流，支援[具名問題、補件與期限選項](#規劃證據與補充來源)；`commit`、`push` 拒絕具名問題。
-要另作語意審查，先固定 `--base` 與 `--head`（預設 `HEAD`）的提交。取得通過的 tree 後，以本機 repository 為來源，依[候選重建步驟](#規劃證據與補充來源)完成查證。
 本機結果僅涵蓋指定版本，遠端 PR 仍須執行 `check-pr.sh`。若要強制執行完整離線檢查，使用 `check-full.sh`。
 
 ## 注意事項
