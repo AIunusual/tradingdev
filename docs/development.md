@@ -829,7 +829,7 @@ daemon 身分／版本／資源及容器映像。Python 與 Node 套件核對已
 當 PR 身分及 head 未變，主線只更新與 PR 不重疊的[已登錄簡報檔](../tooling/presentations.py)（`PRESENTATION_PATHS`），且一般檔案模式與差異原樣保留在新候選時，可補做簡報檢查。
 主線更新其他素材、案例或設定，或 PR 本身涉及簡報、建置工具或相關設定，都須重跑。符合補驗條件後，工具才比對新舊候選的淨變更與補件路徑，包含全域 `--review-context`、各範圍的 `--review-context-for` 及各題 `paths`。命中時會列出路徑並停止，原先只跑 snapshot 的候選也須重查。
 
-`pr_base_refreshed` 的新 base／head／tree 只補驗簡報。跨範圍及具名問題的文件裁決仍對應 `previous_base` 與 `reused_tree`；請確認新增簡報差異的語意與視覺行為。
+`pr_base_refreshed` 的新 base／head／tree 只補驗簡報。原檢查若有文件裁決，均對應 `previous_base` 與 `reused_tree`。明示補件的變動會阻擋補驗；自動選取的簡報背景仍可能變更。請核對新增差異對原裁決的影響及必要的視覺行為。
 要重現補驗前的文件審查，依[規劃範例](#規劃證據與補充來源)用 `previous_base` 與紀錄的 head 重建候選。核對 tree 等於 `reused_tree` 後，使用原工具版本、reviewer 設定與選項，去掉 `--plan-only` 執行。
 判定條件見[簡報變更分流](../tooling/git/change_scope.py)的 `presentation_only_advance` 與 [PR 檢查](../tooling/git/check_pr.py)的 `check_pr`。
 
@@ -872,7 +872,7 @@ review_question='{"question":"README 使用的 tradingdev-statistics 是否列�
 | 要確認什麼？ | 如何判讀與處理 |
 | --- | --- |
 | 誰負責、原文在哪一批？ | 用 `path_owners` 查範圍，`source_contexts` 查登錄來源及版本，再看目標批的檔案與章節清單。列在來源總表不保證該批取得全文；跨範圍需要時可補 `--review-context-for cross_scope:PATH`。同一範圍會共用其變更所需的行為、開發與需求契約背景。 |
-| 哪一題需要補件？ | 若只見批號，用 `batches` 查對應範圍或題目。出現轉交 ID 時，對照 `review_questions`，等該題的獨立裁決。這是 reviewer 對缺證與題目相符的判斷。工具只核對裁決格式及 ID 的登錄與唯一性；有效裁決沒有 finding 時才印出轉交。收到失敗診斷就依路徑與理由補件或修正；每題均須獨立通過。 |
+| 哪一題需要補件？ | 以問題 ID 查 `review_questions`，只有批號時查 `batches`。轉交代表 reviewer 判斷缺證符合該題；工具核對 ID 及裁決格式，有其他 finding 時先回報失敗。請按診斷補件或修正。每題無論是否轉交都會實審，專批的 finding 會列出題目 ID，`Documentation review passed.` 表示所有題目均通過。 |
 | 為何超量？ | 先看超限批次的完整 diff、必要檔案及章節。計畫的 `evidence_utf8_bytes` 衡量唯一原文，`repeated_original_*` 與 `prompt_overhead_*` 分別衡量重複交付與封裝。`total_prompt_utf8_bytes` 是沿用前全部輸入量。bytes 與字元均非模型 tokens。 |
 
 每題各傳一次 `--review-question`，以單一 JSON 引數列出題文及至少一個候選來源。範圍與跨範圍 reviewer 都會看到所有題文與路徑；各專批只取得本題路徑與全域補件的候選全文，不繼承其他批次的自動章節或 base 原文。專批缺檔時，將契約或支援檔補到原題的 `paths` 或全域 `--review-context`；`--review-context-for` 只供指定範圍。
@@ -886,12 +886,12 @@ review_question='{"question":"README 使用的 tradingdev-statistics 是否列�
 每題的完整已選 diff、全域補件與該題必讀原文須放入同一請求。超量時先移除無關補件；若問題可獨立裁決，可分題重查。同一組原文的唯一證據量不會因此下降，總輸入還可能增加。固定證據本身超限時，縮小變更、移除不必要的補件，或調整位元組預算。調高前須核對模型容量並預留輸出空間；規劃只計量送出的輸入，未計入服務商封裝或模型內部上下文。
 規劃與送審均受 [review_docs.py](../tooling/review_docs.py) 的固定單批字元上限 `MAX_PROMPT_CHARS` 限制，另以 UTF-8 bytes 核對整份計畫。超限時不會呼叫模型。
 
-只跑 snapshot 的候選會檢查全域及範圍補件的路徑拼法，但不讀取檔案。要確認來源可讀，在同一候選上執行 `--plan-only`。
-這類候選附具名問題會在 snapshot 前停止。先移除具名選項完成候選檢查。若該題是交付條件，使用候選最後通過時的 base、head 與 tree，依上例重建並移除 `--plan-only`，取得該版本的文件審查結論。此獨立命令不讀寫候選的文件審查紀錄，也不產生測試證據。
+只跑 snapshot 的候選也會核對補件的 Git 路徑拼法及排除的頂層目錄；是否存在、檔案模式與文字內容須另經規劃或語意審查核對。要確認來源可讀，在同一候選上執行 `--plan-only`。
+這類候選附具名問題會在 snapshot 前停止。要完成候選檢查及所要求的查證，先移除具名選項跑完 snapshot，再用最後通過的 base、head 與 tree 重建候選，傳入原題並移除 `--plan-only`，取得該版本通過的獨立裁決。此獨立命令不讀寫候選的文件審查紀錄，也不產生測試證據。
 
 | 需要調整的項目 | 選項 |
 | --- | --- |
-| 增加審查範圍 | 重複傳入 `--review-scope SCOPE`，列齊 `path_owners` 的原有範圍，再加入所需範圍。以 `uv run --no-sync python -m tooling.review_docs --list-scopes` 查詢可選範圍。 |
+| 增加審查範圍 | 重複傳入 `--review-scope SCOPE`，列齊所有變更（包括題目、補件新增選取檔案）的 owner 及目標範圍。若提示漏列，依錯誤中的路徑與 owner 補齊後重跑。以 `uv run --no-sync python -m tooling.review_docs --list-scopes` 查詢可選範圍。 |
 | 補充原文 | 全域用 `--review-context=PATH`（可保留以 `-` 開頭的檔名），已選範圍或 `cross_scope` 用 `--review-context-for SCOPE:PATH`。一般範圍須先選入。 |
 | 設定容量 | `--max-evidence-bytes`、`--max-prompt-bytes`、`--max-total-prompt-bytes` 分別限制不重複的原文、單批與總輸入量。 |
 | 設定期限 | 要設定文件審查各批共用的期限，候選命令用 `--documentation-timeout-seconds`，直接執行 `tooling.review_docs` 用 `--timeout-seconds`。`--snapshot-timeout-seconds` 只用於候選的品質／測試檢查。 |
