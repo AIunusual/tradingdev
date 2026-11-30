@@ -2449,8 +2449,18 @@ def build_review_plan(
         ),
         "limitations": (
             "Excludes provider wrapping, output reserve and internal model context. "
-            "Scope rules do not prove every semantic or dynamic dependency; missing "
-            "necessary original context must fail review and be supplied explicitly."
+            "Scope rules do not prove every semantic or dynamic dependency; "
+            + (
+                "scope and cross-scope reviewers may delegate only a missing-evidence "
+                "question that exactly matches a named question. Missing necessary "
+                "original context without an exact match, or in a question batch, must "
+                "fail review and be supplied explicitly. Substantive findings still "
+                "fail review. Every named question batch must run and pass "
+                "independently, even without a referral."
+                if catalog
+                else "missing necessary original context must fail review and be "
+                "supplied explicitly."
+            )
         ),
         "prompt_hashes": [hashlib.sha256(p.encode()).hexdigest() for p in prompts],
     }

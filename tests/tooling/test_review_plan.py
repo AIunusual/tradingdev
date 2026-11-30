@@ -1498,6 +1498,25 @@ def test_missing_path_diff_is_rejected_instead_of_reporting_complete_coverage(
         build_review_plan(json.dumps(evidence))
 
 
+def test_plan_limitations_explain_when_missing_originals_block_review(
+    change: tuple[Path, str, str],
+) -> None:
+    repo, base, tree = change
+    default = review_docs.prepare_review(base, tree, repo=repo).manifest["limitations"]
+    assert "missing necessary original context must fail review" in default
+    assert "delegate" not in default
+
+    question = ReviewQuestion("Check the producer contract", ("src/context.py",))
+    named = review_docs.prepare_review(
+        base, tree, repo=repo, review_questions=(question,)
+    ).manifest["limitations"]
+    assert "missing necessary original context must fail review" not in named.lower()
+    assert "scope and cross-scope reviewers may delegate only" in named
+    assert "exactly matches a named question" in named
+    assert "without an exact match, or in a question batch, must fail review" in named
+    assert "must run and pass independently, even without a referral" in named
+
+
 def test_plan_only_cli_works_without_codex_and_does_not_claim_review_passed(
     change: tuple[Path, str, str], tmp_path: Path
 ) -> None:
