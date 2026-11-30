@@ -84,9 +84,9 @@ class DrawdownContributionDiagnostics:
                 )
             )
         if not segments:
-            zero_unit = "pnl" if mode == "volume" else "fraction"
-
-            fraction_note = "；比例不適用" if mode == "volume" else ""
+            fraction_unstable = mode == "volume" or max(usable) <= 0
+            zero_unit = "pnl" if fraction_unstable else "fraction"
+            fraction_note = "；比例不適用" if fraction_unstable else ""
             findings.append(
                 DiagnosticFinding(
                     code="no_drawdown",

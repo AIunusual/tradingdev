@@ -469,14 +469,16 @@ position asset value are reported alongside the residual; legacy or volume-mode
 results state
 `account_history_unavailable` or `unsupported_volume_accounting`. Volume mode
 uses cumulative P&L basis and keeps the drawdown fraction unavailable rather
-than dividing by an unstable denominator. When volume mode has no decline, the
-zero finding uses `unit="pnl"` and explicitly says the fraction is not
-applicable; a finite zero amount is still distinct from `unavailable`. In
-portfolio mode zero measured drawdown stays a finite zero finding with
-`unit="fraction"`; absent or too-short equity produces `unavailable`, not zero.
-A non-positive peak equity also keeps the fraction unavailable with reason
-`non_positive_peak_equity`; that finding reports the amount with `unit="pnl"`.
-At most eight related trade references are returned per segment.
+than dividing by an unstable denominator. A finite zero drawdown uses
+`unit="fraction"` only when portfolio-mode peak equity is positive; volume mode
+or non-positive equity uses `unit="pnl"` and says the fraction is not
+applicable. A finite zero amount is distinct from `unavailable`; absent or
+too-short equity produces `unavailable`, not zero. A non-positive peak inside a
+segment likewise keeps the fraction unavailable with reason
+`non_positive_peak_equity` and reports the amount with `unit="pnl"`.
+At most eight related trade references are returned per segment. The aggregate
+includes qualifying trades omitted by that cap, so the full contribution cannot
+be independently recomputed from the capped references alone.
 
 Each response retains provider/version, run/scope, saved data identity, algorithm
 version, findings, typed metric evidence, suggested checks, evaluated rules,

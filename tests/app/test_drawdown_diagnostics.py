@@ -412,6 +412,16 @@ def test_volume_zero_drawdown_uses_pnl_unit_and_keeps_fraction_unavailable() -> 
     assert "比例" in finding.observation
 
 
+def test_zero_drawdown_with_non_positive_equity_uses_pnl_unit() -> None:
+    result = DrawdownContributionDiagnostics().diagnose(
+        _context(_observations([0.0, 0.0]))
+    )
+    finding = next(item for item in result.findings if item.code == "no_drawdown")
+    assert finding.evidence[0].value == pytest.approx(0.0)
+    assert finding.evidence[0].unit == "pnl"
+    assert "比例不適用" in finding.observation
+
+
 @pytest.mark.parametrize("server_type", [MCPServer, StrictMCPServer])
 def test_provider_injection_and_mcp_report_parity(
     tmp_path: Path, server_type: type[MCPServer]
