@@ -34,6 +34,8 @@ from tradingdev.domain.diagnostics import (
     MetricEvidence,
 )
 from tradingdev.domain.performance.artifacts import (
+    ObservationsBundle,
+    PerformanceArtifacts,
     ScopeObservations,
     build_artifacts,
 )
@@ -329,6 +331,23 @@ def test_missing_account_history_volume_and_corrupt_source_degrade() -> None:
                     }
                 ],
             }
+        )
+
+
+def test_wrong_saved_source_identity_is_rejected_before_diagnosis() -> None:
+    observations = _observations([100.0, 110.0, 90.0, 115.0])
+    scope = _scope(values={"total_pnl": 15.0})
+    bundle = build_artifacts(
+        "run", None, "full", {"full": scope}, {"full": observations}
+    )
+    with pytest.raises(ValueError, match="identities differ"):
+        PerformanceArtifacts(
+            performance=bundle.performance,
+            observations=ObservationsBundle(
+                run_id="other-run",
+                manifest_hash=None,
+                scopes=bundle.observations.scopes,
+            ),
         )
 
 
