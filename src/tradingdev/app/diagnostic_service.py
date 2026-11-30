@@ -36,6 +36,7 @@ def diagnostic_context(loaded: LoadedHistoryRun, scope_id: str) -> DiagnosticCon
     run = loaded.run
     execution_context = scope.metadata.get("execution_context")
     settings = execution_context if isinstance(execution_context, dict) else {}
+    observations = loaded.observations.scopes.get(scope_id)
     identity = DiagnosticDataIdentity(
         manifest_hash=loaded.performance.manifest_hash,
         dataset_id=_optional_string(run.get("dataset_id")),
@@ -43,9 +44,7 @@ def diagnostic_context(loaded: LoadedHistoryRun, scope_id: str) -> DiagnosticCon
         config_hash=_optional_string(run.get("config_hash")),
         strategy_id=_optional_string(run.get("strategy_id")),
         mode=scope.mode,
-        init_cash=loaded.observations.scopes[scope_id].init_cash
-        if scope_id in loaded.observations.scopes
-        else None,
+        init_cash=observations.init_cash if observations is not None else None,
         fees=_optional_float(settings.get("fees")),
         slippage=_optional_float(settings.get("slippage")),
         timeframe=settings.get("timeframe")
@@ -54,7 +53,7 @@ def diagnostic_context(loaded: LoadedHistoryRun, scope_id: str) -> DiagnosticCon
     )
     return DiagnosticContext(
         performance=scope,
-        observations=loaded.observations.scopes.get(scope_id),
+        observations=observations,
         run_id=run.get("run_id") if isinstance(run.get("run_id"), str) else None,
         scope=scope_id,
         data_identity=identity,

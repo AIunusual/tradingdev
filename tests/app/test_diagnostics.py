@@ -14,6 +14,7 @@ from tradingdev.app.diagnostic_service import DiagnosticService
 from tradingdev.app.report_service import ReportService
 from tradingdev.app.trade_history_service import TradeHistoryService
 from tradingdev.domain.diagnostics import DiagnosticContext, DiagnosticDataIdentity
+from tradingdev.domain.performance.artifacts import FoldStats, PerformanceScope
 
 
 def analysis(run_id: str = "run", scope: str = "full") -> dict[str, Any]:
@@ -117,6 +118,52 @@ def test_report_persists_bound_analysis_and_diagnostics(tmp_path: Path) -> None:
         assert rejected["code"] == "invalid_analysis_reference"
     absent = reports.generate_report(["run"], sections=[])
     assert "尚未提供 LLM 研究解讀" in Path(absent["path"]).read_text()
+
+
+def test_aggregate_fold_scope_stays_unavailable_in_mcp_and_report(
+    tmp_path: Path,
+) -> None:
+    summary = PerformanceScope.model_validate(
+        {
+            "kind": "fold_summary",
+            "mode": "signal",
+            "values": {
+                "max_drawdown": FoldStats(
+                    mean=0.1,
+                    std=0.01,
+                    min=0.09,
+                    max=0.11,
+                    valid_count=2,
+                )
+            },
+            "metadata": {"aggregation": "fold_descriptive"},
+            "split": "test",
+        }
+    )
+    workspace = WorkspacePaths(tmp_path)
+    store = SQLiteStore(workspace)
+    reports = ReportService(workspace=workspace, store=store)
+    _save(
+        (workspace, store, reports),
+        scopes={"test_summary": summary},
+        default_scope="test_summary",
+    )
+    result = DiagnosticService(
+        TradeHistoryService(workspace=workspace, store=store)
+    ).get("run", "test_summary")
+    assert result.success is True
+    assert [item.status for item in result.diagnostics] == [
+        "unavailable",
+        "unavailable",
+    ]
+
+    published = reports.generate_report(["run"], sections=[])
+    assert published["success"], published
+    payload = _payload(Path(published["path"]))
+    assert payload["runs"][0]["scopes"][0]["scope_id"] == "test_summary"
+    assert [
+        item["status"] for item in payload["runs"][0]["scopes"][0]["diagnostics"]
+    ] == ["unavailable", "unavailable"]
 
 
 @pytest.mark.parametrize("with_run", [False, True])
