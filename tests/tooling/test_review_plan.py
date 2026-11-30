@@ -2523,6 +2523,9 @@ def real_document_repository(tmp_path: Path) -> Path:
             document.relative_to(root).as_posix(),
             document.read_text(encoding="utf-8"),
         )
+    # Diffs mentioning the statistics CLI need the project's command registry.
+    registry = "pyproject.toml"
+    _write(tmp_path, registry, (root / registry).read_text(encoding="utf-8"))
     return tmp_path
 
 
