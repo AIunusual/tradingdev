@@ -33,7 +33,6 @@ def test_package_guide_routes_research_questions_without_restating_contracts() -
     required = (
         "不讀取",
         "MCP",
-        "尚未接入",
         "period_pnl",
         "summarize_performance",
         "summarize_breakeven",
@@ -41,6 +40,9 @@ def test_package_guide_routes_research_questions_without_restating_contracts() -
         "probabilistic_sharpe_ratio",
         "deflated_sharpe_ratio",
         "plateau_summary",
+        "analyze_parameter_plateau",
+        "get_parameter_plateau",
+        "docs/parameter_plateau.md",
         "difference_interval",
         "compare_to_benchmark",
         "docs/statistics_analysis.md",
@@ -48,12 +50,14 @@ def test_package_guide_routes_research_questions_without_restating_contracts() -
         "docs/statistics_leaderboard_integration.md",
     )
     assert not _missing(text, required), _missing(text, required)
+    assert "接線尚未接入" not in text
     assert "sharpe_confidence_interval" not in text
     ast.parse(text)
     for relative in (
         "docs/statistics_analysis.md",
         "docs/statistics_bootstrap_methods.md",
         "docs/statistics_leaderboard_integration.md",
+        "docs/parameter_plateau.md",
         "src/tradingdev/domain/statistics/performance.py",
         "src/tradingdev/domain/statistics/comparison.py",
     ):
@@ -95,6 +99,10 @@ def test_integration_doc_maps_exact_current_main_entry_points() -> None:
         "load_ml_report",
         "rank_signal_entries",
         "ml_report_block",
+        "PlateauService",
+        "analyze_parameter_plateau",
+        "get_parameter_plateau",
+        "parameter_plateau.md",
         "signal.",
         "run.",
         "時間交集",
@@ -106,7 +114,13 @@ def test_integration_doc_maps_exact_current_main_entry_points() -> None:
         "尚未接入",
     )
     assert not _missing(text, required), _missing(text, required)
-    for stale in ("負責人", "進度表", "sharpe_confidence_interval", "leaderboard("):
+    for stale in (
+        "負責人",
+        "進度表",
+        "sharpe_confidence_interval",
+        "leaderboard(",
+        "plateau 的試驗與網格函式",
+    ):
         assert stale not in text, f"stale integration prose: {stale}"
 
 

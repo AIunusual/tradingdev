@@ -11,6 +11,7 @@
 - 固定候選的 ML 報告由 [`load_ml_report`](../src/tradingdev/app/report_ml.py) 呼叫 `RankingService.rank_signal_entries`，取得所選候選的完整排名，再交給 [`ml_report_block`](../src/tradingdev/domain/ml/report.py) 組裝；報告與排名共用同一次讀取，不另行推算。
 - 逐點評估序列有獨立的保存與分頁／匯出入口（`get_evaluation_series_page`、`export_evaluation_series`）；scalar 排名列只攜帶序列的參考，不是序列本身。
 - [`StatisticsService`](../src/tradingdev/app/statistics_service.py) 提供單一已保存 run/scope 的摘要與推論；MCP `analyze_run_statistics` 與 [`statistics` CLI](../src/tradingdev/adapters/cli/statistics.py) 都呼叫它，不讀取 caches，也不重建歷史結果。
+- 參數平臺分析已接入：[`PlateauService`](../src/tradingdev/app/plateau_service.py) 從完整保存集合建立固定分析與 artifact；MCP `analyze_parameter_plateau` 建立分析，`get_parameter_plateau` 分頁續讀，來源、網格與交付見[參數平臺契約](parameter_plateau.md)。它不重新搜尋或回測。
 
 ## 候選身分與數值來源
 
@@ -76,7 +77,6 @@ assert not aligned.sufficient
 
 下列 domain 能力尚未接入主線 MCP／CLI，本文不提供呼叫範例；狀態以[套件導覽](../src/tradingdev/domain/statistics/__init__.py)為準：
 
-- `plateau` 的試驗與網格函式：需要明確的搜尋軸與全部試驗列（含失敗）才能保留原始軸；不要求每個笛卡兒組合都有成功結果，也沒有保存 snapshot 的入口。
 - `comparison` 的對齊與區間函式：需要兩側逐點序列與共同時間戳，沒有保存序列的配對比較入口。
 - `benchmark.compare_to_benchmark`：研究用價格基準，不是產品已保存的買入持有結果。
 
