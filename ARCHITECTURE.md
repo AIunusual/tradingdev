@@ -391,9 +391,10 @@ QuantStats 提供報酬／風險統計，VectorBT 提供已平倉交易統計，
 測試也可直接注入 provider tuple。不是把 Maverick 套件當成 domain 基類。
 
 深度診斷應保留 provider／版本、證據、不可用原因與限制，先加入可重現的離線測試。
-`MetricEvidence` 可攜帶具型別的 `DrawdownSegmentEvidence`；`DiagnosticContext` 與
-`DiagnosticResult` 綁定 run／scope、資料身分、模式與算法版本。MCP 與 ReportService
-共用同一個 `DiagnosticService` 實例與 provider tuple，替換 provider 時兩端同時生效。
+`MetricEvidence` 可攜帶具型別的 `DrawdownSegmentEvidence`；`DiagnosticContext` 攜帶
+run／scope、資料身分與模式，各 provider 回傳的 `DiagnosticResult` 再附加算法版本。
+MCP 與 ReportService 共用同一個 `DiagnosticService` 實例與 provider tuple，
+替換 provider 時兩端同時生效。
 `DrawdownContributionDiagnostics` 是與門檻規則並存的可替換 provider，只做保存資料的
 會計／路徑描述，不加入 OHLCV、市場制度或因果分析，也不授權新回測。
 區段選取、損益歸屬、缺值降級、容量上限與交付格式見

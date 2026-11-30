@@ -120,7 +120,7 @@ Up to 20 plain-text title/text notes
 replace computed values or inject HTML. The client selects information and writes
 interpretation; the server renders tables, charts and document structure.
 
-Report schema 3 / template 24 uses two navigation levels within one offline HTML
+Report schema 3 / template 25 uses two navigation levels within one offline HTML
 file when at least one detail section (`settings`, `metrics`, `benchmark`,
 `equity`, `ledger`, or `trades`) is selected. The overview compares every loaded
 run/scope, including effective parameters, date coverage, train/test role,
@@ -462,8 +462,9 @@ fee is subtracted again. Open and boundary-spanning trades appear as related-onl
 references and are never allocated the whole trade. The remaining equity change
 is an explicit residual with reasons (open mark-to-market, other periods, other
 equity changes, or unavailable net P&L), never silently assigned to trades.
-When account history is present, the saved interval equity/cash/position changes
-are reported alongside the residual; legacy or volume-mode results state
+When account history is present, the saved interval changes in equity, cash and
+position asset value are reported alongside the residual; legacy or volume-mode
+results state
 `account_history_unavailable` or `unsupported_volume_accounting`. Volume mode
 uses cumulative P&L basis and keeps the drawdown fraction unavailable rather
 than dividing by an unstable denominator. When volume mode has no decline, the
