@@ -14,8 +14,9 @@ Saved ML candidates can instead be selected with `ml_entry_ids`, either alone or
 alongside one of the run/comparison selectors. Select 1–50 distinct entry IDs from
 recorded evaluations or leaderboard results; never infer a model-to-run relationship.
 The ML block and its presentation are absent when no ML evidence is selected.
-Newly generated reports include interpretation and diagnostic fields under template
-version 24, so their identity differs from earlier templates even without ML.
+Newly generated reports include interpretation, threshold diagnostics and typed
+drawdown evidence under template version 25, so their identity differs from
+earlier templates even without ML.
 Previously saved reports are not rewritten.
 Alternatively, pass `comparison_job_id` with no `run_ids` (CLI:
 `--comparison-job-id`, exclusive with repeatable `--run-id`). The parent must be
@@ -454,8 +455,9 @@ the response at three segments. Missing or non-finite equity values are skipped;
 a segment may therefore bridge an observation gap, which is flagged with
 `gap_bridged` and a `gap_reason`. Such an interval does not establish a
 continuous observed equity path. Each segment carries typed peak/trough/recovery
-bar references with saved timestamps, a closed observation period with an
-explicit accounting basis, and a bounded contribution block. Attribution sums
+bar references with saved timestamps when recorded and `null` otherwise, a
+closed observation period with an explicit accounting basis, and a bounded
+contribution block. Attribution sums
 only the net P&L of closed trades whose entry and exit bars are both inside the
 peak-to-trough interval; trade `net_pnl` already includes recorded fees, so no
 fee is subtracted again. Open and boundary-spanning trades appear as related-only
