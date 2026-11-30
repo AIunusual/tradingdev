@@ -65,6 +65,49 @@ def _prompt_paths(batch: dict[str, Any]) -> list[str]:
     )
 
 
+def test_default_cross_scope_rejects_omission_also_covered_by_an_owner(
+    change: tuple[Path, str, str],
+) -> None:
+    repo, base, tree = change
+    plan = build_review_plan(build_evidence(repo, base, tree))
+    manifest = json.loads(json.dumps(plan.manifest))
+    prompts = list(plan.prompts)
+    (index,) = (
+        i for i, b in enumerate(manifest["batches"]) if b["phase"] == "cross_scope"
+    )
+    batch = manifest["batches"][index]
+    prefix, serialized = prompts[index].rsplit("\n\n", 1)
+    content = json.loads(serialized)
+    omitted = content["path_diffs"].pop(REPORT)
+    assert any(REPORT in b["assigned_paths"] for b in manifest["batches"])
+
+    # Simulate a planner that consistently built its audit from an incomplete
+    # diff. Its envelope, fixed context and measured budgets all agree; the
+    # owner still has the original. The audit itself must independently cover it.
+    prompts[index] = prefix + "\n\n" + review_plan._json(content)
+    manifest["cross_scope_audit"]["core_hash"] = review_plan._digest(
+        review_plan._context_core(content)
+    )
+    for suffix, measure in (("characters", len), ("utf8_bytes", review_plan._bytes)):
+        removed = measure(omitted)
+        reduction = measure(plan.prompts[index]) - measure(prompts[index])
+        batch[f"original_{suffix}"] -= removed
+        batch[f"prompt_{suffix}"] -= reduction
+        batch[f"prompt_overhead_{suffix}"] -= reduction - removed
+        manifest[f"delivered_original_{suffix}"] -= removed
+        manifest[f"repeated_original_{suffix}"] -= removed
+        manifest[f"total_prompt_{suffix}"] -= reduction
+        manifest[f"prompt_overhead_{suffix}"] -= reduction - removed
+    manifest["prompt_hashes"][index] = hashlib.sha256(
+        prompts[index].encode()
+    ).hexdigest()
+    manifest["plan_hash"] = review_plan._digest(
+        {k: v for k, v in manifest.items() if k != "plan_hash"}
+    )
+    with pytest.raises(ReviewError, match="complete original diff"):
+        review_plan.ReviewPlan(tuple(prompts), manifest).verify()
+
+
 def test_model_options_review_preserves_source_and_development_guidance(
     tmp_path: Path,
 ) -> None:

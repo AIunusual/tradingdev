@@ -925,6 +925,15 @@ class ReviewPlan:
                 raise ReviewError("Review batch instructions changed.")
             content = json.loads(prompt[len(prefix) :])
             contents.append(content)
+            if batch["phase"] != "scope":
+                continue
+            if content["path_diffs"].keys() != (
+                set(content["assigned_paths"])
+                & self.manifest["path_diff_hashes"].keys()
+            ):
+                raise ReviewError(
+                    "Review scope source omitted or added an assigned diff."
+                )
             for path, diff in content["path_diffs"].items():
                 if diffs.setdefault(path, diff) != diff:
                     raise ReviewError(
@@ -934,6 +943,10 @@ class ReviewPlan:
             self.manifest["excluded_from_content"]
         ):
             raise ReviewError("Review prompts do not cover every changed path.")
+        if {path: _digest(diff) for path, diff in diffs.items()} != self.manifest[
+            "path_diff_hashes"
+        ]:
+            raise ReviewError("Review original diff differs from its fixed evidence.")
         contexts = _expected_source_contexts(
             diffs,
             self.manifest["candidate_tree_inventory"],
@@ -1036,6 +1049,10 @@ class ReviewPlan:
             ):
                 raise ReviewError("Review batch supporting source coverage changed.")
             if batch["phase"] == "cross_scope":
+                if content["path_diffs"] != diffs:
+                    raise ReviewError(
+                        "Review source context lacks the complete original diff."
+                    )
                 if audit is None:
                     raise ReviewError(
                         "Review cross-scope audit has no context manifest."
@@ -2160,6 +2177,7 @@ def build_review_plan(
         "additional_context_paths": sorted(additional),
         "source_units": source_units,
         "cross_scope_audit": cross_scope_audit,
+        "path_diff_hashes": {path: _digest(diff) for path, diff in diffs.items()},
         "delivered_source_inventory": source_inventory,
         "requirement_contracts": {
             identifier: {
