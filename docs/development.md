@@ -830,7 +830,7 @@ daemon 身分／版本／資源及容器映像。Python 與 Node 套件核對已
 主線更新其他素材、案例或設定，或 PR 本身涉及簡報、建置工具或相關設定，都須重跑。符合補驗條件後，工具才比對新舊候選的淨變更與補件路徑，包含全域 `--review-context`、各範圍的 `--review-context-for` 及各題 `paths`。命中時會列出路徑並停止，原先只跑 snapshot 的候選也須重查。
 
 `pr_base_refreshed` 的新 base／head／tree 只補驗簡報。原檢查若有文件裁決，均對應 `previous_base` 與 `reused_tree`。明示補件的變動會阻擋補驗；自動選取的簡報背景仍可能變更。請核對新增差異對原裁決的影響及必要的視覺行為。
-要重現補驗前的文件審查，依[規劃範例](#規劃證據與補充來源)用 `previous_base` 與紀錄的 head 重建候選。確認 tree 等於 `reused_tree` 後，依該例重做文件審查。
+若要重新查證補驗前的候選，以 `previous_base`、紀錄的 head 與 `reused_tree` 執行[固定版本的文件審查](#規劃證據與補充來源)。
 判定條件見[簡報變更分流](../tooling/git/change_scope.py)的 `presentation_only_advance` 與 [PR 檢查](../tooling/git/check_pr.py)的 `check_pr`。
 
 其他主線變更、改寫歷史或補驗期間再次變動均須重查。合併前仍要[核對即時遠端版本](#3-在-github-審閱並合併)。
@@ -860,22 +860,16 @@ review_question='{"question":"README 使用的 tradingdev-statistics 是否列�
 
 [本機候選](#尚未建立-pr-的本機檢查)的 `full` 也接受相同選項。只估算目前分支內容時，在開發環境執行 `uv run --no-sync python -m tooling.review_docs --repo . --base origin/main --tree HEAD --plan-only`，加上所需題目或補件。
 
-要重現審查輸入，保存實際命令、原工具 checkout 的 commit、reviewer 設定及輸出的 base、head、tree。在獨立開發 clone 用 `git switch --detach RUNNER_SHA` 切到原工具版本，並確認有原 base、head 及共同歷史；缺少時從仍保留它們的 repository 取回。以下兩種重查都從這個 checkout 啟動。以下 Bash 範例假設原審查只有上例一題。在 `options` 列入當時的範圍、補件、容量及所有題目（每題一個 `--review-question`）；無選項時用 `options=()`。用紀錄中的完整 base、head、tree SHA 代換。
+若要對曾檢查的候選重新查證，在含原 base、head 及共同歷史的獨立 clone，依[環境與常用命令](#環境與常用命令)準備工具版本的鎖定環境。以下 Bash 範例查證上例一題。把 `options` 換成本次要查的所有題目、範圍、原文與容量選項，無選項時用 `options=()`。代入紀錄中的完整 SHA：
 
 ```bash
 options=(--review-question "$review_question")
-uv run --no-sync python -m tooling.git.gate full --base BASE_SHA --head HEAD_SHA "${options[@]}"
-```
-
-確認輸出的 tree 與紀錄相符。若只需重做文件審查，沿用相同選項。`--repo` 指定讀取證據的 repository，下例使用同一個 clone。衝突或 tree 不符即停止；若個人 Git 設定影響合併，可用[候選工具](../tooling/git/candidates.py)的 `merge_candidate` 在隔離環境重建，再於其暫存 repository 核對並送審。
-
-```bash
 tree=$(git merge-tree --write-tree BASE_SHA HEAD_SHA) &&
   test "$tree" = TREE_SHA &&
   uv run --no-sync python -m tooling.review_docs --repo . --base BASE_SHA --tree TREE_SHA "${options[@]}"
 ```
 
-此命令執行完整文件審查。帶題目時，一般、跨範圍與專題批次均須通過。獨立命令略過 snapshot，也不沿用候選的批次紀錄。兩個入口的期限選項見下表。
+缺少原提交時，先從仍保留它們的 repository 取回；衝突或 tree 不符時，該版本仍未驗證。這是一次新的完整文件審查；帶題目時，一般、跨範圍及專題批次均須通過。當時實際送審、沿用的批次及結果，以原執行日誌為準。若要連同 snapshot 重查，使用[本機候選檢查](#尚未建立-pr-的本機檢查)，帶回要查的題目與原文，核對輸出的 tree。
 
 `--plan-only` 無須 Codex 登入，`planned_not_reviewed` 只表示證據配置完成。實審須有已登入且有額度的 Codex CLI，`Documentation review passed.` 表示文件審查通過，不列逐題分析。候選檢查另須退出碼為 0，並顯示 `PR checks passed` 或 `Candidate checks passed`。
 
@@ -887,7 +881,7 @@ tree=$(git merge-tree --write-tree BASE_SHA HEAD_SHA) &&
 
 每個獨立問題各傳一次 `--review-question`，同一問題的必讀檔案合列於一題。若某題缺少全文，將路徑補進原題的 `paths`；每批都需要的檔案用 `--review-context`。一般與跨範圍審查可見題文和路徑，也可能因 Markdown 差異提及範例命令而自動取得 `pyproject.toml`。專批所需的全文須由該題或全域補件提供。輸入格式見 [review_options.py](../tooling/review_options.py) 的 `_parse_question`（CLI JSON）及 `validate_review_options`（跨題限制）。
 
-各種補件都使用候選中的一般 UTF-8 文字檔，路徑從 repository 根目錄起算，填 `README.md`、省略 `./`。路徑拼法與排除目錄見 [review_options.py](../tooling/review_options.py) 的 `validate_review_source_path`。一般變更中的符號連結只提供連結文字，要查目標請補原檔。若明示補件不合資格，可改選能提供同一證據的檔案；若工具自動選入的變更有一側無法當作文字讀取，須修正或拆分該變更。必要來源與版本的選取規則見 [review_evidence.py](../tooling/review_evidence.py) 的 `build_evidence`。
+各種補件都使用候選中的一般 UTF-8 文字檔，路徑從 repository 根目錄起算，填 `README.md`、省略 `./`。路徑拼法與排除目錄見 [review_options.py](../tooling/review_options.py) 的 `validate_review_source_path`。一般變更中的符號連結只提供連結文字，要查目標請補原檔。若明示補件不合資格，可改選能提供同一證據的檔案；若自動選入的 Git 內容有一側無法讀為文字，須先處理該檔的不可讀內容；同一候選內拆批或增加容量都無法解決。必要來源與版本的選取規則見 [review_evidence.py](../tooling/review_evidence.py) 的 `build_evidence`。
 
 新增補件時，已變更的檔案會一併納入審查差異。要核對已刪除的文字，先看刪除 diff；仍缺原文時查計畫中的 base 來源。已刪檔案無法列作候選補件，其他批次的 base 原文無法補足本題的缺證。
 
