@@ -463,6 +463,32 @@ def test_provider_injection_and_mcp_report_parity(
     asyncio.run(check())
 
 
+def test_diagnostics_tool_description_states_evidence_limits(
+    tmp_path: Path,
+) -> None:
+    workspace = WorkspacePaths(tmp_path / "workspace")
+    store = SQLiteStore(workspace)
+    server = MCPServer("issue-78-description")
+    history.register(
+        server,
+        TradeHistoryService(workspace=workspace, store=store),
+        ReportService(workspace=workspace, store=store),
+    )
+    tool = next(
+        item
+        for item in asyncio.run(server.list_tools())
+        if item.name == "get_run_diagnostics"
+    )
+    description = " ".join((tool.description or "").split())
+    for phrase in (
+        "At most three segments",
+        "eight related trade references",
+        "gap flag",
+        "closed trades whose entry and exit bars",
+    ):
+        assert phrase in description
+
+
 def test_maverick_rules_remain_heuristic_only() -> None:
     result = MaverickDiagnostics().diagnose(
         _context(_observations([100.0, 110.0, 90.0, 115.0]))

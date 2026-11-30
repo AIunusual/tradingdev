@@ -47,15 +47,17 @@ def register(
     ) -> RunDiagnostics | ErrorResponse:
         """Inspect bounded findings with typed saved evidence and limits.
 
-        Omitted scope selects the saved default; aggregate scopes are explicitly
-        unavailable. One provider keeps fixed heuristic metric thresholds; a
-        separate provider reports bounded peak-to-trough drawdown segments with
-        resolvable bar/trade references, verifiable contribution, explicit
-        residual and unavailable reasons. Contributions are accounting/path
-        descriptions, not causes or proof of improvement. Suggestions are
-        untested experiments and do not authorize execution. Market regimes and
-        volatility sensitivity are not measured. Read the linked trades/equity
-        before making more specific claims.
+        Omitted scope selects saved default; aggregate scopes are unavailable.
+        One provider keeps fixed metric thresholds; another reports peak-to-trough
+        drawdown segments with bar/trade refs, contribution, residual and
+        unavailable reasons. At most three segments and eight related trade
+        references per segment are returned. A segment may bridge missing
+        equity observations and carries a gap flag; the interval is not a
+        continuous observed path. Attributed PnL uses only closed trades whose
+        entry and exit bars are both inside peak-to-trough. Contributions are
+        accounting/path descriptions, not causes.
+        Suggestions are untested and do not authorize execution. No regime or
+        volatility diagnosis. Read linked trades/equity first.
         """
         return reports.diagnostics.get(run_id, scope)
 
