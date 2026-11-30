@@ -66,6 +66,38 @@ def _prompt_paths(batch: dict[str, Any]) -> list[str]:
     )
 
 
+def test_question_prompt_names_its_source_routes_and_selected_diff(
+    change: tuple[Path, str, str],
+) -> None:
+    repo, base, _ = change
+    excluded = "assets/preview.png"
+    _write(repo, excluded, "an unselected binary asset")
+    tree = _tree(repo)
+    question = ReviewQuestion("Check the producer contract", ("src/context.py",))
+    plan = build_review_plan(
+        build_evidence(repo, base, tree, review_questions=(question,)),
+        review_questions=(question,),
+    )
+    special = next(
+        prompt
+        for batch, prompt in zip(plan.manifest["batches"], plan.prompts, strict=True)
+        if batch["phase"] == "question"
+    )
+    instructions, payload = special.rsplit("\n\n", 1)
+    data = json.loads(payload)
+    assert excluded in data["excluded_from_content"]
+    assert set(data["path_diffs"]) == {STRATEGY, REPORT}
+    assert "--review-context-for" not in instructions
+    assert "--review-question" in instructions and "paths" in instructions
+    assert "--review-context" in instructions
+    assert "complete original diff for the selected paths" in instructions
+
+    default = build_review_plan(build_evidence(repo, base, tree))
+    for prompt in default.prompts:
+        instructions, _payload_text = prompt.rsplit("\n\n", 1)
+        assert "--review-context or --review-context-for" in instructions
+
+
 def test_joint_question_sources_and_full_diff_are_delivered_in_one_uncached_request(
     change: tuple[Path, str, str],
 ) -> None:
