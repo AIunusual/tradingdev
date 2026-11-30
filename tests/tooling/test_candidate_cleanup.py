@@ -340,24 +340,16 @@ def test_documentation_cli_cleanup_failure_retains_outer_candidate(
     capfd: CaptureFixture[str],
 ) -> None:
     code = """\
-import sys
 from pathlib import Path
-from types import SimpleNamespace
 from tooling import review_docs
 from tooling.process_guard import ProcessCleanupError
 candidate = Path.cwd()
-plan = SimpleNamespace(prompts=('evidence',), verify=lambda: None, manifest={
-    'plan_hash': 'test', 'path_owners': {}, 'selected_scopes': ['tooling'],
-    'evidence_utf8_bytes': 8, 'source_pool_utf8_bytes': 8,
-    'total_prompt_utf8_bytes': 8})
-review_docs.prepare_review = lambda *args, **kwargs: plan
 review_docs.require_codex = lambda: 'unused-codex'
 def unverified(root, *args, **kwargs):
     (candidate / 'review-path').write_text(str(root))
     (root / 'diagnostic.txt').write_text('unverified; no reviewer launched')
     raise ProcessCleanupError('injected cleanup failure')
 review_docs._run = unverified
-sys.argv = ['review_docs', '--base', 'base', '--tree', 'tree']
 raise SystemExit(review_docs.main())
 """
     try:
@@ -368,7 +360,17 @@ raise SystemExit(review_docs.main())
             ) as candidate,
         ):
             process_guard.run_checked(
-                [sys.executable, "-c", code],
+                [
+                    sys.executable,
+                    "-c",
+                    code,
+                    "--base",
+                    candidate.base,
+                    "--tree",
+                    candidate.tree,
+                    "--review-context",
+                    "head.txt",
+                ],
                 cwd=candidate.repository,
                 env={
                     **os.environ,

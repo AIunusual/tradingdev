@@ -29,6 +29,7 @@ from tooling.review_evidence import (
     _operation_definitions_only,
     automatic_document_paths,
 )
+from tooling.review_options import ReviewQuestion
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -82,8 +83,11 @@ def fake_codex(monkeypatch: MonkeyPatch) -> Iterator[Path]:
             "batch = evidence.get('batch', {'index': 1})['index']\n"
             "modes = json.loads(os.environ.get('REVIEW_FAKE_BATCH_MODES', '{}'))\n"
             "mode = modes.get(str(batch), mode)\n"
+            "schema = json.loads(pathlib.Path(sys.argv["
+            "sys.argv.index('--output-schema') + 1]).read_text())\n"
             "record = {'root': str(pathlib.Path.cwd()), 'pid': os.getpid(), "
-            "'prompt': prompt, 'args': sys.argv[1:], 'started': time.monotonic()}\n"
+            "'prompt': prompt, 'schema': schema, 'args': sys.argv[1:], "
+            "'started': time.monotonic()}\n"
             "record_path = pathlib.Path(os.environ['REVIEW_FAKE_RECORD'])\n"
             "record_dir = record_path.with_suffix('.records')\n"
             "record_dir.mkdir(exist_ok=True)\n"
@@ -114,6 +118,10 @@ def fake_codex(monkeypatch: MonkeyPatch) -> Iterator[Path]:
             "    verdict = {'findings': [{'file': 'README.md', "
             "'explanation': f'Update old behavior to staged behavior. "
             "Batch {batch}.'}]}\n"
+            "if 'delegated_question_ids' in schema['required']:\n"
+            "    verdict['delegated_question_ids'] = []\n"
+            "overrides = json.loads(os.environ.get('REVIEW_FAKE_VERDICTS', '{}'))\n"
+            "verdict = overrides.get(str(batch), verdict)\n"
             "if mode == 'extra_field': verdict['passed'] = True\n"
             "result = 'broken json' if mode == 'malformed' else json.dumps(verdict)\n"
             "output = pathlib.Path(sys.argv["
@@ -135,6 +143,7 @@ def fake_codex(monkeypatch: MonkeyPatch) -> Iterator[Path]:
         monkeypatch.setenv("REVIEW_FAKE_RECORD", str(record))
         monkeypatch.delenv("REVIEW_FAKE_MODE", raising=False)
         monkeypatch.delenv("REVIEW_FAKE_BATCH_MODES", raising=False)
+        monkeypatch.delenv("REVIEW_FAKE_VERDICTS", raising=False)
         monkeypatch.delenv("REVIEW_FAKE_READY_COUNT", raising=False)
         yield record
 
@@ -160,6 +169,54 @@ def test_invalid_finding_payload_cannot_be_treated_as_an_empty_review(
 ) -> None:
     with pytest.raises(review_docs.ReviewError, match="malformed documentation"):
         review_docs._validate_verdict(json.dumps(verdict))
+
+
+@pytest.mark.parametrize(
+    "verdict",
+    [
+        {"findings": []},
+        {"findings": [], "delegated_question_ids": "storage"},
+        {"findings": [], "delegated_question_ids": [True]},
+        {"findings": [], "delegated_question_ids": ["unknown"]},
+        {"findings": [], "delegated_question_ids": ["storage", "storage"]},
+        {"findings": [], "delegated_question_ids": [], "approved": True},
+    ],
+)
+def test_baseline_referrals_must_be_complete_and_name_distinct_planned_questions(
+    verdict: Any,
+) -> None:
+    with pytest.raises(review_docs.ReviewError, match="malformed documentation"):
+        review_docs._validate_verdict(json.dumps(verdict), frozenset({"storage"}))
+
+
+def test_referral_does_not_clear_a_substantive_baseline_finding() -> None:
+    verdict = {
+        "findings": [{"file": "README.md", "explanation": "The default changed."}],
+        "delegated_question_ids": ["storage"],
+    }
+    with pytest.raises(review_docs.ReviewError, match="The default changed"):
+        review_docs._validate_verdict(json.dumps(verdict), frozenset({"storage"}))
+
+
+@pytest.mark.parametrize(
+    ("raw", "questions"),
+    [
+        (
+            '{"findings":[{"file":"README.md","explanation":"Mismatch."}],"findings":[]}',
+            frozenset(),
+        ),
+        (
+            '{"findings":[],"delegated_question_ids":["unknown"],"delegated_question_ids":[]}',
+            frozenset({"storage"}),
+        ),
+    ],
+)
+def test_duplicate_verdict_fields_cannot_erase_findings_or_unknown_referrals(
+    raw: str,
+    questions: frozenset[str],
+) -> None:
+    with pytest.raises(review_docs.ReviewError, match="duplicate"):
+        review_docs._validate_verdict(raw, questions)
 
 
 def test_review_uses_immutable_candidate_and_removes_temporary_files(
@@ -1533,6 +1590,130 @@ def test_each_cross_scope_context_partition_requires_its_own_passing_verdict(
     ]
     assert set(audits) <= set(reviewed)
     _assert_reviewer_cleanup(records)
+
+
+def test_question_audits_read_joint_originals_and_each_must_pass_on_every_recheck(
+    repository: tuple[Path, str, str], fake_codex: Path, monkeypatch: MonkeyPatch
+) -> None:
+    repo, _, _ = repository
+    tool = repo / "tooling/llm_check.py"
+    tool.parent.mkdir()
+    tool.write_text("from src.settings import LIMIT\n")
+    (repo / "src/settings.py").write_text("LIMIT = 10\n")
+    _git(repo, "add", ".")
+    base = _git(repo, "write-tree")
+    tool.write_text("from src.settings import LIMIT\nDEFAULT = LIMIT\n")
+    (repo / "src/app.py").write_text("VALUE = 'revised'\n")
+    _git(repo, "add", ".")
+    tree = _git(repo, "write-tree")
+    (repo / "src/settings.py").write_text("LIMIT = 'not in the candidate'\n")
+    questions = (
+        ReviewQuestion(
+            "Which limit does the tool publish?",
+            ("src/settings.py", "tooling/llm_check.py"),
+        ),
+        ReviewQuestion(
+            "Does the guide describe the revised value?", ("src/app.py", "README.md")
+        ),
+    )
+    plan = review_docs.prepare_review(base, tree, repo=repo, review_questions=questions)
+    batches = plan.manifest["batches"]
+    owner = next(b["index"] for b in batches if b["scope"] == "general")
+    dedicated = {
+        b["question_id"]: b["index"] for b in batches if b["phase"] == "question"
+    }
+    assert dedicated.keys() == {q.id for q in questions}
+    assert {b["scope"] for b in batches} == {
+        "general",
+        "tooling",
+        "cross_scope",
+        "question",
+    }
+    delegated = {"findings": [], "delegated_question_ids": [questions[0].id]}
+    monkeypatch.setenv("REVIEW_FAKE_VERDICTS", json.dumps({owner: delegated}))
+    series = "named-evidence-questions"
+    seen: set[int] = set()
+
+    def review_attempt() -> None:
+        review_docs.review(
+            base, tree, repo=repo, review_questions=questions, review_series=series
+        )
+
+    def new_records() -> list[dict[str, Any]]:
+        records = [
+            record for record in _records(fake_codex) if record["pid"] not in seen
+        ]
+        seen.update(record["pid"] for record in records)
+        _assert_reviewer_cleanup(records)
+        return records
+
+    # The second question blocks approval even though no baseline referred to it.
+    monkeypatch.setenv(
+        "REVIEW_FAKE_BATCH_MODES", json.dumps({dedicated[questions[1].id]: "outdated"})
+    )
+    with pytest.raises(
+        review_docs.ReviewError, match="Documentation needs updates"
+    ) as error:
+        review_attempt()
+    assert questions[1].id in str(error.value)
+    records = new_records()
+    assert len(records) == len(batches)
+    tracked_diffs = json.loads(review_docs.build_evidence(repo, base, tree))[
+        "path_diffs"
+    ]
+    for record in records:
+        payload = _prompt_evidence(record["prompt"])
+        if payload["phase"] == "question":
+            question = next(q for q in questions if q.id == payload["question_id"])
+            assert record["schema"]["required"] == ["findings"]
+            assert payload["review_question"]["question"] == question.question
+            assert payload["candidate_files"] == {
+                path: subprocess.check_output(
+                    ["git", "-C", str(repo), "show", f"{tree}:{path}"]
+                ).decode()
+                for path in question.paths
+            }
+        else:
+            assert set(record["schema"]["required"]) == {
+                "findings",
+                "delegated_question_ids",
+            }
+            assert {
+                entry["id"] for entry in payload["review_questions"]
+            } == dedicated.keys()
+        if payload["phase"] in {"question", "cross_scope"}:
+            assert payload["path_diffs"] == tracked_diffs
+
+    # A conditional baseline cannot redeem a scope receipt on retry. Each
+    # dedicated reviewer must actually pass, including the referred question.
+    monkeypatch.setenv(
+        "REVIEW_FAKE_BATCH_MODES", json.dumps({dedicated[questions[0].id]: "outdated"})
+    )
+    with pytest.raises(
+        review_docs.ReviewError, match="Documentation needs updates"
+    ) as error:
+        review_attempt()
+    assert questions[0].id in str(error.value)
+    expected = {b["index"] for b in batches if b["scope"] != "tooling"}
+    assert {
+        _prompt_evidence(r["prompt"])["batch"]["index"] for r in new_records()
+    } == expected
+    monkeypatch.delenv("REVIEW_FAKE_BATCH_MODES")
+    review_attempt()
+    assert {
+        _prompt_evidence(r["prompt"])["batch"]["index"] for r in new_records()
+    } == expected
+
+    # A question verdict cannot clear its own obligation by naming a sibling.
+    monkeypatch.setenv(
+        "REVIEW_FAKE_VERDICTS",
+        json.dumps({owner: delegated, dedicated[questions[1].id]: delegated}),
+    )
+    with pytest.raises(
+        review_docs.ReviewError, match="malformed documentation verdict"
+    ):
+        review_attempt()
+    new_records()
 
 
 def test_prompt_limit_counts_unicode_characters_but_evidence_budget_counts_bytes(

@@ -5,10 +5,15 @@ from __future__ import annotations
 import ast
 import json
 import subprocess
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from tooling.presentations import DECK, PRESENTATION_PATHS, is_presentation_path
-from tooling.review_options import validate_review_options
+from tooling.review_options import (
+    RUNTIME_SOURCE_ROOTS,
+    ReviewQuestion,
+    validate_review_options,
+    validate_review_source_path,
+)
 from tooling.review_scope import source_context_for_path
 
 MAX_EVIDENCE_BYTES = 600_000
@@ -63,8 +68,8 @@ def _git(repo: Path, *args: str) -> str:
 
 
 def _relevant(path: str) -> bool:
-    candidate = Path(path)
-    if candidate.parts[0] in {"workspace", ".git", ".venv"}:
+    candidate = PurePosixPath(path)
+    if candidate.parts[0] in RUNTIME_SOURCE_ROOTS:
         return False
     return (
         # Registered presentation operations include nonstandard text formats,
@@ -240,7 +245,7 @@ def _presentation_context(
 
 
 def _exclusion_reason(path: str) -> str:
-    if Path(path).parts[0] in {"workspace", ".git", ".venv"}:
+    if PurePosixPath(path).parts[0] in RUNTIME_SOURCE_ROOTS:
         return "Runtime workspace or local environment content is excluded."
     return (
         "Outside the supported text evidence selection, "
@@ -268,8 +273,17 @@ def build_evidence(
     *,
     review_context: tuple[str, ...] = (),
     review_context_for: tuple[tuple[str, str], ...] = (),
+    review_questions: tuple[ReviewQuestion, ...] = (),
 ) -> str:
     """Read candidate blobs, never index or working-tree file contents."""
+    try:
+        validate_review_options(
+            review_context=review_context,
+            review_context_for=review_context_for,
+            review_questions=review_questions,
+        )
+    except RuntimeError as exc:
+        raise ReviewError(str(exc)) from exc
     base_tree = _git(repo, "rev-parse", "--verify", f"{base}^{{tree}}").strip()
     candidate_tree = _git(repo, "rev-parse", "--verify", f"{tree}^{{tree}}").strip()
     changed = _git(
@@ -284,24 +298,17 @@ def build_evidence(
     context = _presentation_context(
         repo, base_tree, candidate_tree, set(changed), entries, base_entries
     )
-    try:
-        validate_review_options(
-            review_context=review_context, review_context_for=review_context_for
-        )
-    except RuntimeError as exc:
-        raise ReviewError(str(exc)) from exc
-    all_context = set(review_context) | {path for _, path in review_context_for}
+    question_context = {path for item in review_questions for path in item.paths}
+    all_context = (
+        set(review_context)
+        | {path for _, path in review_context_for}
+        | question_context
+    )
     for path in all_context:
-        relative = Path(path)
-        if (
-            not path
-            or relative.is_absolute()
-            or ".." in relative.parts
-            or relative.as_posix() != path
-            or path not in entries
-            or relative.parts[0] in {"workspace", ".git", ".venv"}
-            or entries[path][:2] not in {("100644", "blob"), ("100755", "blob")}
-        ):
+        if path not in entries or entries[path][:2] not in {
+            ("100644", "blob"),
+            ("100755", "blob"),
+        }:
             raise ReviewError(
                 f"Additional review context must name a regular non-runtime file "
                 f"in the candidate Git tree: {path!r}"
@@ -348,17 +355,11 @@ def build_evidence(
             raise ReviewError(f"Registered changed source has no Git entry: {anchor}")
         paths = sorted(set(profile.required_paths))
         for path in paths:
-            relative = Path(path)
-            if (
-                not path
-                or relative.is_absolute()
-                or ".." in relative.parts
-                or relative.as_posix() != path
-                or relative.parts[0] in {"workspace", ".git", ".venv"}
-                or path not in source_entries
-                or source_entries[path][:2]
-                not in {("100644", "blob"), ("100755", "blob")}
-            ):
+            validate_review_source_path(path, error=ReviewError)
+            if path not in source_entries or source_entries[path][:2] not in {
+                ("100644", "blob"),
+                ("100755", "blob"),
+            }:
                 raise ReviewError(
                     f"Required source context for {anchor!r} must name a regular "
                     f"non-runtime file in the {version} Git tree: {path!r}"
@@ -424,6 +425,7 @@ def build_evidence(
         "base_source_files": base_source_files,
         "additional_context_paths": sorted(set(review_context)),
         "automatic_document_paths": sorted(docs),
+        "question_context_paths": sorted(question_context),
         "scoped_context_paths": {
             scope: sorted(
                 {path for target, path in review_context_for if target == scope}
