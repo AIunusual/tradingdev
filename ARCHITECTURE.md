@@ -391,8 +391,23 @@ QuantStats 提供報酬／風險統計，VectorBT 提供已平倉交易統計，
 測試也可直接注入 provider tuple。不是把 Maverick 套件當成 domain 基類。
 
 深度診斷應保留 provider／版本、證據、不可用原因與限制，先加入可重現的離線測試。
-目前 evidence 是具單位的數值指標；若需時間區段、交易索引或情境分類，應擴充正式
-證據模型並同步更新 HTML、工具 schema 與測試，而非把新事實藏在 LLM 文字中。
+`MetricEvidence` 除數值與單位外，另可攜帶具型別的 `DrawdownSegmentEvidence`：
+peak／trough／recovery 的 bar 索引與保存時間戳、起訖觀察期間與會計口徑、交易紀錄索引、
+可核對貢獻、殘差原因及 account history 缺失理由。`DiagnosticContext` 與
+`DiagnosticResult` 綁定 run／scope、manifest／dataset／source／config 身分、
+模式與算法版本；MCP 與 ReportService 共用同一個 `DiagnosticService` 實例與 provider tuple，
+替換 provider 時兩端同樣生效。
+
+`DrawdownContributionDiagnostics` 以固定規則選取有限個主要 peak-to-trough 區段
+（依金額降冪、同額取較早 peak，上限三段），只把起訖 bar 皆落在區間內的已平倉交易
+`net_pnl` 計入貢獻，且不再扣手續費；跨區段與未平倉交易只列為相關參考。其餘權益變化
+保留為殘差及原因，不湊成完整歸因。volume 模式只給累積損益口徑的金額，比例標為
+unavailable；缺乏 account history 的舊資料明確降級。這是會計／路徑描述，不是原因判定、
+改善證明或新回測授權；不加入 OHLCV、市場制度或因果分析。
+
+HTML 以獨立章節呈現這些型別欄位，並保留完整診斷 JSON；工具 schema 由共用結果型別產生，
+測試同時覆蓋 hand-checkable 區間、多段、未恢復、零交易、未平倉、跨區間、缺 ledger、
+錯誤來源與 volume 邊界。模板版本由 24 提升至 25；既有報告及研究封存不被改寫。
 行情型態／波動診斷若需要 OHLCV，須另以固定資料身分載入並驗證對齊後加入 context；
 目前 context 沒有承諾原始行情。資料不足回報 unavailable，不由 provider 隱式抓取行情或回測。
 規則或契約改變須更新 provider／報告版本；既有報告及封存保持原樣。

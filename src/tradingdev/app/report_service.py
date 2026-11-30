@@ -29,7 +29,7 @@ from tradingdev.adapters.storage.evaluation_series import EvaluationSeriesStore
 from tradingdev.adapters.storage.filesystem import WorkspacePaths
 from tradingdev.adapters.storage.sqlite import SQLiteStore, get_sqlite_store
 from tradingdev.app.contracts.reports import ReportAnalysis
-from tradingdev.app.diagnostic_service import DiagnosticService
+from tradingdev.app.diagnostic_service import DiagnosticService, diagnostic_context
 from tradingdev.app.report_comparison import load_report_comparison
 from tradingdev.app.report_ml import (
     MLReportError,
@@ -42,7 +42,7 @@ from tradingdev.app.trade_history_service import (
     LoadedHistoryRun,
     TradeHistoryService,
 )
-from tradingdev.domain.diagnostics import DiagnosticContext
+from tradingdev.domain.diagnostics import DiagnosticProvider  # noqa: TC001
 from tradingdev.domain.execution import ManifestError
 from tradingdev.domain.presentation.ledger import build_ledger
 from tradingdev.domain.presentation.reports import (
@@ -105,13 +105,21 @@ class ReportService:
         *,
         workspace: WorkspacePaths | None = None,
         store: SQLiteStore | None = None,
+        diagnostic_providers: tuple[DiagnosticProvider, ...] | None = None,
     ) -> None:
         self._workspace = workspace or WorkspacePaths()
         self._store = store or get_sqlite_store(self._workspace)
         self._history = TradeHistoryService(
             workspace=self._workspace, store=self._store
         )
-        self._diagnostics = DiagnosticService(self._history)
+        self._diagnostics = DiagnosticService(
+            self._history, providers=diagnostic_providers
+        )
+
+    @property
+    def diagnostics(self) -> DiagnosticService:
+        """The one provider composition shared by MCP queries and reports."""
+        return self._diagnostics
 
     def get_report_sections(self) -> dict[str, Any]:
         """Offer recipes without requiring their use or accepting raw HTML."""
@@ -498,9 +506,7 @@ class ReportService:
                 entry["diagnostics"] = [
                     result.model_dump(mode="json")
                     for result in self._diagnostics.diagnose(
-                        DiagnosticContext(
-                            scope, loaded.observations.scopes.get(scope_id)
-                        )
+                        diagnostic_context(loaded, scope_id)
                     )
                 ]
                 entry["definitions"] = {
