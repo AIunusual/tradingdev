@@ -877,13 +877,13 @@ review_question='{"question":"README 使用的 tradingdev-statistics 是否列�
 
 只跑 snapshot 的候選會檢查補件路徑的拼法及排除目錄。這條分流不讀取、核對或送審補件內容；PR 的主線簡報補驗仍會檢查這些路徑是否變動。若只要確認檔案存在、是一般可讀文字，可對當次候選執行 `--plan-only`。
 
-這類候選附具名題會在 snapshot 前停止。若題目是本次驗收條件，先不帶題目跑完候選檢查，再用其輸出的 base 與 tree 另做文件審查，兩項均須通過：
+這類候選附具名題會在 snapshot 前停止。若題目是本次驗收條件，先不帶題目跑完候選檢查，再從[備妥環境](#環境與常用命令)、支援具名題的開發 checkout 執行文件審查。將 `--repo` 指向持有當次 base 與 tree 的 Git repository，兩項均須通過：
 
 ```bash
-uv run --no-sync python -m tooling.review_docs --repo . --base BASE_SHA --tree TREE_SHA --review-question "$review_question"
+uv run --no-sync python -m tooling.review_docs --repo /path/to/candidate-repo --base BASE_SHA --tree TREE_SHA --review-question "$review_question"
 ```
 
-代入本次的完整 SHA、所有題目及補件。這條獨立命令每次實審各批，不讀寫候選的批次紀錄。若當次候選的 Git 物件只存在已清理的暫存目錄，取得當前 base、head 及共同歷史後，在乾淨的獨立 clone 執行 `git merge-tree --write-tree BASE_SHA HEAD_SHA`。輸出必須等於本次通過的 `TREE_SHA` 才可在同一個 clone 送審。若個人 Git 合併設定使結果不同，可用[候選工具](../tooling/git/candidates.py)的 `merge_candidate` 在專案的隔離設定下取得當前 tree，於其暫存 repository 核對、送審。若遠端任一版本已改變，重跑當前 PR 檢查。
+代入本次的完整 SHA、所有題目及補件。這條獨立命令每次實審各批，不讀寫候選的批次紀錄。若當次候選的 Git 物件只存在已清理的暫存目錄，取得當前 base、head 及共同歷史後，在乾淨的獨立 clone 執行 `git merge-tree --write-tree BASE_SHA HEAD_SHA`。輸出必須等於本次通過的 `TREE_SHA` 才可將該 clone 用作 `--repo`。若個人 Git 合併設定使結果不同，可用[候選工具](../tooling/git/candidates.py)的 `merge_candidate` 在專案的隔離設定下取得當前 tree，於暫存 repository 仍存在時，核對 tree 並從開發 checkout 用該路徑送審。若遠端任一版本已改變，重跑當前 PR 檢查。
 
 | 需要調整的項目 | 選項 |
 | --- | --- |
