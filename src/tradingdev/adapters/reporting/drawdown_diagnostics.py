@@ -84,14 +84,18 @@ class DrawdownContributionDiagnostics:
                 )
             )
         if not segments:
+            zero_unit = "pnl" if mode == "volume" else "fraction"
+
+            fraction_note = "；比例不適用" if mode == "volume" else ""
             findings.append(
                 DiagnosticFinding(
                     code="no_drawdown",
                     observation=(
-                        "保存的權益序列沒有低于前高的區段；有限零值不是資料不可用。"
+                        "保存的權益序列沒有低於前高的區段；"
+                        f"有限零值（{zero_unit}口徑）不是資料不可用{fraction_note}。"
                     ),
                     evidence=[
-                        MetricEvidence(metric="drawdown", value=0.0, unit="fraction")
+                        MetricEvidence(metric="drawdown", value=0.0, unit=zero_unit)
                     ],
                     suggested_check=(
                         "Zero measured drawdown in this saved window only; "

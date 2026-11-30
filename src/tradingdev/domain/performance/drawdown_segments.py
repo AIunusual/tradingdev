@@ -245,6 +245,16 @@ def drawdown_segments(
             )
         else:
             fraction = amount / peak
+        episode_end = recovery_bar if recovery_bar is not None else trough_bar
+        skipped = sum(
+            1
+            for bar in range(peak_bar, episode_end + 1)
+            if _finite(observations.equity_curve[bar]) is None
+        )
+        gap_bridged = skipped > 0
+        gap_reason = (
+            f"{skipped}_non_finite_equity_observations_bridged" if gap_bridged else None
+        )
         timestamp = observations.timestamps
         period = ObservationPeriod(
             start_bar_index=peak_bar,
@@ -280,6 +290,8 @@ def drawdown_segments(
                     equity_change=trough - peak,
                 ),
                 selection_rule=SELECTION_RULE,
+                gap_bridged=gap_bridged,
+                gap_reason=gap_reason,
             )
         )
     return segments

@@ -6,7 +6,7 @@ import asyncio
 import json
 import zipfile
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from mcp.server import MCPServer
@@ -43,10 +43,13 @@ from tradingdev.domain.presentation.reports import REPORT_TEMPLATE_VERSION
 from tradingdev.mcp.strict_server import StrictMCPServer
 from tradingdev.mcp.tools import history
 
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
 TIMESTAMPS = tuple(f"2024-01-{day:02d}T00:00:00Z" for day in range(1, 11))
 
 
-def _flat_accounts(equity: list[float]) -> list[AccountState]:
+def _flat_accounts(equity: Sequence[float | None]) -> list[AccountState]:
     """Cash-only bars: the whole observed equity change is cash, position is zero."""
     return [
         AccountState(
@@ -59,12 +62,13 @@ def _flat_accounts(equity: list[float]) -> list[AccountState]:
             equity=value,
             mark_price=100.0,
         )
-        for index, value in enumerate(equity)
+        for index, raw in enumerate(equity)
+        if (value := raw) is not None
     ]
 
 
 def _observations(
-    equity: list[float],
+    equity: Sequence[float | None],
     *,
     trades: list[dict[str, Any]] | None = None,
     accounts: bool = True,
@@ -382,6 +386,30 @@ def test_references_resolve_and_cost_not_double_counted() -> None:
     assert "net_pnl_includes_recorded_fees" in segment.attribution.cost_basis
     assert segment.attribution.attributed_pnl == pytest.approx(-8.0)
     assert segment.attribution.attributed_pnl != pytest.approx(-8.2)
+
+
+def test_non_finite_gap_is_bridged_and_reported() -> None:
+    equity: list[float | None] = [100.0, 110.0, None, 90.0, 115.0]
+    observations = _observations(equity, accounts=False)
+    result = DrawdownContributionDiagnostics().diagnose(_context(observations))
+    segment = _segment(result)
+    assert segment.peak.bar_index == 1
+    assert segment.trough.bar_index == 3
+    assert segment.recovery is not None and segment.recovery.bar_index == 4
+    assert segment.amount == pytest.approx(20.0)
+    assert segment.gap_bridged is True
+    assert "non_finite_equity_observations_bridged" in (segment.gap_reason or "")
+
+
+def test_volume_zero_drawdown_uses_pnl_unit_and_keeps_fraction_unavailable() -> None:
+    result = DrawdownContributionDiagnostics().diagnose(
+        _context(_observations([5.0, 5.0, 5.0], volume=True), mode="volume")
+    )
+    assert result.status == "evaluated"
+    finding = next(item for item in result.findings if item.code == "no_drawdown")
+    assert finding.evidence[0].value == pytest.approx(0.0)
+    assert finding.evidence[0].unit == "pnl"
+    assert "比例" in finding.observation
 
 
 @pytest.mark.parametrize("server_type", [MCPServer, StrictMCPServer])

@@ -80,6 +80,8 @@ class DrawdownSegmentEvidence(DiagnosticModel):
     recovery_bars: int | None = None
     attribution: AttributionEvidence
     selection_rule: str
+    gap_bridged: bool = False
+    gap_reason: str | None = None
 
 
 class DiagnosticDataIdentity(DiagnosticModel):

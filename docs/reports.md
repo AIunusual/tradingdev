@@ -450,7 +450,10 @@ the heuristic thresholds are never converted into a causal policy.
 
 The drawdown provider selects running-peak to next-recovery (or end-of-data)
 episodes, ranks them by absolute amount descending then earliest peak, and caps
-the response at three segments. Each segment carries typed peak/trough/recovery
+the response at three segments. Missing or non-finite equity values are skipped;
+a segment may therefore bridge an observation gap, which is flagged with
+`gap_bridged` and a `gap_reason`. Such an interval does not establish a
+continuous observed equity path. Each segment carries typed peak/trough/recovery
 bar references with saved timestamps, a closed observation period with an
 explicit accounting basis, and a bounded contribution block. Attribution sums
 only the net P&L of closed trades whose entry and exit bars are both inside the
@@ -463,8 +466,11 @@ When account history is present, the saved interval equity/cash/position changes
 are reported alongside the residual; legacy or volume-mode results state
 `account_history_unavailable` or `unsupported_volume_accounting`. Volume mode
 uses cumulative P&L basis and keeps the drawdown fraction unavailable rather
-than dividing by an unstable denominator. Zero measured drawdown stays a finite
-zero finding; absent or too-short equity produces `unavailable`, not zero.
+than dividing by an unstable denominator. When volume mode has no decline, the
+zero finding uses `unit="pnl"` and explicitly says the fraction is not
+applicable; a finite zero amount is still distinct from `unavailable`. In
+portfolio mode zero measured drawdown stays a finite zero finding with
+`unit="fraction"`; absent or too-short equity produces `unavailable`, not zero.
 At most eight related trade references are returned per segment.
 
 Each response retains provider/version, run/scope, saved data identity, algorithm
