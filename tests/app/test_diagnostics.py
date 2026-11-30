@@ -13,7 +13,7 @@ from tradingdev.adapters.storage.sqlite import SQLiteStore
 from tradingdev.app.diagnostic_service import DiagnosticService
 from tradingdev.app.report_service import ReportService
 from tradingdev.app.trade_history_service import TradeHistoryService
-from tradingdev.domain.diagnostics import DiagnosticContext
+from tradingdev.domain.diagnostics import DiagnosticContext, DiagnosticDataIdentity
 
 
 def analysis(run_id: str = "run", scope: str = "full") -> dict[str, Any]:
@@ -41,6 +41,30 @@ def test_upstream_drawdown_rule_boundary(value: float, triggered: bool) -> None:
     assert result.unavailable_rules["win_rate"] == "metric_unavailable"
     if triggered:
         assert result.findings[0].evidence[0].value == value
+
+
+def test_maverick_result_carries_saved_run_identity() -> None:
+    identity = DiagnosticDataIdentity(
+        manifest_hash=None,
+        dataset_id="saved-market-hash",
+        source_hash=None,
+        config_hash=None,
+        strategy_id="fixture",
+        mode="signal",
+        init_cash=100.0,
+        fees=0.0004,
+        slippage=0.0,
+        timeframe="1d",
+    )
+    result = MaverickDiagnostics().diagnose(
+        DiagnosticContext(
+            _scope(), None, run_id="run", scope="full", data_identity=identity
+        )
+    )
+    assert result.run_id == "run"
+    assert result.scope == "full"
+    assert result.algorithm_version == "da70d074-adapter-1"
+    assert result.data_identity == identity
 
 
 def test_missing_metrics_are_not_zero_and_volume_is_not_portfolio_return() -> None:

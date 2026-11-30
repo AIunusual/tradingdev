@@ -471,6 +471,8 @@ zero finding uses `unit="pnl"` and explicitly says the fraction is not
 applicable; a finite zero amount is still distinct from `unavailable`. In
 portfolio mode zero measured drawdown stays a finite zero finding with
 `unit="fraction"`; absent or too-short equity produces `unavailable`, not zero.
+A non-positive peak equity also keeps the fraction unavailable with reason
+`non_positive_peak_equity`; that finding reports the amount with `unit="pnl"`.
 At most eight related trade references are returned per segment.
 
 Each response retains provider/version, run/scope, saved data identity, algorithm

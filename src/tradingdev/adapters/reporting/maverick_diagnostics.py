@@ -150,4 +150,8 @@ class MaverickDiagnostics:
                 "robustness diagnosis. No finding does not imply a safe/good strategy.",
                 "Suggested experiments are untested and do not authorize execution.",
             ],
+            run_id=context.run_id,
+            scope=context.scope,
+            algorithm_version=VERSION,
+            data_identity=context.data_identity,
         )
