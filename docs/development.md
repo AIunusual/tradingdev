@@ -292,10 +292,7 @@ MCP 使用端則取得 `get_strategy_contract(section="configuration")`。讀者
 審查，但未知章節保守保留，拆檔本身不代表減少上下文。量測應分開報告文件閱讀量、
 審查輸入與產品 MCP；不把 bytes 當成 tokens。
 
-PR 文件 reviewer 無法自行開啟參照。審查需要的正式定義若未包含在原始證據中，
-以 `--review-context-for SCOPE:PATH` 補入同一候選 Git 版本的完整檔案；跨範圍問題
-使用 `cross_scope`。參照本身不證明內容正確，也不會自動載入來源；必要內容缺失時
-依 finding 補齊證據後重查，不為通過審查把 schema 重抄回文件。
+PR 文件 reviewer 無法自行開啟參照。審查缺少正式定義時，依 finding 將原文[補到實際需要的批次](#規劃證據與補充來源)後重查，避免把 schema 重抄回文件。
 
 交付文件、簡報或工具指引前，依[整體差異的計畫](#1-分階段提交並推送)選擇檢查。
 文件檢查不執行文件中的命令或驗證外部網址，也不代替語意與操作審閱。
@@ -796,8 +793,8 @@ PR snapshot 仍使用 PR 命令自己的期限。
 PR 與本機合併候選先按整體差異決定檢查範圍。文件複查只沿用審查責任與原文相同的通過紀錄。
 若 reviewer 身分（Codex 執行檔與版本、審查設定、工具及政策）有變或無法核實，所有批次重新送審。
 更改任一具名問題、它的來源或全域補件，都會使原有範圍批次重新送審。
-跨範圍批次、已轉交問題的批次和各題專批每次都重審。單題發現問題時，其他已獨立通過的範圍
-仍可沿用；逾時、回覆無效或清理未確認時，當次文件審查沒有可沿用紀錄。
+跨範圍批次、已轉交問題的範圍批次及各題專批每次都重審。即使某題有 finding 或後續候選檢查失敗，文件審查已獨立通過的範圍仍可能沿用。
+若文件審查本身逾時、回覆無效或清理未確認，當次沒有可沿用的文件審查紀錄。
 查看 `Reused batch` 得知沿用的來源，`Submitting` 列出本次實際送審量。
 隨後由[候選檢查](../tooling/git/candidates.py) 核對所需測試分流的最新紀錄：
 
@@ -828,11 +825,11 @@ daemon 身分／版本／資源及容器映像。Python 與 Node 套件核對已
 
 ### 檢查期間的主線更新
 
-若 PR 身分與 head 未變，且主線只更新與 PR 不重疊的已登錄簡報檔，工具可在新候選補做簡報檢查。
-若需重現原先的語意審查，請使用 `pr_base_refreshed` 的 `previous_base` 與 `reused_tree`。新的 base／head／tree 對應這次簡報補驗。請確認新增簡報差異的語意與必要視覺行為。
+PR 身分及 head 未變，且主線差異僅涉及與 PR 不重疊的[已登錄簡報檔](../tooling/presentations.py)（`PRESENTATION_PATHS`），且完整保留在新候選時，工具可補做簡報檢查。
+主線更新簡報素材、案例或設定，或 PR 本身涉及簡報或其工具，都須重跑 PR 檢查。符合補驗條件後，工具才比對新舊候選的變更與明示補件路徑。若重疊，會列出路徑並停止，即使候選原先無須模型審查也要重查。
 
-若 PR 本身涉及簡報或其工具，補驗不適用，須重新執行 PR 檢查。通過簡報補驗條件後，工具才比對新舊候選的變更與明示的補件路徑（含具名問題來源）。
-若有重疊，工具會列出受影響檔案並在補驗前停止。即使原先無須模型審查，仍須重跑 PR 檢查。
+`pr_base_refreshed` 的新 base／head／tree 對應簡報補驗，請確認新增差異的語意與視覺行為。
+原候選在臨時 repository 建立。要重現原語意審查，依[規劃範例](#規劃證據與補充來源)以 `previous_base` 和紀錄的 head 重建候選，核對所得 tree 等於 `reused_tree`，並沿用原審查選項。
 判定條件見[簡報變更分流](../tooling/git/change_scope.py)的 `presentation_only_advance` 與 [PR 檢查](../tooling/git/check_pr.py)的 `check_pr`。
 
 其他主線變更、改寫歷史或補驗期間再次變動均須重查。合併前仍要[核對即時遠端版本](#3-在-github-審閱並合併)。
@@ -855,7 +852,7 @@ TRADINGDEV_DOC_REVIEW_MODEL=gpt-6-luna ./scripts/check-pr.sh 27
 
 需要判斷模型容量或補上跨檔證據時，先用 `--plan-only` 查看固定版本的審查計畫。
 例如，要核對 README 的 `tradingdev-statistics` 指令是否已登錄，審閱者須同時讀到 README 和套件設定。
-在已有 PR 的 base 與 head 的 repository 執行下例，將 `origin/main` 與 `HEAD` 換成要檢查的兩個版本：
+在含有兩個提交的 repository 執行下例。要重現候選，先取得檢查紀錄中的 base 與 head SHA，分別代入 `origin/main` 與 `HEAD`：
 
 ```bash
 review_question='{"question":"README 使用的 tradingdev-statistics 是否列在套件命令登錄中？","paths":["README.md","pyproject.toml"]}'
@@ -865,35 +862,34 @@ review_tree=$(git merge-tree --write-tree "$review_base" HEAD) &&
     --base "$review_base" --tree "$review_tree" --plan-only --review-question "$review_question"
 ```
 
-計畫不呼叫模型。重現先前的 PR 或本機候選時，請核對 base、head 與合併候選 tree 均與當次紀錄相符。
-若只要規劃 HEAD 本身，可傳 `--tree HEAD`。確認計畫後，以相同問題執行候選檢查，例如
+重現時請核對 base、head 與所得 tree 均與紀錄相符。若只要規劃 HEAD 本身，可傳 `--tree HEAD`。
+`planned_not_reviewed` 表示已列出證據配置，模型尚未審查。確認計畫後，以相同選項執行候選檢查，例如
 `./scripts/check-pr.sh 27 --review-question "$review_question"`。選項也適用於[本機候選](#尚未建立-pr-的本機檢查)。
 
 | 規劃時要確認什麼？ | 如何判讀與處理 |
 | --- | --- |
-| 誰負責、原文夠嗎？ | 看 `path_owners` 與各批的檔案和 `document_sections`。同一範圍分成多批時，各批仍可能需要該範圍共用的背景。缺少必要原文時，補到要用它的批次。 |
-| 每一題能獨立作答嗎？ | 對照 `review_questions` 與 `batches`。專批只收到該題與全域補件的候選檔案全文；其他範圍專用或舊版檔案不會自動帶入。已刪除的檔案可出現在 diff，但無法作為候選全文附加。 |
-| 送審量是否合適？ | 看各批及總計的 prompt 大小。`evidence_utf8_bytes` 是不重複的原文大小；實際送審量還包括重複原文與指引。輸出以 UTF-8 bytes 和字元計量，估算模型容量時須另計 tokens 並預留輸出空間。 |
+| 誰負責、需要的原文有列入嗎？ | 以 `path_owners` 查負責範圍，`source_contexts` 查已登錄來源及 Git 版本，再核對各批的檔案清單與章節範圍。計畫只列證據身分及範圍，送審時才交付原文。 |
+| 哪一題缺證？ | 用轉交或失敗訊息的 ID 對照 `review_questions` 的題文、路徑及 `batches`。專批只取得該題與全域補件的候選全文。刪除可在 diff 中查核，範圍批次可取得已登錄的 base 原文，專批無法附加舊版全文。 |
+| 超量的來源是什麼？ | 比較完整 diff、不重複原文、重複交付及封裝的大小，判斷要縮減哪部分。計畫以 UTF-8 bytes 和字元計量，模型另計 tokens 且須預留輸出。執行時以 `Submitting` 看實際送審量。 |
 
-每題列出一起判斷所需的全部路徑。補件須是候選 Git tree 中已追蹤的一般 UTF-8 檔案，使用 repository
-相對路徑；工作區資料與符號連結不可當作補件。明選已變更的檔案時，它也會納入一般審查及差異。
-可重複指定不同題目，同一題所需的路徑應合併；請將各題的 JSON 各自以一個 shell 引數傳入。
+補件限[候選 Git tree 中的一般 UTF-8 文字檔](../tooling/review_evidence.py)，路徑須照 Git 原樣填寫（如 `README.md`，省略 `./`）。工作區資料及符號連結不可當作補件。
+已選取的符號連結變更只提供 Git 記錄的連結文字。若需讀取目標，請另列原始檔。指定的變更檔仍由原範圍審查。
+同一題合併為一個 JSON 引數，題內路徑或欄位重複、題文去除首尾空白後重複，命令都會失敗。特殊檔名依 JSON 編碼，選項格式見[補件參數](../tooling/review_options.py)。
 
-有具名問題時，即使原本只需一批，也須做跨範圍審查，並為每題安排專批。這些批次各自帶有全部已選路徑的完整 diff。
-若容量不足，先移除重複或無關的補件。一般批次可分開背景章節，但須保留所分配的檔案與 diff；
-同一題的必要原文也要放得進單批。若仍超量，可拆成能獨立判斷的問題或縮小 PR。
-需要量測完整計畫時，可在 `--plan-only` 調高位元組預算。實際送審前須核實模型容量；每批另受[固定字元上限](../tooling/review_docs.py)限制。
+指定具名問題或 `cross_scope` 補件時，即使原本只需一批也要跨範圍審查。每個跨範圍批次及專批都帶有完整的已選路徑 diff。
+範圍批次可拆分背景章節，須保留分配給該批的檔案與 diff。拆題只能減少各題專用原文，還可能增加總量。若共用 diff 或全域補件已超量，請縮小變更、移除無關補件，或核實模型容量後調高位元組預算。
+超限會在模型呼叫前停止。量測時可在 `--plan-only` 調高位元組預算，規劃和送審仍受[單批字元上限](../tooling/review_docs.py)限制。
 
-一般批次仍須回報已發現的問題。只有 reviewer 判斷缺少原文且恰好對應已指定的問題時才能轉交。
-每題均須實際通過。收到其他缺證回報時，按列出的路徑補件後重查；沿用情形見[測試證據與文件修正](#測試證據與文件修正)。
+範圍及跨範圍 reviewer 判斷缺證且題意精確相符時可轉交，已發現的問題仍須處理。收到轉交訊息時等待專批裁決，每題都須獨立通過。
+若專批缺證，將所需路徑加入該題的 `paths`，各批都需要的檔案則列入全域補件，再重查。
 
-若一般文件或簡報候選無須語意審查，附加具名問題會使 PR 或本機候選在 snapshot 前停止。
-先移除該選項重跑候選檢查。若仍需要專題審查，對同一版本執行上例的 Python 模組命令並去掉 `--plan-only`。
+無須語意審查的文件或簡報候選若附具名問題，會在 snapshot 前停止。移除該選項重跑候選檢查。
+若該題是交付條件，須對同一 base 與 tree 執行上例模組命令並去掉 `--plan-only`，取得實際通過的結論。上例的獨立命令實審所有批次，不讀寫可重用的文件審查紀錄，也不產生候選測試證據。
 
 | 需要調整的項目 | 選項 |
 | --- | --- |
 | 增加審查範圍 | 重複傳入 `--review-scope SCOPE`，列齊 `path_owners` 的原有範圍，再加入所需範圍。以 `uv run --no-sync python -m tooling.review_docs --list-scopes` 查詢可選範圍。 |
-| 補充原文 | 所有批次都需要時用 `--review-context PATH`；單一範圍用 `--review-context-for SCOPE:PATH`（跨範圍用 `cross_scope`）；一題專用的檔案用 `--review-question`。 |
+| 補充原文 | 全域用 `--review-context=PATH`（也適用於以 `-` 開頭的檔名），單一範圍用 `--review-context-for SCOPE:PATH`，跨範圍用 `cross_scope`。 |
 | 設定容量 | `--max-evidence-bytes`、`--max-prompt-bytes`、`--max-total-prompt-bytes` 分別限制不重複的原文、單批與總輸入量。 |
 | 設定期限 | 要設定文件審查各批共用的期限，候選命令用 `--documentation-timeout-seconds`，直接執行 `tooling.review_docs` 用 `--timeout-seconds`。`--snapshot-timeout-seconds` 只用於候選的品質／測試檢查。 |
 
@@ -905,7 +901,7 @@ review_tree=$(git merge-tree --write-tree "$review_base" HEAD) &&
 | 核對路徑責任與所需來源 | [review_scope.py](../tooling/review_scope.py) 的 `behavior_context_for_path`、`development_context_for_path`、`source_context_for_path`，提供行為、開發操作及必要來源的登錄。 |
 | 維護產品文件的章節責任 | [review_scope.py](../tooling/review_scope.py) 的 `behavior_context_for_section` 提供章節與需求／契約的對應；登錄與證據涵蓋測試見 [test_review_scope.py](../tests/tooling/test_review_scope.py)、[test_review_plan.py](../tests/tooling/test_review_plan.py)。 |
 | 追查簡報參照選取 | [review_evidence.py](../tooling/review_evidence.py) 的 `_presentation_context`、`_operation_definitions_only`、`automatic_document_paths`，判定何時需要編輯指南或完整簡報來源。 |
-| 追查容量及批次完整性 | [review_plan.py](../tooling/review_plan.py) 的 `_selected_evidence_size`、`build_review_plan`、`ReviewPlan.verify`，提供原文計量、批次規劃與完整性核對。 |
+| 追查容量及批次完整性 | [review_plan.py](../tooling/review_plan.py) 的 `_selected_evidence_size`、`build_review_plan`、`ReviewPlan.verify`，提供計畫的原文、重複量與封裝計量，以及批次規劃與完整性核對。 |
 
 ### 檢查失敗與程序清理
 
@@ -914,8 +910,7 @@ Codex 執行失敗時，先看批次身分、退出碼與錯誤摘要；診斷�
 不裁減審查證據。日誌可能包含服務回傳的敏感內容，分享前須檢查；工具不會自動發布。
 執行失敗或無效的審查回覆都不算通過，須排除原因後重查。
 
-退出碼 `86` 表示程序清理未確認，相關工作區會保留；依輸出定位未停止的程序與
-保留路徑，確認停止後才能清理。需要解析 JSON 診斷時，查看
+退出碼 `86` 表示程序清理未確認。保留完整 stderr，從 reviewer 與外層候選的診斷分別核對保留路徑，確認程序停止後才能清理。解析 JSON 診斷時，查看
 [ProcessCleanupError.payload](../tooling/process_guard.py) 的欄位定義；文字 `message`
 只供顯示。一般失敗或已確認停止的逾時仍會自動清理。
 
