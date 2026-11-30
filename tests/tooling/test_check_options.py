@@ -291,9 +291,18 @@ def test_cli_forwards_repeated_scope_and_literal_context_paths(
 def test_forwarded_option_like_context_paths_remain_literal_files() -> None:
     parser = argparse.ArgumentParser()
     add_review_arguments(parser)
-    contexts = ("--max-prompt-bytes", "-研究 $(literal); %.md", "docs/plain.md")
-    parsed = parser.parse_args(review_arguments(review_context=contexts))
+    contexts = (
+        "--max-prompt-bytes",
+        "-研究 $(literal); %.md",
+        r"docs/colon:literal\name[?]*.md",
+        "docs/tab\tand newline\n.md",
+    )
+    question = ReviewQuestion("Check these exact files.", contexts)
+    parsed = parser.parse_args(
+        review_arguments(review_context=contexts, review_questions=(question,))
+    )
     assert parsed.review_context == list(contexts)
+    assert parsed.review_question == [question]
     scoped = (
         ("tooling", "--max-prompt-bytes"),
         ("cross_scope", "-研究: $(literal); %.md"),
@@ -304,6 +313,26 @@ def test_forwarded_option_like_context_paths_remain_literal_files() -> None:
     assert parsed.max_prompt_bytes is None
     assert parsed.max_total_prompt_bytes is None
     assert parsed.review_scopes is None
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".",
+        "/src/file",
+        "src/./file",
+        "src//file",
+        "src/../file",
+        "src/file/",
+        "src/file\0",
+        "src/" + chr(0xD800),
+    ],
+)
+def test_review_sources_require_canonical_utf8_git_paths(path: str) -> None:
+    with pytest.raises(RuntimeError, match="Git path"):
+        review_arguments(review_context=(path,))
+    with pytest.raises(ValueError, match="Git path"):
+        ReviewQuestion("Check the source.", (path,))
 
 
 @pytest.mark.parametrize("entry", ["pr", "full", "verify"])

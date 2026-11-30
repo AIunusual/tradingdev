@@ -30,6 +30,9 @@ from tests.tooling.git_check_scenarios import (
     _source_state,
 )
 from tests.tooling.git_check_scenarios import (
+    lightweight_scenario as lightweight_scenario,
+)
+from tests.tooling.git_check_scenarios import (
     scenario as scenario,
 )
 
@@ -167,6 +170,35 @@ def test_presentation_refresh_checks_explicit_review_sources(
         assert reviewed == ["reviewed slides"]
         assert not snapshots
     _assert_cleaned(scenario)
+
+
+@pytest.mark.parametrize("lightweight_scenario", ["docs"], indirect=True)
+@pytest.mark.parametrize("scoped", [False, True], ids=["global", "scope"])
+def test_docs_candidate_rejects_aliased_refresh_source_before_any_snapshot(
+    lightweight_scenario: Scenario, monkeypatch: MonkeyPatch, scoped: bool
+) -> None:
+    slides = f"{presentations.DECK}/slides.md"
+    _advance_main(lightweight_scenario.source, {slides: "original slides"})
+    snapshots: list[str] = []
+
+    def snapshot(tree: str, profile: str, *, repo: Path, timeout_seconds: int) -> None:
+        snapshots.append(profile)
+        if profile == "docs":
+            assert _git(repo, "show", f"{tree}:{slides}") == "original slides"
+            _advance_main(lightweight_scenario.source, {slides: "new slides"})
+
+    monkeypatch.setattr(candidates, "check_snapshot", snapshot)
+    monkeypatch.setattr(check_pr, "check_snapshot", snapshot)
+    alias = f"./{slides}"
+    with pytest.raises(RuntimeError, match="canonical") as error:
+        check_pr.check_pr(
+            7,
+            review_context=() if scoped else (alias,),
+            review_context_for=(("general", alias),) if scoped else (),
+        )
+    assert alias in str(error.value)
+    assert not snapshots
+    assert not lightweight_scenario.temporary_paths
 
 
 @pytest.mark.parametrize(

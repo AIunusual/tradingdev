@@ -6,9 +6,35 @@ import argparse
 import hashlib
 import json
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import Any
 
 from tooling.review_scope import SCOPES
+
+RUNTIME_SOURCE_ROOTS = frozenset({"workspace", ".git", ".venv"})
+
+
+def validate_review_source_path(
+    path: str, *, error: type[Exception] = ValueError
+) -> None:
+    """Require the exact Git tree spelling without resolving a host filesystem path."""
+    name = PurePosixPath(path)
+    if (
+        not name.parts
+        or name.is_absolute()
+        or name.as_posix() != path
+        or ".." in name.parts
+        or "\0" in path
+        or name.parts[0] in RUNTIME_SOURCE_ROOTS
+    ):
+        raise error(
+            "Review source must name a regular non-runtime file in the candidate "
+            f"Git tree by its canonical repository-relative Git path: {path!r}"
+        )
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise error(f"Review source must have a UTF-8 Git path: {path!r}") from exc
 
 
 @dataclass(frozen=True)
@@ -28,6 +54,8 @@ class ReviewQuestion:
             or len(set(self.paths)) != len(self.paths)
         ):
             raise ValueError("Review question paths must be distinct nonempty files.")
+        for path in self.paths:
+            validate_review_source_path(path)
         object.__setattr__(self, "question", self.question.strip())
         object.__setattr__(self, "paths", tuple(sorted(self.paths)))
 
@@ -151,6 +179,8 @@ def validate_review_options(
         not isinstance(path, str) or not path for path in review_context
     ):
         raise RuntimeError("Review context must contain nonempty repository paths.")
+    for path in review_context:
+        validate_review_source_path(path, error=RuntimeError)
     if not isinstance(review_context_for, tuple):
         raise RuntimeError("Scoped review context must be a tuple of scope/path pairs.")
     for item in review_context_for:
@@ -162,6 +192,7 @@ def validate_review_options(
             or not item[1]
         ):
             raise RuntimeError("Scoped review context requires a known scope and path.")
+        validate_review_source_path(item[1], error=RuntimeError)
     if not isinstance(review_questions, tuple) or any(
         not isinstance(item, ReviewQuestion) for item in review_questions
     ):
