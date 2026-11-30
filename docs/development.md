@@ -796,7 +796,7 @@ PR 與本機候選依整體差異分流。文件複查可沿用審查責任、�
 
 `Reused batch` 列出本次沿用的批次與來源 tree。`Submitting` 是其餘待送批數與 bytes，完成情形以最後結果與批次診斷為準。
 有實質 finding 或外層候選稍後測試、版本核對、清理失敗時，須重查；其他已獨立通過且證據相符的範圍仍可沿用。
-正式審查開始規劃後，來源缺失或超量即可能使這次比較的舊紀錄失效。先用獨立 `--plan-only` 查證來源與容量可保留舊紀錄。文件審查任一批未取得有效裁決（例如服務失敗或逾時），或該階段清理未確認時，下次須重送全部批次。
+正式審查開始規劃後，來源缺失或超量即可能使這次比較的舊紀錄失效。先用獨立 `--plan-only` 查證來源與容量可保留舊紀錄。文件審查因服務失敗、逾時或批次清理問題未存下紀錄時，下次須重送全部批次；已存的紀錄可在重查時核對適用性。
 隨後由[候選檢查](../tooling/git/candidates.py) 核對所需測試分流的最新紀錄：
 
 - 測試輸入的路徑、Git blob 與 mode 全部相同，只有已登錄的一般文件改變時，
@@ -851,7 +851,7 @@ TRADINGDEV_DOC_REVIEW_MODEL=gpt-6-luna ./scripts/check-pr.sh 27
 
 ### 規劃證據與補充來源
 
-有語意審查的 PR 可用 `--review-question` 指定問題及必讀檔案。例如，要用 `pyproject.toml` 的 `[project.scripts]` 核對 README 中的命令與入口函式，請把兩檔列在同一題：
+有語意審查的 PR 可用 `--review-question` 指定問題及必讀檔案。例如，要用 `pyproject.toml` 的 `[project.scripts]` 核對 README 中的命令是否已登錄，請把兩檔列在同一題：
 
 ```bash
 review_question='{"question":"README 使用的 tradingdev-statistics 是否列在套件命令登錄中？","paths":["README.md","pyproject.toml"]}'
@@ -860,15 +860,22 @@ review_question='{"question":"README 使用的 tradingdev-statistics 是否列�
 
 [本機候選](#尚未建立-pr-的本機檢查)的 `full` 也接受相同選項。只估算目前分支內容時，在開發環境執行 `uv run --no-sync python -m tooling.review_docs --repo . --base origin/main --tree HEAD --plan-only`，加上所需題目或補件。
 
-重跑既有候選可用 `uv run --no-sync python -m tooling.git.gate full --base BASE_SHA --head HEAD_SHA`。若只需重做文件審查，在已設定開發環境、含有原提交及共同歷史的獨立 clone，用紀錄的完整 base、head 及 tree SHA 代換下例。沿用原工具、reviewer 設定、範圍、容量、全部題目與補件。合併衝突或 tree 不符時停止，回報未驗證。
+重現審查時，沿用原工具、reviewer 設定與原選項。以下 Bash 範例假設原審查只有上例一題。在 `options` 列入當時的範圍、補件、容量及所有題目（每題一個 `--review-question`）；無選項時用 `options=()`。用紀錄中的完整 base、head、tree SHA 代換。
+
+```bash
+options=(--review-question "$review_question")
+uv run --no-sync python -m tooling.git.gate full --base BASE_SHA --head HEAD_SHA "${options[@]}"
+```
+
+核對輸出的 tree。若只需重做文件審查，在已設定開發環境、含原提交及共同歷史的獨立 clone 使用同一組選項。衝突或 tree 不符即停止；若個人 Git 設定影響合併，可用[候選工具](../tooling/git/candidates.py)的 `merge_candidate` 在隔離環境重建，再於其暫存 repository 核對並送審。
 
 ```bash
 tree=$(git merge-tree --write-tree BASE_SHA HEAD_SHA) &&
   test "$tree" = TREE_SHA &&
-  uv run --no-sync python -m tooling.review_docs --repo . --base BASE_SHA --tree TREE_SHA --review-question "$review_question"
+  uv run --no-sync python -m tooling.review_docs --repo . --base BASE_SHA --tree TREE_SHA "${options[@]}"
 ```
 
-此命令會重做一般、跨範圍及具名題的完整文件審查，各批都可能影響結果。它略過候選 snapshot，也不沿用 PR 的批次紀錄。純規劃時才加 `--plan-only`。
+此命令執行完整文件審查。帶題目時，一般、跨範圍與專題批次均須通過。獨立命令略過 snapshot，也不沿用候選的批次紀錄。兩個入口的期限選項見下表。
 
 `--plan-only` 無須 Codex 登入，`planned_not_reviewed` 只表示證據配置完成。實審須有已登入且有額度的 Codex CLI，`Documentation review passed.` 表示文件審查通過，不列逐題分析。候選檢查另須退出碼為 0，並顯示 `PR checks passed` 或 `Candidate checks passed`。
 
@@ -878,7 +885,7 @@ tree=$(git merge-tree --write-tree BASE_SHA HEAD_SHA) &&
 | 哪一題需要補件？ | 以問題 ID 查 `review_questions`，只有批號時查 `batches`。轉交代表 reviewer 判斷缺證符合該題；工具核對 ID 及裁決格式，有其他 finding 時先回報失敗。請按診斷補件或修正。每題無論是否轉交都會實審，專批的 finding 會列出題目 ID，`Documentation review passed.` 表示所有題目均通過。 |
 | 為何超量？ | 先看超限批次的完整 diff、必要檔案及章節。計畫的 `evidence_utf8_bytes` 衡量唯一原文，`repeated_original_*` 與 `prompt_overhead_*` 分別衡量重複交付與封裝。`total_prompt_utf8_bytes` 是沿用前全部輸入量。bytes 與字元均非模型 tokens。 |
 
-每個獨立問題各傳一次 `--review-question`，同一問題的必讀檔案合列於一題。若某題缺少全文，將路徑補進原題的 `paths`；每批都需要的檔案用 `--review-context`。一般與跨範圍審查可見題文和路徑，也可能因 Markdown 差異提及範例命令而自動取得 `pyproject.toml`。專批所需的全文須由該題或全域補件提供。輸入格式見 [review_options.py](../tooling/review_options.py) 的 `ReviewQuestion` 與 `validate_review_options`。
+每個獨立問題各傳一次 `--review-question`，同一問題的必讀檔案合列於一題。若某題缺少全文，將路徑補進原題的 `paths`；每批都需要的檔案用 `--review-context`。一般與跨範圍審查可見題文和路徑，也可能因 Markdown 差異提及範例命令而自動取得 `pyproject.toml`。專批所需的全文須由該題或全域補件提供。輸入格式見 [review_options.py](../tooling/review_options.py) 的 `_parse_question`（CLI JSON）及 `validate_review_options`（跨題限制）。
 
 補件使用候選中的一般 UTF-8 文字檔。照 Git 原樣填寫路徑，例如 `README.md`；一般變更中的符號連結只提供連結文字，要查目標內容請補目標原檔。若明示補件不合資格，可改選能提供同一證據的檔案；若工具自動選入的變更有一側無法當作文字讀取，須修正或拆分該變更。必要來源與版本的選取規則見 [review_evidence.py](../tooling/review_evidence.py) 的 `build_evidence`。
 
@@ -890,7 +897,7 @@ tree=$(git merge-tree --write-tree BASE_SHA HEAD_SHA) &&
 
 | 需要調整的項目 | 選項 |
 | --- | --- |
-| 增加審查範圍 | 帶上原題及補件做規劃，再用 `--review-scope SCOPE` 列齊 `path_owners` 中的不同範圍，包括必要的簡報背景。`cross_scope` 用於補件。以 `uv run --no-sync python -m tooling.review_docs --list-scopes` 查詢可選範圍。 |
+| 增加審查範圍 | 先以原題與全域補件規劃，再用 `--review-scope SCOPE` 列齊 `path_owners` 的範圍。要對新範圍補件，須同時加入該範圍與補件，再核對最終計畫的 owner。`cross_scope` 用於補件。以 `uv run --no-sync python -m tooling.review_docs --list-scopes` 查詢可選範圍。 |
 | 補充原文 | 全域用 `--review-context=PATH`（可保留以 `-` 開頭的檔名），已選範圍或 `cross_scope` 用 `--review-context-for SCOPE:PATH`。一般範圍須先選入。 |
 | 設定容量 | `--max-evidence-bytes`、`--max-prompt-bytes`、`--max-total-prompt-bytes` 分別限制不重複的原文、單批與總輸入量。 |
 | 設定期限 | 要設定文件審查各批共用的期限，候選命令用 `--documentation-timeout-seconds`，直接執行 `tooling.review_docs` 用 `--timeout-seconds`。`--snapshot-timeout-seconds` 設定 snapshot 的外層期限，各工具仍有自己的期限。 |
