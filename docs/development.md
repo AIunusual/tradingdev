@@ -865,20 +865,20 @@ review_question='{"question":"README 使用的 tradingdev-statistics 是否列�
 若 tree 已清理，先取得原本的兩個提交及共同歷史（GitHub PR 可從完整 clone 執行 `git fetch origin refs/heads/main refs/pull/27/head`，代入實際分支與編號）。若分支已移動或改寫，請從仍保留原提交及共同歷史的 repository 重建。
 若只需重跑原候選，可在含有兩個提交的乾淨開發 checkout 執行 `uv run --no-sync python -m tooling.git.gate full --base BASE_SHA --head HEAD_SHA`，帶上適用於該分流的原選項。
 開發工具需要重建 tree 並單獨查證時，以[候選工具](../tooling/git/candidates.py)的 `merge_candidate(source, base_sha, head_sha)` 在隔離的 Git 環境重建候選；取得候選身分與暫存 repository 的用法見[本機候選入口](../tooling/git/gate.py)的 `check_full`。
-在其 context 內核對三個 SHA，以 `candidate.repository` 作為上例的 `--repo`。要實審就移除 `--plan-only` 並傳入原選項，完成後才離開 context。若無法取得相符候選，應回報該次仍未驗證。
+在其 context 內核對三個 SHA，以 `candidate.repository` 作為上例的 `--repo`。實審時移除 `--plan-only`，沿用範圍、原文、題目與容量選項。文件期限改用 `--timeout-seconds`，獨立命令略去 PR 和 snapshot 專用選項。查證結束後才離開 context。若無法取得相符候選，應回報該次仍未驗證。
 
 `--plan-only` 無須 Codex 登入，`planned_not_reviewed` 只表示證據配置完成。實審須有已登入且有額度的 Codex CLI，`Documentation review passed.` 表示文件審查通過，不列逐題分析。候選檢查另須退出碼為 0，並顯示 `PR checks passed` 或 `Candidate checks passed`。
 
 | 要確認什麼？ | 如何判讀與處理 |
 | --- | --- |
 | 誰負責、原文在哪一批？ | 用 `path_owners` 查範圍，`source_contexts` 查登錄來源及版本，再看目標批的檔案與章節清單。列在來源總表不保證該批取得全文；跨範圍需要時可補 `--review-context-for cross_scope:PATH`。同一範圍會共用其變更所需的行為、開發與需求契約背景。 |
-| 哪一題需要補件？ | 若只見批號，用 `batches` 查對應範圍或題目。出現轉交 ID 時，對照 `review_questions`，等該題的獨立裁決。只有 reviewer 判斷缺證精確對應該題、裁決有效且無 finding 時才顯示轉交。收到失敗診斷就依路徑與理由補件或修正；每題均須獨立通過。 |
+| 哪一題需要補件？ | 若只見批號，用 `batches` 查對應範圍或題目。出現轉交 ID 時，對照 `review_questions`，等該題的獨立裁決。這是 reviewer 對缺證與題目相符的判斷。工具只核對裁決格式及 ID 的登錄與唯一性；有效裁決沒有 finding 時才印出轉交。收到失敗診斷就依路徑與理由補件或修正；每題均須獨立通過。 |
 | 為何超量？ | 先看超限批次的完整 diff、必要檔案及章節。計畫的 `evidence_utf8_bytes` 衡量唯一原文，`repeated_original_*` 與 `prompt_overhead_*` 分別衡量重複交付與封裝。`total_prompt_utf8_bytes` 是沿用前全部輸入量。bytes 與字元均非模型 tokens。 |
 
 每題各傳一次 `--review-question`，以單一 JSON 引數列出題文及至少一個候選來源。範圍與跨範圍 reviewer 都會看到所有題文與路徑；各專批只取得本題路徑與全域補件的候選全文，不繼承其他批次的自動章節或 base 原文。請把判斷所需的候選契約及支援檔一併列入。
 同題內的路徑與欄位須唯一，題文去除首尾空白後也不能重複。特殊檔名依 JSON 編碼。格式與選項見 [review_options.py](../tooling/review_options.py) 的 `ReviewQuestion` 與 `add_review_arguments`。
 
-路徑依 Git 原樣填寫（如 `README.md`，省略 `./`）。語意審查與規劃時，補件須為候選 tree 中的一般 UTF-8 文字檔。明示補件不存在、為符號連結或不是文字時，可改選提供同一證據的文字來源。所有選入的變更檔都須能讀取兩側存在的文字版本，包含額外選入的檔案。自動選取的檔案若不符，須修正或拆分該變更。排除的頂層目錄見 [review_options.py](../tooling/review_options.py) 的 `RUNTIME_SOURCE_ROOTS`，自訂目錄仍可能納入已追蹤的檔案。已選變更中的連結只提供連結文字，須讀目標時另列原始檔。
+路徑依 Git 原樣填寫（如 `README.md`，省略 `./`）。語意審查與規劃時，明示補件與登錄的必讀來源都須是一般 UTF-8 文字檔。登錄來源若缺失、是符號連結或不是文字，規劃即停止；受查路徑已刪除時，以登錄的 base 版本核對。明示補件不存在、為符號連結或不是文字時，可改選提供同一證據的文字來源。所有選入的變更檔都須能讀取兩側存在的文字版本，包含額外選入的檔案。自動選取的檔案若不符，須修正或拆分該變更。排除的頂層目錄見 [review_options.py](../tooling/review_options.py) 的 `RUNTIME_SOURCE_ROOTS`，自訂目錄仍可能納入已追蹤的檔案。已選變更中的連結只提供連結文字，須讀目標時另列原始檔。
 未變更的補件提供全文；明示加入有變更的合資格檔案，也會將原未選取的檔案納入範圍與完整 diff。已選文字檔的完整刪除 diff 可用來核對其中的舊文。已刪路徑不能列為候選補件；若 diff 不足，可在計畫查哪些範圍收到登錄的 base 原文，或另查固定 base。這些原文只供各自的查證，不能代替專批本身缺少的證據。
 
 範圍審查有多批、指定具名問題或補給 `cross_scope` 時，會另做跨範圍審查。跨範圍與每題專批都帶有全部已選路徑的 diff。
@@ -913,7 +913,7 @@ Codex 執行失敗時，先看批次身分、退出碼與錯誤摘要；診斷�
 不裁減審查證據。日誌可能包含服務回傳的敏感內容，分享前須檢查；工具不會自動發布。
 執行失敗或無效的審查回覆都不算通過，須排除原因後重查。
 
-退出碼 `86` 表示程序清理未確認，整體檢查失敗。保留完整 stderr，依其中各層事件確認保留路徑及失敗階段。若無法辨別文件審查或後續 snapshot 哪一階段失敗，以重查時的[紀錄核對](#測試證據與文件修正)為準。確認程序停止後才能清理。解析 JSON 診斷時，查看
+退出碼 `86` 表示程序清理未確認，整體檢查失敗。保留該次 stdout 的階段標記及完整 stderr，核對各層清理事件與保留路徑。原始日誌不足時，失敗階段仍未確認。重查的[紀錄核對](#測試證據與文件修正)只說明哪些證據當時可沿用。確認程序停止後才能清理。解析 JSON 診斷時，查看
 [ProcessCleanupError.payload](../tooling/process_guard.py) 的欄位定義；文字 `message`
 只供顯示。一般失敗或已確認停止的逾時仍會自動清理。
 
