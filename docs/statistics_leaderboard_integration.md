@@ -64,7 +64,7 @@ idx = pd.date_range("2024-01-01", periods=3, freq="D", tz="UTC")
 aligned = align_returns(
     {
         "a": pd.Series([0.01, -0.02, 0.03], index=idx),
-        "b": pd.Series([0.00, -0.01, 0.02], index=idx[:2]),
+        "b": pd.Series([0.00, -0.01], index=idx[:2]),
     }
 )
 assert aligned.overlap == 2

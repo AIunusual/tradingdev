@@ -5,9 +5,13 @@ from __future__ import annotations
 import ast
 import re
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 import pytest
 from tooling.documentation import check_local_links
+
+if TYPE_CHECKING:
+    from tradingdev.domain.statistics.comparison import AlignedReturns
 
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE = ROOT / "src/tradingdev/domain/statistics/__init__.py"
@@ -132,6 +136,15 @@ def test_integration_examples_use_public_entries_and_synthetic_inputs() -> None:
     assert "align_returns" in example
     for private in ("pickle", ".pkl", "cache", "workspace", "open(", "sqlite"):
         assert private not in example, f"private input in example: {private}"
+
+
+def test_integration_examples_execute_and_report_insufficient_overlap() -> None:
+    namespace: dict[str, object] = {}
+    for block in _python_blocks(_read(INTEGRATION)):
+        exec(compile(block, "statistics_leaderboard_integration.md", "exec"), namespace)
+    aligned = cast("AlignedReturns", namespace["aligned"])
+    assert aligned.overlap == 2
+    assert aligned.sufficient is False
 
 
 def test_existing_contract_links_to_both_new_navigation_docs() -> None:
