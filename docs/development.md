@@ -795,7 +795,7 @@ PR 與本機候選依整體差異分流。文件複查可沿用審查責任、�
 範圍批次若轉交問題，該次不取得獨立紀錄；往後獨立通過即可沿用。
 
 `Reused batch` 列出本次沿用的批次與來源 tree。`Submitting` 是其餘待送批數與 bytes，完成情形以最後結果與批次診斷為準。
-有實質 finding 或外層候選稍後檢查、清理失敗時，仍須重查。工具會比對已保存的獨立通過紀錄。
+有實質 finding 或外層候選稍後測試、版本核對、清理失敗時，須重查；其他已獨立通過且證據相符的範圍仍可沿用。
 若文件審查本身逾時、回覆無效或清理未確認，下一次不能沿用這次比較的紀錄，包括本次曾顯示沿用的批次。
 隨後由[候選檢查](../tooling/git/candidates.py) 核對所需測試分流的最新紀錄：
 
@@ -830,7 +830,7 @@ daemon 身分／版本／資源及容器映像。Python 與 Node 套件核對已
 主線更新其他素材、案例或設定，或 PR 本身涉及簡報、建置工具或相關設定，都須重跑。符合補驗條件後，工具才比對新舊候選的淨變更與補件路徑，包含全域 `--review-context`、各範圍的 `--review-context-for` 及各題 `paths`。命中時會列出路徑並停止，原先只跑 snapshot 的候選也須重查。
 
 `pr_base_refreshed` 的新 base／head／tree 對應簡報補驗，請確認新增差異的語意與視覺行為。
-原候選在臨時 repository 建立。要重現原語意審查，依[規劃範例](#規劃證據與補充來源)以 `previous_base` 和紀錄的 head 重建候選，核對所得 tree 等於 `reused_tree`，並使用原工具版本、reviewer 設定及審查選項。
+要重現補驗前的文件審查，依[規劃範例](#規劃證據與補充來源)用 `previous_base` 與紀錄的 head 重建候選。核對 tree 等於 `reused_tree` 後，使用原工具版本、reviewer 設定與選項，去掉 `--plan-only` 執行。
 判定條件見[簡報變更分流](../tooling/git/change_scope.py)的 `presentation_only_advance` 與 [PR 檢查](../tooling/git/check_pr.py)的 `check_pr`。
 
 其他主線變更、改寫歷史或補驗期間再次變動均須重查。合併前仍要[核對即時遠端版本](#3-在-github-審閱並合併)。
@@ -873,13 +873,13 @@ git -C "$review_repo" fetch origin refs/heads/main refs/pull/27/head &&
     --base "$review_base" --tree "$review_tree" --plan-only --review-question "$review_question"
 ```
 
-讓 `--repo` 指向存放重建 tree 的 repository。若缺共同歷史，從完整 clone 取得，或在淺層 clone 加 `--unshallow` 重新 fetch。舊提交無法取得、合併衝突或 tree 不符時，無法重現該次候選。
-`--plan-only` 無須 Codex 登入。`planned_not_reviewed` 只表示證據配置完成。
+讓 `--repo` 指向存放重建 tree 的 repository。若缺共同歷史，從完整 clone 取得，或在淺層 clone 加 `--unshallow` 重新 fetch。若 tree 不符，可在乾淨 checkout 用 `uv run --no-sync python -m tooling.git.gate full --base "$review_base" --head "$review_head"` 與原先選項重查。此命令使用[正式候選的隔離 Git 環境](../tooling/git/candidates.py)（`merge_candidate`），可排除本機合併設定。取得不到原提交、合併衝突或 tree 仍不符時，請回報無法重現。
+`--plan-only` 無須 Codex 登入，`planned_not_reviewed` 只表示證據配置完成。實審需要已登入且有額度的 Codex CLI；`Documentation review passed.` 表示文件審查完成，不列逐題分析。候選還須退出碼為 0，並顯示 `PR checks passed` 或 `Candidate checks passed`。
 
 | 要確認什麼？ | 如何判讀與處理 |
 | --- | --- |
-| 誰負責、為何有這些章節？ | 以 `path_owners` 查負責範圍，用 `source_contexts` 查已登錄來源及版本，再看各批的檔案與章節清單。計畫列出的行為、開發操作及需求契約說明選取原因；同一範圍的多個批次可能共用這些章節。 |
-| 哪一題需要補件？ | 用問題 ID 查 `review_questions`；只有批號時查 `batches` 的範圍或題目。範圍與跨範圍 reviewer 可將相符的缺證轉交已登錄的題目。無論是否轉交，各題都須實審。整體成功顯示 `Documentation review passed.`，不另列逐題分析。 |
+| 誰負責、為何有這些章節？ | 以 `path_owners` 查負責範圍，用 `source_contexts` 查已登錄來源及版本，再看各批的檔案與章節清單。計畫列出的行為、開發操作及需求契約說明選取原因；同一範圍會一併選取其他變更已登錄的行為及開發操作章節，分開檔案仍會重送這些背景。 |
+| 哪一題需要補件？ | 用問題 ID 查 `review_questions`；只有批號時查 `batches` 的範圍或題目。若 reviewer 判斷缺證恰與已登錄題目相符，會列出轉交 ID，等該題裁決即可。其餘缺證依回報的路徑與理由補件重查；已發現的錯誤仍須修正。每題都會實審。 |
 | 為何超量？ | `total_prompt_utf8_bytes` 是沿用前的全部輸入量。單批超限時看錯誤摘要中的 diff、來源及封裝大小。要看整體重複量與封裝占用，請用可容納的預算產生計畫。計畫分別量測 bytes 和字元，模型容量另計 tokens 且須預留輸出。 |
 
 多題時，每題各傳一次 `--review-question`，以單一 JSON 引數列出題文和至少一個候選來源。每題的候選全文只取自該題的 `paths` 及全域補件。缺少原文時補進原題，其他題或一般批次需要全文時也要核對自己的選取清單。
@@ -891,7 +891,7 @@ git -C "$review_repo" fetch origin refs/heads/main refs/pull/27/head &&
 範圍審查有多批、指定具名問題或補給 `cross_scope` 時，會另做跨範圍審查。跨範圍與每題專批都帶有全部已選路徑的 diff。
 同一範圍可將不同變更檔分組；每組保留完整檔案與 diff。若再分送背景章節，該組的檔案、diff 與必要來源都會重送。跨範圍分批則重送全部已選 diff。
 每題的 diff、全域補件及該題原文須同批放得下。單組必要檔案、共用 diff 或全域補件本身超限時，須縮小受查變更或補件；若只超出單題專用原文，可依可獨立裁決的問題拆題，再核對總量。
-核實模型容量後可調整位元組預算。規劃與送審都受 [review_docs.py](../tooling/review_docs.py) 的固定字元上限 `MAX_PROMPT_CHARS` 限制，整份計畫在沿用紀錄及呼叫模型前都須符合上限。
+核實模型容量後可調整位元組預算。規劃與送審都逐批核對 [review_docs.py](../tooling/review_docs.py) 的固定字元上限 `MAX_PROMPT_CHARS`，並以 UTF-8 bytes 核對整份計畫；超限會在沿用紀錄或呼叫模型前停止。
 
 只跑 snapshot 的候選會檢查全域及範圍補件的路徑拼法，但不讀取檔案。要確認來源可讀，在同一候選上執行 `--plan-only`。
 這類候選附具名問題會在 snapshot 前停止。先移除具名選項完成候選檢查。若該題是交付條件，使用候選最後通過時印出的 base 與 tree，依上例重建並去掉 `--plan-only`，確認該版本實際通過。此獨立命令不讀寫候選的文件審查紀錄，也不產生測試證據。
@@ -920,7 +920,7 @@ Codex 執行失敗時，先看批次身分、退出碼與錯誤摘要；診斷�
 不裁減審查證據。日誌可能包含服務回傳的敏感內容，分享前須檢查；工具不會自動發布。
 執行失敗或無效的審查回覆都不算通過，須排除原因後重查。
 
-退出碼 `86` 表示程序清理未確認。保留完整 stderr。獨立審查看 reviewer 診斷；候選檢查的最外層可能僅列候選目錄，須合讀 reviewer 事件才能找齊保留路徑。確認程序停止後才能清理。解析 JSON 診斷時，查看
+退出碼 `86` 表示程序清理未確認。保留完整 stderr，核對其中實際出現的各層清理事件。若 reviewer 與外層候選都有診斷，須合讀兩者才能找齊保留路徑。確認程序停止後才能清理。解析 JSON 診斷時，查看
 [ProcessCleanupError.payload](../tooling/process_guard.py) 的欄位定義；文字 `message`
 只供顯示。一般失敗或已確認停止的逾時仍會自動清理。
 
