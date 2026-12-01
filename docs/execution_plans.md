@@ -167,8 +167,10 @@ execution engine's recorded fills or rejections; they are not a historical
 backtest and not performance evidence. Generation reuses the exact
 frame that passed the signal contract and runs the same engine, so the signal
 delay, open price, costs, stop behavior and rejection status are the production
-rules rather than a second simulator. Cases never download market data, train a
-model, call `fit`, or start a formal run.
+rules rather than a second simulator. For an optimization plan the example uses
+the base execution parameters captured from the request, not any searched
+candidate, so it is not evidence about a candidate. Cases never download market
+data, train a model, call `fit`, or start a formal run.
 
 Each case keeps 8–40 bars, at most two numeric indicator columns, and at most
 two windows per plan. The first window starts up to three bars before the first

@@ -178,8 +178,10 @@ creation and child publication share a run-ID submission lock, preventing collis
 between jobs and child runs. Lock files remain for concurrent waiters. Files and
 SQLite are not one transaction; complete verification and recovery rules are in
 [Performance Artifacts](performance_artifacts.md#performance-scopes-and-provenance).
-Artifact metadata differs by producer; resolve ownership through the registered
-artifact's run and the run's `job_id`, not a presumed universal metadata field.
+Artifact metadata differs by producer; resolve run-owned artifacts through the
+registered artifact's run and the run's `job_id`, not a presumed universal
+metadata field. Confirmation-case artifacts have no `run_id`; resolve them through
+the plan identity or the registration's `plan_id`/`plan_hash` metadata.
 
 Draft cleanup scans raw jobs, run references and all stored manifests, including
 orphans and failed/cancelled jobs. Ambiguous history blocks deletion. Lifecycle
