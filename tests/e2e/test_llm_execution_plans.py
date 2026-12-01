@@ -551,8 +551,17 @@ async def _direct_workflow(
     assert cases["success"], cases
     assert cases["status"] == "ready"
     assert cases["disclaimer"] == "假設示意，非歷史回測、非績效證據。"
-    assert cases["available"] is True, cases
-    assert cases["cases"] and cases["artifacts"]
+    if kind == "optimization":
+        # This fixture uses the bundled KD strategy; preparation does not run
+        # its signals, so the confirmation must explain why cases are absent
+        # and still proceed to approval.
+        assert cases["available"] is False, cases
+        assert cases["reason"] == "bundled_strategy_not_executed", cases
+        assert cases["cases"] == []
+    else:
+        assert cases["available"] is True, cases
+        assert cases["cases"] and cases["artifacts"]
+    assert cases["artifacts"]
     boundary = len(calls)
     confirmed = await call(
         "submit_execution_decision", plan_id=prepared["plan_id"], decision="approve"
