@@ -589,7 +589,9 @@ too many blocks or a gap leaving no training rows fail during formal execution.
 Schema validation cannot establish data-dependent coverage.
 
 Confirmation preparation checks code and configuration without loading historical
-data, building data-dependent folds, training or backtesting. The confirmation
+data, building data-dependent folds, training, or running a formal or historical
+backtest; eligible generated strategies may run the shared engine on the fixed
+synthetic frame for optional cases. The confirmation
 shows only the selected mode's effective settings. After approval, formal execution
 performs the complete pre-fold audit. Zero horizon is an audit opt-out, not proof
 that labels are safe. The audit checks row-window geometry, not arbitrary feature
