@@ -403,6 +403,18 @@ def test_minute_timeframe_is_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
     assert evidence.binding.fixture.timeframe == "30m"
 
 
+def test_indicators_are_saved_and_rendered() -> None:
+    manifest = _manifest()
+    frame = _frame([0, 1, 1, 1, 1, 1, 1, 1])
+    frame["sma"] = [100.0 + index for index in range(len(frame))]
+    evidence = build_case_evidence(manifest, frame)
+    assert evidence.available, evidence.unavailable
+    bar = evidence.cases[0].bars[3]
+    assert bar.indicators == {"sma": 103.0}
+    assert "sma=103" in render_case_text(evidence)
+    assert "sma=103" in render_case_html(evidence)
+
+
 def test_engine_failure_is_reported_instead_of_blocking(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -79,6 +79,15 @@ def _outcome_text(bar: CaseBar) -> str:
     return "—"
 
 
+def _indicator_text(bar: CaseBar) -> str:
+    if not bar.indicators:
+        return "—"
+    return " ".join(
+        f"{name}={'—' if value is None else _price(value)}"
+        for name, value in bar.indicators.items()
+    )
+
+
 def _header(evidence: CaseEvidence) -> list[str]:
     binding = evidence.binding
     fixture = binding.fixture
@@ -113,6 +122,16 @@ def _header(evidence: CaseEvidence) -> list[str]:
             if execution.position_size is not None
             else ""
         )
+        + (
+            f"，停損 {_percentage(execution.stop_loss)}"
+            if execution.stop_loss is not None
+            else ""
+        )
+        + (
+            f"，停利 {_percentage(execution.take_profit)}"
+            if execution.take_profit is not None
+            else ""
+        )
     )
     lines.append(f"案例算法版本：{evidence.binding.algorithm_version}")
     if evidence.stale:
@@ -127,7 +146,7 @@ def _case_text(case: SyntheticCase) -> list[str]:
     lines = [
         "",
         f"{case.case_id}：{case.label}",
-        "編號 | 時間 (UTC) | 開 | 高 | 低 | 收 | 訊號 | 目標持倉 "
+        "編號 | 時間 (UTC) | 開 | 高 | 低 | 收 | 指標 | 訊號 | 目標持倉 "
         "| 收盤後持倉 | 成交或拒絕",
     ]
     for offset, bar in enumerate(case.bars):
@@ -140,6 +159,7 @@ def _case_text(case: SyntheticCase) -> list[str]:
                     _price(bar.high),
                     _price(bar.low),
                     _price(bar.close),
+                    _indicator_text(bar),
                     _DIRECTION_TEXT[bar.signal],
                     _DIRECTION_TEXT[bar.target_position],
                     _DIRECTION_TEXT[bar.position_after],
@@ -210,6 +230,7 @@ def _bar_row(offset: int, bar: CaseBar) -> str:
         f"<td>{offset}</td><td>{escape(bar.timestamp)}</td>"
         f"<td>{_price(bar.open)}</td><td>{_price(bar.high)}</td>"
         f"<td>{_price(bar.low)}</td><td>{_price(bar.close)}</td>"
+        f"<td>{escape(_indicator_text(bar))}</td>"
         f"<td>{signal}</td><td>{target}</td><td>{position}</td>"
         f"<td>{outcome}</td></tr>"
     )
@@ -227,7 +248,8 @@ def _case_section(case: SyntheticCase) -> str:
     return (
         f"<section><h2>{escape(case.case_id)}：{escape(case.label)}</h2>"
         "<table><thead><tr><th>#</th><th>時間 (UTC)</th><th>開</th><th>高</th>"
-        "<th>低</th><th>收</th><th>訊號</th><th>目標持倉</th><th>收盤後持倉</th>"
+        "<th>低</th><th>收</th><th>指標</th><th>訊號</th><th>目標持倉</th>"
+        "<th>收盤後持倉</th>"
         f"<th>成交或拒絕</th></tr></thead><tbody>{rows}</tbody></table>"
         f"<p><strong>已顯示：</strong>{escape(behaviors)}</p>"
         f"<p><strong>未觸發：</strong>{escape(untriggered)}</p></section>"
@@ -273,6 +295,16 @@ def render_case_html(evidence: CaseEvidence) -> str:
         + (
             f"<tr><th>單次投入金額</th><td>{_price(execution.position_size)}</td></tr>"
             if execution.position_size is not None
+            else ""
+        )
+        + (
+            f"<tr><th>停損</th><td>{_percentage(execution.stop_loss)}</td></tr>"
+            if execution.stop_loss is not None
+            else ""
+        )
+        + (
+            f"<tr><th>停利</th><td>{_percentage(execution.take_profit)}</td></tr>"
+            if execution.take_profit is not None
             else ""
         )
         + "<tr><th>執行政策版本</th><td>"

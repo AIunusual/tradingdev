@@ -698,8 +698,9 @@ return 403; valid capabilities whose artifact is no longer available return 404.
 
 HTML opens inline with an opaque sandbox origin; its CSP permits embedded scripts
 and downloads but blocks network connections, forms and embedding by other pages.
-ZIP and JSON use attachment disposition. Responses use no-store, no-referrer and nosniff
-headers. These browser restrictions are not a sandbox for generated Python.
+ZIP, JSON and plain text use attachment disposition. Responses use no-store,
+no-referrer and nosniff headers. These browser restrictions are not a sandbox for
+generated Python.
 URL issuance returns metadata only to the MCP client, without file bytes in the
 tool response or model context. The subsequent HTTP GET returns the file bytes.
 
