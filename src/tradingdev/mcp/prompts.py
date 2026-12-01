@@ -76,8 +76,10 @@ Strategy development workflow
    - Optionally offer get_execution_plan_cases. It returns bounded synthetic
      cases: illustrations, not history or performance. Use the offline
      HTML/text/JSON descriptors only when the response includes them;
-     comparison and older plans may have none. Viewing never approves the plan.
-     If unavailable, state the reason and continue the normal review.
+     comparison and older plans may have none. Deliver each descriptor with
+     get_artifact_download(artifact_id, expected_sha256); without HTTP, use
+     get_artifact, verify bytes, and link only a readable copy, never a bare
+     path. Viewing never approves the plan; if unavailable, state the reason.
    - After delivery, quote confirmation_summary verbatim, preferably as a Markdown
      blockquote. Preserve every label, value, unit and train/test role; do not
      recalculate or shorten the execution assumptions needed for approval.
