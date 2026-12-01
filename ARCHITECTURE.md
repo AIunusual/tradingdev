@@ -352,7 +352,7 @@ HTML 的 ML 章節與回測證據分開呈現，不推定模型與 run 的來源
 | `domain/performance/artifacts.py`、`adapters/storage/performance.py` | 具型別的結果範圍、定義快照與觀察值保存／核驗 |
 | `domain/benchmark.py`、`app/benchmark_service.py` | 資產類別對應的固定基準、買進持有計算與基準行情取得；報告只讀已保存基準 |
 | `domain/statistics/plateau.py` | `trials_from_metrics` 將全部參數試驗列轉為網格與有效試驗，`plateau_summary` 比較最佳試驗與鄰域平台；獨立計算，不讀取 jobs／runs。`app/plateau_sources.py` 從完整保存集合核驗來源，`app/plateau_service.py` 共用計算與固定 artifact，MCP 提供分析及續讀；來源、缺值、容量與交付見[參數平臺契約](docs/parameter_plateau.md) |
-| [`domain/statistics/alignment.py`](src/tradingdev/domain/statistics/alignment.py) | `declared_cadence` 正規化保存的頻率，`infer_cadence` 從等距且遞增的時間戳辨識頻率。`align_masked_pair` 依 UTC 時間戳取交集，保留各側未配對、暖身與缺值原因，並檢查日頻或小時頻是否缺格或有格外觀察。 |
+| [`domain/statistics/alignment.py`](src/tradingdev/domain/statistics/alignment.py) | Python 呼叫端可明確使用 `align_masked_pair` 準備兩條序列。它依指定頻率（預設日頻）檢查首末共同 UTC 時刻間的日／小時格點，另以有效遮罩選出可用配對。頻率可由 `declared_cadence` 正規化或另以 `infer_cadence` 辨識。下列 bootstrap 入口仍用 `comparison.align_returns` 對齊有限值的共同標籤；需要辨識缺期時，先執行格點檢查。 |
 | `domain/statistics/comparison.py` | 對齊呼叫端提供的報酬序列，以 stationary bootstrap 提供配對統計量差值推論與各序列統計量的個別區間；公開入口為 `align_returns`、`difference_interval`、`difference_interval_outcome`、`interval_table` 與 `interval_table_outcome`。各入口的回傳契約、不可用結果、區塊長度、輸入邊界與解讀限制見 `domain/statistics/comparison.py` 的模組與函式 docstring。獨立計算，不讀取 runs，尚未接入績效發布或 MCP 查詢 |
 | `domain/statistics/benchmark.py` | 由呼叫端提供的價格序列產生買進持有報酬並對其做策略迴歸比較；公開入口為 `buy_and_hold_returns` 與 `compare_to_benchmark`，結果欄位型別為 `BenchmarkComparison`。屬研究用序列分析，與 `domain/benchmark.py` 的產品基準分屬不同職責。欄位定義、與產品基準的數值差異及解讀限制見 `domain/statistics/benchmark.py` 的模組與函式 docstring。獨立計算，尚未接入績效發布或 MCP 查詢 |
 | RunService／JobService | 摘要、探索與詳細查詢；摘要大小不決定保存哪些指標 |

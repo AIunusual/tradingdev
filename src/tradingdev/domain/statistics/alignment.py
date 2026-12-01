@@ -1,15 +1,10 @@
-"""Timestamp-preserving alignment of two saved observation series.
+"""Prepare caller-supplied timestamped observations for paired analysis.
 
-This module prepares paired inputs; it does not resample, impute, or invent
-observations. Both series keep their original UTC coordinates. A value that
-is missing (NaN/inf) stays at its coordinate and is classified as warm-up
-when it precedes that series' first valid observation, or as an interior gap
-otherwise. An entirely nonfinite side is marked empty_series at shared
-timestamps. One-sided timestamps identify the missing side. Only coordinates
-valid on both sides become a pair.
-
-Calendar audits support exact UTC daily and hourly grids. Other known
-frequencies can be compared for compatibility without qualifying for this audit.
+At shared UTC coordinates, each side's missing values are classified on its
+own full chronological series. Missing values before its first finite value
+are warm-up, later ones are gaps, and an entirely nonfinite side is empty.
+A one-sided coordinate records the other side's absence regardless of the
+value on the present side. Values and timestamps retain their original places.
 """
 
 from __future__ import annotations
@@ -47,7 +42,11 @@ class ExcludedObservation:
 
 @dataclass(frozen=True)
 class MaskedPairAlignment:
-    """The shared valid index plus the audit trail of everything removed."""
+    """Common timestamps, the joint finite-value mask, and per-side exclusions.
+
+    ``cadence_complete`` describes the shared timestamps. ``valid_mask`` selects
+    the usable pairs at those timestamps, which can have gaps on a complete grid.
+    """
 
     common: pd.DataFrame
     paired: pd.DataFrame
@@ -113,6 +112,14 @@ def align_masked_pair(
 
     Each coordinate must have a unique, timezone-aware timestamp. At shared
     coordinates, missing or nonfinite observations are recorded as exclusions.
+    The caller supplies the cadence (default ``1d``). Given at least two shared
+    timestamps, ``1d`` and ``1h`` audit the grid from the first shared coordinate
+    through the last, independently of value validity. Both grid construction
+    and the missing-coordinate list can grow with the full time span.
+    Extra off-grid coordinates make the grid incomplete and retain any finite
+    pair. The missing list can be empty when the audit is skipped or there
+    are extra coordinates without missing expected ones.
+
     Malformed input raises ``ValueError``. Converting an oversized integer to
     float64 can raise ``OverflowError``.
     """
@@ -216,7 +223,7 @@ def _fixed_cadence(nanoseconds: int) -> str:
 
 
 def declared_cadence(frequency: object) -> str:
-    """Normalize a saved bar frequency, retaining its calendar-month convention."""
+    """Normalize equivalent fixed durations and preserve calendar-month suffixes."""
     if not isinstance(frequency, str):
         return "unsupported"
     duration = bar_duration_ns(frequency)
@@ -226,7 +233,12 @@ def declared_cadence(frequency: object) -> str:
 
 
 def infer_cadence(index: pd.DatetimeIndex) -> str:
-    """Identify a strictly positive fixed interval on an observed UTC timeline."""
+    """Identify the observed spacing in at least two timezone-aware timestamps.
+
+    Missing, unordered, duplicate or unequally spaced timestamps give
+    ``unsupported``. Even perfectly regular observations may omit every other
+    point of a finer declared schedule.
+    """
     if len(index) < 2 or index.hasnans or index.tz is None:
         return "unsupported"
     # Subtract in Python integers so distant dates do not overflow int64.
