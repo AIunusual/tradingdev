@@ -157,9 +157,10 @@ to build bounded K-bar cases; viewing the saved cases is optional. Bundled and
 comparison plans do not generate cases. A strategy whose executable spec declares
 a required training model is withheld before cases; generated strategies declare
 `unknown` training requirement before approval, so cases never train or call
-`fit` and do not validate training-dependent behavior. A simulation or rendering
-failure leaves cases unavailable with an explicit reason while normal
-confirmation continues. Cases illustrate the strategy's signals, target positions
+`fit` and do not validate training-dependent behavior. A simulation failure, or
+a rendering failure where the unavailable notice can still be rendered, leaves
+cases unavailable with an explicit reason while normal confirmation continues;
+if that fallback render also fails, preparation is rejected. Cases illustrate the strategy's signals, target positions
 and the execution engine's recorded fills or rejections; they are not a
 historical backtest and not performance evidence. Generation reuses the exact
 frame that passed the signal contract and runs the same engine, so the signal
@@ -187,10 +188,11 @@ price; volume-mode cases do not record rejections. `拒絕` is the case display
 label, not the engine status, and it is never rendered as a buy or sell.
 Timestamps are explicit UTC.
 
-Evidence binds the manifest hash (strategy revision and effective parameters),
-the fixture identity (ID, rows, timeframe, start and a digest over the timestamp
-column and OHLCV), effective execution settings, the execution-policy version and
-the case-algorithm version in a binding hash. It is not part of `plan_hash`; `cases.json`, `cases.html` and
+Available-case evidence binds the manifest hash (strategy revision and effective
+parameters), the fixture identity (ID, rows, timeframe, start and a digest over
+the timestamp column and OHLCV), effective execution settings, the execution-policy
+version and the case-algorithm version in a binding hash. Unavailable-case evidence
+binds the execution settings and algorithm version but may have no fixture identity. It is not part of `plan_hash`; `cases.json`, `cases.html` and
 `cases.txt` are registered as `confirmation_cases`, `confirmation_cases_html` and
 `confirmation_cases_text`. Reads verify the canonical path, registered SHA-256,
 parsed binding and the current plan's manifest hash; a changed byte, partial
