@@ -26,8 +26,9 @@ does not change an existing plan. Binding rejection returns
 
 `PreflightService` performs offline preparation in a supervised child with a
 60-second default budget covering imports, configuration resolution, execution-mode
-and parameter binding checks, generated signal-contract checks, and manifest
-serialization. Process cleanup has its own deadline. The request contains only
+and parameter binding checks, generated signal-contract checks, optional simulation
+of the captured 240-row frame for cases, and manifest serialization. Process
+cleanup has its own deadline. The request contains only
 `kind` and `arguments`. MCP and the worker share research-bound request DTOs;
 `arguments.research` preserves explicit choices and always includes its `kind`.
 Omitted optional choices are not serialized as `null`. The worker resolves the
@@ -157,8 +158,9 @@ download market data, train a model, call `fit`, or start a formal run.
 
 Each case keeps at most 40 bars, at most two numeric indicator columns, and at
 most two windows per plan: one starting up to three bars before the first
-non-zero signal, plus the remaining final bars (up to 16) only when they are
-separate and contain a fill, rejection or open position. For signal-driven
+non-zero signal (or at the first bar when no signal exists), plus the remaining
+final bars (up to 16) only when they are separate and contain a fill, rejection
+or open position. For signal-driven
 orders, a signal at
 bar N is displayed at bar N and its fill at bar N+1's open. Stop exits, other
 engine-rule exits and the final liquidation keep the bar and price the engine

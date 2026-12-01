@@ -14,13 +14,10 @@ from tooling.context_budget import audit_environment, json_size, tool_context_re
 
 # Maintenance budgets, not model token limits or a client compatibility promise.
 BUDGETS = {
-    # Raised by 500 bytes for the optional synthetic-case review step: one
-    # behaviour line that keeps the offer read-only and non-performance.
+    # Instruction text, including the review workflow and tool-use guidance.
     "instructions": 11500,
     # Includes typed inputs for saved-grid creation and continuation. Detailed
     # score and evidence semantics live in the output schema and saved pages.
-    # Raised deliberately by 1,000 bytes for the optional synthetic-case reader:
-    # one read-only tool plus its output schema, with no new write surface.
     "model_tools": 84500,
     "initial_total": 95500,
     "strategy_section": 16000,
