@@ -363,16 +363,19 @@ QuantStats 提供報酬／風險統計，VectorBT 提供已平倉交易統計，
 或載入 pickle。Walk-forward 摘要是分折分布，最佳化區分 trial 與樣本外結果。
 完整取樣、年化、數值及比較限制見[績效產物契約](docs/performance_artifacts.md)。
 
-用時間戳核對兩筆觀察是否同時發生時，先為無時區的標籤指定實際來源時區，再呼叫 `align_masked_pair`。
-`declared_cadence` 可正規化宣告頻率，`infer_cadence` 只能辨識觀察到的間隔，可能漏掉更細的排程。
-只有指定 `1d`（預設）或 `1h` 且至少有兩個共同時刻，才從第一個共同 UTC 時刻起算固定格點，到最後一個共同時刻為止。
-`cadence_complete` 衡量這段格點是否恰好齊全；預定起訖、交易時段和每筆報酬的涵蓋期間須另依來源核實。
-完整格點與缺期清單的空間隨期間和格點密度增長。跳過稽核時缺期清單為空；有額外格外點時即使清單為空，格點仍不完整。
+做時間序列配對時，先為無時區標籤指定實際來源時區，再分期或對齊。
+[periods.py](src/tradingdev/domain/statistics/periods.py) 的 `to_utc_index` 將全無時區的輸入視為 UTC；
+`period_returns` 省略空期，以上一個有觀察的期末權益計算後續報酬，因此標籤相同的兩筆報酬仍可能涵蓋不同期間。
 
-只有共同時刻的兩側觀察皆為有限值，才進入有效配對。重抽樣前，呼叫端須用格點與 `valid_mask` 確認所選區段連續。
-Bootstrap 內部的 `comparison.align_returns` 拒絕非有限報酬後取標籤交集，允許日期索引全無時區，拒絕有、無時區混用，且不檢查格點。
-單側缺期在交集時消失；若只傳有效配對，任一側缺值的共同列也已移除。Bootstrap 依剩餘列位置抽樣，會將缺口兩端當成相鄰觀察。
-暖身、內部缺值與單側缺期的判定見 [alignment 模組說明](src/tradingdev/domain/statistics/alignment.py)，遮罩和計數見同檔的 `MaskedPairAlignment`。
+重抽樣前，呼叫端須依來源的交易日曆、預定區段及每筆報酬的起訖確認連續性。
+`align_masked_pair` 要求帶時區的 `DatetimeIndex`；`valid_mask` 標記兩側皆為有限值的共同時刻。
+對固定 UTC 日頻或時頻，`cadence_complete` 可輔助核對首末共同時刻之間的格點；月頻與交易所休市則須按來源排程判讀。
+`declared_cadence` 正規化宣告頻率，`infer_cadence` 只辨識觀察到的間隔，可能與真正排程不同。
+格點建構的範圍與配置成本、略過稽核及格外點的判讀，見 [alignment.py](src/tradingdev/domain/statistics/alignment.py) 的 `align_masked_pair` 與 `MaskedPairAlignment`；該模組開頭說明逐側排除的分類。
+
+Bootstrap 內部的 `comparison.align_returns` 拒絕非有限報酬後取標籤交集，不會稽核交易日曆。
+它允許各 `DatetimeIndex` 都沒有時區，混用帶時區與無時區的 `DatetimeIndex` 才觸發時區檢查。
+單側缺期會在交集時消失；若只傳有效配對，任一側缺值的共同列也已移除。依剩餘列位置重抽樣，會將缺口兩端當成相鄰觀察。
 
 需要從原始觀察值獨立計算時，`domain/statistics/periods.py` 提供 UTC 期間權益、
 損益及報酬序列，基準是首筆觀察值；`performance.summarize_performance` 接受權益、

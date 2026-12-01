@@ -48,6 +48,10 @@ class MaskedPairAlignment:
     the usable pairs at those timestamps, which can have gaps on a complete grid.
     ``gap_excluded`` counts interior and empty-series exclusions on shared
     coordinates per side; one-sided absences appear only in ``excluded``.
+    With fewer than two shared timestamps or an unsupported cadence, the grid
+    audit is skipped: ``cadence_complete`` is false and ``missing_timestamps``
+    is empty, regardless of the finite pairs. An audited grid with additional
+    off-grid timestamps can also be incomplete without any missing timestamp.
     """
 
     common: pd.DataFrame
@@ -114,8 +118,10 @@ def align_masked_pair(
 
     Each coordinate must have a unique, timezone-aware timestamp. If labels
     are naive, localize them to their actual source timezone first; alignment
-    converts aware labels to UTC. At shared coordinates, missing or nonfinite
-    observations are recorded as exclusions.
+    converts aware labels to UTC. Observations must be real numbers. Missing
+    values in numeric series and nonfinite observations are excluded at shared
+    coordinates. Booleans, strings (including numeric strings) and complex
+    observations raise ``ValueError`` for the entire input.
     The caller supplies the cadence (default ``1d``). Given at least two shared
     timestamps, ``1d`` and ``1h`` audit the grid from the first shared coordinate
     through the last, independently of value validity. Both grid construction
