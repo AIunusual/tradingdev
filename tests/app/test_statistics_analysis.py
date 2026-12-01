@@ -102,6 +102,7 @@ def _publish(
     settings: dict[str, Any] | None = None,
     optimization: bool = False,
     trial_count: int = 3,
+    trial_parameters: dict[str, dict[str, int]] | None = None,
     trial_settings: dict[str, dict[str, Any]] | None = None,
     summary: bool = False,
     trial_skip_days: dict[str, int] | None = None,
@@ -208,7 +209,7 @@ def _publish(
             {
                 "mode": mode,
                 "values": {"total_pnl": 30.0, "sharpe_ratio": 2.0},
-                "parameters": {"fast": fast},
+                "parameters": (trial_parameters or {}).get(name, {"fast": fast}),
                 "split": "train" if name.startswith("trial") else "test",
                 "trial_index": trial_index,
                 "metadata": {
@@ -499,16 +500,25 @@ def test_gap_is_not_compressed_into_adjacent_bootstrap_periods(
     assert response.inference.interval.unavailable.next_step
 
 
-@pytest.mark.parametrize("scope", [None, "test_summary"])
-def test_fold_summary_returns_only_scopes_with_saved_observations(
+@pytest.mark.parametrize(
+    ("scope", "reason"),
+    [
+        (None, "fold_summary_unsupported"),
+        ("test_summary", "fold_summary_unsupported"),
+        ("", "unknown_history_scope"),
+    ],
+)
+def test_refused_scope_returns_a_queryable_observation_scope(
     storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
     scope: str | None,
+    reason: str,
 ) -> None:
     workspace, store, service = storage
     _publish(workspace, store, summary=True)
     error = StatisticsQueryError.model_validate(service.analyze("run", scope))
-    assert error.code == "fold_summary_unsupported"
+    assert error.code == reason
     assert error.unavailable is not None
+    assert error.unavailable.source == f"run:{'default' if scope is None else scope}"
     assert "available_scopes" in error.unavailable.next_step
     assert "analyze_run_statistics" in error.unavailable.next_step
     assert error.available_scopes == ["full"]
@@ -516,6 +526,38 @@ def test_fold_summary_returns_only_scopes_with_saved_observations(
         service.analyze("run", error.available_scopes[0])
     )
     assert recovered.source.scope == "full" and recovered.summary.status == "available"
+
+
+def test_missing_run_directs_the_cli_reader_to_saved_run_ids(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    workspace, _, _ = storage
+    with pytest.raises(SystemExit) as stopped:
+        statistics_cli(["--workspace", str(workspace.root), "--run-id", "missing"])
+    error = StatisticsQueryError.model_validate_json(capsys.readouterr().out)
+    assert stopped.value.code == 1 and error.code == "run_not_found"
+    assert not error.available_scopes and error.unavailable is not None
+    assert "list_runs" in error.unavailable.next_step
+    assert "--workspace" in error.unavailable.next_step
+
+
+def test_unverified_research_directs_the_reader_to_the_original_evidence(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+) -> None:
+    workspace, store, service = storage
+    _publish(workspace, store)
+    store.create_artifact(
+        artifact_id="run:research_evidence",
+        run_id="run",
+        artifact_type="research_evidence",
+        path=workspace.runs / "run" / "missing-research.json",
+    )
+    error = StatisticsQueryError.model_validate(service.analyze("run"))
+    assert error.code == "research_evidence_invalid"
+    assert not error.available_scopes and error.unavailable is not None
+    assert "parent job" in error.unavailable.next_step
+    assert "another" in error.unavailable.next_step
 
 
 def test_corrupt_observation_artifact_is_not_reconstructed(
@@ -529,6 +571,7 @@ def test_corrupt_observation_artifact_is_not_reconstructed(
     assert error.success is False
     assert error.code == "performance_artifact_invalid"
     assert error.unavailable is not None and error.unavailable.source.startswith("run:")
+    assert "original" in error.unavailable.next_step
 
 
 def test_dsr_only_for_verified_selected_training_scope(
@@ -646,6 +689,37 @@ def test_single_trial_identifies_why_sharpe_dispersion_is_absent(
     assert code == "insufficient_trials"
     assert "two" in response.metric_guidance[code].next_step
     assert "trial/0/train" in response.metric_guidance[code].source
+
+
+def test_unverifiable_unselected_trial_only_blocks_dsr(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+) -> None:
+    workspace, store, service = storage
+    trial = "trial/0/train"
+    _publish(
+        workspace,
+        store,
+        optimization=True,
+        trial_parameters={trial: {"unknown_parameter": 10}},
+    )
+    result = StatisticsAnalysisResponse.model_validate(
+        service.analyze("run", "trial/1/train")
+    )
+    assert result.summary.status == result.breakeven.status == "available"
+    assert (
+        result.inference.interval.status == result.inference.psr.status == "available"
+    )
+    dsr = result.inference.dsr
+    assert dsr.result is None and dsr.unavailable is not None
+    assert dsr.unavailable.reason == "search_evidence_incomplete"
+    assert dsr.unavailable.detail is not None and trial in dsr.unavailable.detail
+    assert "parameters_unavailable" in dsr.unavailable.detail
+    assert "trial" in dsr.unavailable.next_step
+
+    error = StatisticsQueryError.model_validate(service.analyze("run", trial))
+    assert error.code == "parameters_unavailable"
+    assert error.scope == trial and error.unavailable is not None
+    assert "manifest" in error.unavailable.next_step
 
 
 def test_non_selected_trial_without_timestamps_makes_dsr_unavailable(
