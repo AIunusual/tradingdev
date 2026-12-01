@@ -13,10 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from filelock import FileLock
 
-from tradingdev.domain.confirmation_cases import (
-    MAX_CASE_BARS,
-    CaseEvidence,
-)
+from tradingdev.domain.confirmation_cases import CaseEvidence
 from tradingdev.domain.execution_plan import ExecutionPlan
 
 if TYPE_CHECKING:
@@ -214,10 +211,6 @@ class ExecutionPlanStore:
             (directory / "cases.json").read_text(encoding="utf-8")
         )
         evidence.verify_for_manifest(plan.manifest.manifest_hash)
-        if len(evidence.cases) > 2 or any(
-            len(case.bars) > MAX_CASE_BARS for case in evidence.cases
-        ):
-            raise ValueError("Saved synthetic case exceeds its evidence bound")
         return evidence, rows
 
     def get(self, plan_id: str) -> tuple[ExecutionPlan, dict[str, Any]]:

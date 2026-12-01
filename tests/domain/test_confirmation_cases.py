@@ -71,6 +71,8 @@ def test_long_entry_fills_on_the_next_open_with_slippage() -> None:
     assert fill.signal_bar_index == 2
     assert fill.price == pytest.approx(102.705)
     assert fill.reason == "signal"
+    assert fill.slippage_cost > 0
+    assert fill.slippage_cost == pytest.approx(abs(102.705 - 102.5) * fill.size)
     assert bars[3].position_after == 1
     assert "signal_fill_next_bar" in evidence.cases[0].behaviors
     assert "long_entry" in evidence.cases[0].behaviors
@@ -279,3 +281,139 @@ def test_html_and_text_are_offline_and_bounded() -> None:
     assert len(documents.text.encode()) <= MAX_CASE_TEXT_BYTES
     assert CASE_DISCLAIMER in documents.html
     assert CASE_DISCLAIMER in documents.text
+
+
+def test_volume_signal_as_position_exit_clears_the_position() -> None:
+    evidence = _evidence(
+        [0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        mode="volume",
+        position_size=200.0,
+        signal_as_position=True,
+    )
+    assert evidence.available, evidence.unavailable
+    bars = evidence.cases[0].bars
+    assert bars[3].position_after == 1
+    assert bars[4].position_after == 0
+    assert bars[4].fills[0].side == "sell"
+    assert "exit_to_flat" in evidence.cases[0].behaviors
+
+
+def test_case_models_reject_incoherent_rows() -> None:
+    from tradingdev.domain.confirmation_cases import (
+        CaseBar,
+        CaseFill,
+        CaseRejection,
+        SyntheticCase,
+    )
+
+    fill = CaseFill(
+        side="buy", price=1.0, size=1.0, fees=0.0, slippage_cost=0.0, reason="signal"
+    )
+    rejection = CaseRejection(reason="minsizenotreached", requested_price=1.0)
+    with pytest.raises(ValidationError, match="both fill and reject"):
+        CaseBar(
+            timestamp="2024-01-01T00:00:00Z",
+            open=1.0,
+            high=2.0,
+            low=0.5,
+            close=1.0,
+            signal=1,
+            target_position=1,
+            position_after=1,
+            fills=(fill,),
+            rejection=rejection,
+        )
+    with pytest.raises(ValidationError, match="indicator bound"):
+        CaseBar(
+            timestamp="2024-01-01T00:00:00Z",
+            open=1.0,
+            high=2.0,
+            low=0.5,
+            close=1.0,
+            signal=1,
+            target_position=1,
+            position_after=1,
+            indicators={"a": 1.0, "b": 2.0, "c": 3.0},
+        )
+    with pytest.raises(ValidationError, match="short and non-empty"):
+        CaseBar(
+            timestamp="2024-01-01T00:00:00Z",
+            open=1.0,
+            high=2.0,
+            low=0.5,
+            close=1.0,
+            signal=1,
+            target_position=1,
+            position_after=1,
+            indicators={"x" * 33: 1.0},
+        )
+
+    case = _evidence([0, 1, 1, 1, 1, 1, 1, 1]).cases[0]
+    payload = case.model_dump(mode="json")
+    duplicated = {**payload, "behaviors": [payload["behaviors"][0]] * 2}
+    with pytest.raises(ValidationError, match="distinct"):
+        SyntheticCase.model_validate(duplicated)
+    missing = {**payload, "untriggered": payload["untriggered"][1:]}
+    with pytest.raises(ValidationError, match="exactly once"):
+        SyntheticCase.model_validate(missing)
+    overlap = {
+        **payload,
+        "behaviors": payload["behaviors"] + [payload["untriggered"][0]],
+    }
+    with pytest.raises(ValidationError, match="both triggered and untriggered"):
+        SyntheticCase.model_validate(overlap)
+
+
+def test_case_evidence_rejects_incoherent_availability() -> None:
+    evidence = _evidence([0, 1, 1, 1, 1, 1, 1, 1])
+    payload = evidence.model_dump(mode="json")
+    with pytest.raises(ValidationError, match="either available or unavailable"):
+        CaseEvidence.model_validate(
+            {**payload, "unavailable": {"code": "training_required", "message": "x"}}
+        )
+    with pytest.raises(ValidationError, match="requires cases or an unavailable"):
+        CaseEvidence.model_validate({**payload, "cases": []})
+    with pytest.raises(ValidationError, match="fixed disclaimer"):
+        CaseEvidence.model_validate({**payload, "disclaimer": "not the fixed text"})
+    object.__setattr__(evidence.binding, "binding_hash", "0" * 64)
+    with pytest.raises(ValueError, match="binding changed"):
+        evidence.verify_for_manifest(evidence.binding.manifest_hash)
+
+
+def test_minute_timeframe_is_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+    manifest = _manifest()
+    rows = 12
+    close = [100.0 + index for index in range(rows)]
+    frame = pd.DataFrame(
+        {
+            "timestamp": pd.date_range(
+                "2024-01-01T00:00:00Z", periods=rows, freq="30min"
+            ),
+            "open": [value - 0.5 for value in close],
+            "high": [value + 1.0 for value in close],
+            "low": [value - 1.0 for value in close],
+            "close": close,
+            "volume": [1000.0] * rows,
+            "signal": [0, 1] + [1] * 10,
+        }
+    )
+    evidence = build_case_evidence(manifest, frame)
+    assert evidence.available, evidence.unavailable
+    assert evidence.binding.fixture is not None
+    assert evidence.binding.fixture.timeframe == "30m"
+
+
+def test_engine_failure_is_reported_instead_of_blocking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import tradingdev.domain.confirmation_cases as cases
+
+    def explode(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("synthetic engine failure")
+
+    monkeypatch.setattr(cases, "create_backtest_engine", explode)
+    evidence = build_case_evidence(_manifest(), _frame([0, 1, 1, 1, 1, 1, 1, 1]))
+    assert not evidence.available
+    assert evidence.unavailable is not None
+    assert evidence.unavailable.code == "case_simulation_failed"
+    assert "synthetic engine failure" in evidence.unavailable.message

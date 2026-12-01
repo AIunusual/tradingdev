@@ -720,3 +720,29 @@ def test_repeated_case_publication_cannot_overwrite_saved_bytes(
         for path in sorted(directory.glob("cases.*"))
     }
     assert after == saved
+
+
+def test_case_render_failure_degrades_to_an_explicit_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tradingdev.adapters.presentation.confirmation_cases import (
+        render_case_documents as real_render,
+    )
+
+    calls = {"count": 0}
+
+    def flaky(evidence: Any) -> Any:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise ValueError("rendered cases exceed the delivery limit")
+        return real_render(evidence)
+
+    monkeypatch.setattr(
+        "tradingdev.app.execution_plan_service.render_case_documents", flaky
+    )
+    context = plan_context(tmp_path, with_cases=True)
+    prepared = _prepare(context)
+    assert prepared.cases is not None
+    assert not prepared.cases.available
+    assert prepared.cases.reason == "case_publish_failed"
+    assert "delivery limit" in prepared.cases.message

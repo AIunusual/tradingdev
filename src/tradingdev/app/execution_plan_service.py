@@ -45,6 +45,7 @@ from tradingdev.domain.confirmation_cases import (
     CASE_DISCLAIMER,
     CaseAvailability,
     CaseEvidence,
+    comparison_case_availability,
     unavailable_case_evidence,
 )
 from tradingdev.domain.execution_plan import ExecutionPlan
@@ -392,23 +393,24 @@ class ExecutionPlanService:
         except (LookupError, OSError, ValueError, sqlite3.Error) as exc:
             return self._rejected(exc)
         if loaded is None:
-            reason = (
-                "comparison_plan"
-                if isinstance(plan.manifest, ComparisonManifest)
-                else "cases_not_saved"
-            )
+            if isinstance(plan.manifest, ComparisonManifest):
+                availability = comparison_case_availability()
+                return CaseResponse(
+                    plan_id=plan.plan_id,
+                    manifest_hash=plan.manifest.manifest_hash,
+                    status=record["state"],
+                    available=False,
+                    reason=availability.reason,
+                    message=availability.message,
+                    disclaimer=CASE_DISCLAIMER,
+                )
             return CaseResponse(
                 plan_id=plan.plan_id,
                 manifest_hash=plan.manifest.manifest_hash,
                 status=record["state"],
                 available=False,
-                reason=reason,
-                message=(
-                    "此計畫包含多組候選，第一版不提供合成案例；"
-                    "仍可閱讀確認單並繼續確認。"
-                    if reason == "comparison_plan"
-                    else "此計畫沒有保存的合成案例；仍可閱讀確認單並繼續確認。"
-                ),
+                reason="cases_not_saved",
+                message="此計畫沒有保存的合成案例；仍可閱讀確認單並繼續確認。",
                 disclaimer=CASE_DISCLAIMER,
             )
         evidence, rows = loaded
