@@ -672,9 +672,10 @@ current changes. Bundled strategies are Git-managed with `revision_id: null`.
 
 For formal execution, save research evidence, prepare the requested plan, present
 its summary and complete HTML, then wait for explicit user approval in a later
-turn before submission. Preparation executes generated code and, for eligible
-generated strategies, runs the shared engine on the captured synthetic frame even
-when cases are never viewed; it does not load market history, train, or run a
+turn before submission. Preparation executes generated code and, for an eligible
+single-execution plan using a generated strategy, runs the shared engine on the
+captured synthetic frame even when cases are never viewed; it does not load
+market history, train, or run a
 formal or historical backtest. Viewing optional cases is separate. The complete
 workflow, preflight
 coverage and failure recovery live in [Execution Plans](execution_plans.md).
