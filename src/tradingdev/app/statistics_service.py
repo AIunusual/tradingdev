@@ -75,11 +75,45 @@ _LIMITATIONS = (
     "invented for them.",
 )
 
+_RETRY_OBSERVATION_SCOPE = (
+    "Retry analyze_run_statistics for this run with a scope from "
+    "available_scopes (CLI: --scope). If none are listed, choose a run "
+    "with saved observations."
+)
 _NEXT = {
-    "fold_summary_unsupported": (
-        "Retry analyze_run_statistics for this run with a scope from "
-        "available_scopes (CLI: --scope). If none are listed, choose a run "
-        "with saved observations."
+    "run_not_found": (
+        "Check the selected workspace (CLI: --workspace). Use list_runs if "
+        "available, or ask the workspace operator for a saved run ID, then "
+        "retry with that ID (CLI: --run-id)."
+    ),
+    "fold_summary_unsupported": _RETRY_OBSERVATION_SCOPE,
+    "unknown_history_scope": _RETRY_OBSERVATION_SCOPE,
+    "performance_artifact_busy": (
+        "If this run is still publishing, wait and retry. If its publisher stopped, "
+        "choose a published run or ask the workspace operator to verify and recover "
+        "the interrupted publication."
+    ),
+    "performance_artifact_unavailable": (
+        "Choose a published run with both performance and observation artifacts, "
+        "or restore the missing original artifact and its registration from backup."
+    ),
+    "performance_artifact_invalid": (
+        "Check the performance or observation artifact named in the error. "
+        "Restore its matching original file and registration from backup, "
+        "or choose another verified run."
+    ),
+    "execution_manifest_invalid": (
+        "Check the original execution manifest against the run's recorded "
+        "manifest hash and any artifact registration, or choose another verified run."
+    ),
+    "research_evidence_invalid": (
+        "Check the saved research evidence against its parent job, run manifest "
+        "and scopes. Restore matching originals from backup, or choose another "
+        "verified run."
+    ),
+    "parameters_unavailable": (
+        "Choose a saved scope whose parameters can be verified against the "
+        "execution manifest, or select another verified run."
     ),
     "statistics_artifact_failed": (
         "Check the publication error and the file or registry it identifies. "
@@ -609,7 +643,14 @@ class StatisticsService:
         assert settings.risk_free_rate is not None
         trial_sharpes: list[float] = []
         for trial_id in trial_ids:
-            trial = self._history.select_scope(loaded, trial_id)
+            try:
+                trial = self._history.select_scope(loaded, trial_id)
+            except HistoryReadError as exc:
+                return _unavailable(
+                    "search_evidence_incomplete",
+                    source,
+                    f"{trial_id}: {exc.code}: {exc}",
+                ), None
             if _read_settings(trial) != settings:
                 return _unavailable("trial_basis_differs", source, trial_id), None
             observations = trial.observations
@@ -1027,7 +1068,7 @@ def _outcome(
 def _query_error(
     exc: HistoryReadError, run_id: str, scope: str | None
 ) -> dict[str, Any]:
-    problem = _unavailable(exc.code, f"{run_id}:{scope or 'default'}")
+    lookup_scope = "default" if scope is None else scope
     return {
         "success": False,
         "code": exc.code,
@@ -1035,5 +1076,5 @@ def _query_error(
         "run_id": run_id,
         "scope": scope,
         "available_scopes": list(exc.available_scopes),
-        "unavailable": problem,
+        "unavailable": _unavailable(exc.code, f"{run_id}:{lookup_scope}"),
     }
