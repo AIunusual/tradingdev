@@ -35,8 +35,10 @@ research against the selected strategy before capturing the manifest; it cannot
 inherit bundled example dates or silently change an optimization's requested
 period. MCP preparation no longer accepts the former flat market/date arguments,
 `minimum_history_bars` or `sample_bars`. It does not load cached or remote market
-data, run a backtest
-engine, train a model or serialize performance results.
+data, run a formal or historical backtest, train a model or serialize performance
+results. Optional synthetic cases may run the same engine on the fixed 240-row
+frame; that simulation is not a formal or historical run and produces no
+performance result.
 
 Generated strategies use the existing fixed 80- and 240-row synthetic fixtures
 with the captured base execution parameters. These check the returned DataFrame,

@@ -5,7 +5,7 @@
 ## FR-EXEC-001 準備與明確確認
 
 - **需求**：MCP 正式回測、固定比較、walk-forward 及最佳化須先固定設定、研究說明與離線檢查證據，交付白話摘要及完整確認文件，再等待後續明確同意。
-- **驗收**：準備不取得真實行情、不訓練、不執行回測，也不建立正式 job；適用的生成程式檢查使用合成資料；固定比較的每個候選（包含 bundled）均須通過兩組合成 fixture 檢查。最初請求、提問與沉默不是同意；拒絕不啟動，修改須重新準備及確認。直接回測 CLI 命令不採用對話確認，Codex 對話入口仍遵循 MCP 確認流程；獨立 ML 研究不適用此計畫流程。確認單交付：確認單以固定產物身分與雜湊供客戶端取得；HTTP 提供綁定該身分與雜湊的短效閱讀連結；無 HTTP 交付時由客戶端交付完整且經核對的副本，只呈現使用者可讀的閱讀連結，不附上不可存取的伺服器路徑。客戶端無法交付時須明示限制，不宣稱使用者可讀或請其核准未交付文件；讀取與傳輸不啟動工作，也不延長計畫期限。
+- **驗收**：準備不取得真實行情、不訓練、不執行正式或歷史回測，也不建立正式 job；適用的生成程式檢查與可選合成案例只在固定合成資料上使用同一套引擎；固定比較的每個候選（包含 bundled）均須通過兩組合成 fixture 檢查。最初請求、提問與沉默不是同意；拒絕不啟動，修改須重新準備及確認。直接回測 CLI 命令不採用對話確認，Codex 對話入口仍遵循 MCP 確認流程；獨立 ML 研究不適用此計畫流程。確認單交付：確認單以固定產物身分與雜湊供客戶端取得；HTTP 提供綁定該身分與雜湊的短效閱讀連結；無 HTTP 交付時由客戶端交付完整且經核對的副本，只呈現使用者可讀的閱讀連結，不附上不可存取的伺服器路徑。客戶端無法交付時須明示限制，不宣稱使用者可讀或請其核准未交付文件；讀取與傳輸不啟動工作，也不延長計畫期限。
 - **契約**：[執行計畫與確認](../execution_plans.md#execution-plans-and-confirmation-documents)、[研究說明保存與綁定](../run_artifacts.md#research-evidence-records)。
 - **驗證**：[preflight service](../../tests/app/test_preflight_service.py) 檢查離線邊界；[HTTP 確認單傳輸](../../tests/mcp/test_http_execution_confirmation.py) 檢查分頁與完整性；[短效閱讀連結](../../tests/mcp/test_artifact_downloads.py) 檢查實際 HTTP、失效與不啟動工作；[交付證據](../../tests/e2e/test_conversation_user.py) 拒絕不完整副本與失效原始連結；[真實模型確認流程](../../tests/e2e/test_llm_execution_plans.py) 及[遠端交付情境](../../tests/e2e/test_llm_research_delivery.py) 檢查跨回合互動與交付選擇，須另啟模型測試。
 
@@ -56,4 +56,4 @@
 - **需求**：確認頁可選擇觀看固定合成 K 棒案例，理解訊號、目標持倉與成交時機；未觀看仍可確認。案例不得取得歷史行情、重跑歷史策略、訓練模型或啟動正式回測，也不得改變計畫的批准狀態。
 - **驗收**：固定合成情境的測試須涵蓋多單、空單、反向翻倉、未平倉、無交易、拒單及訊號與成交相差一根，UTC 與滑價顯示正確；拒單只能標示拒絕，不得畫成買入。個別計畫的案例由該策略在固定測資上的實際訊號推導，須列出已觸發與未觸發的行為，不得把未觸發的行為說成已出現。內建策略不在確認前執行訊號，因此個別計畫不提供案例；需訓練的策略在沒有適用模型時同樣回報不可提供。案例須保存有限長度的 OHLC、指標、訊號、持倉與必要成交／拒單紀錄，並綁定策略 revision、有效參數、合成測資身分及算法版本；revision、參數或測資變更後，舊案例不得綁定新計畫，並發修改或過期結果不得覆蓋。可選案例的模擬或渲染失敗，或訓練依賴未滿足、資料不足時，須回報明確原因並保留正常確認流程，不以合成圖代替；必要的程式與訊號契約檢查失敗仍照原規則拒絕準備。案例檔案的寫入或註冊失敗屬於計畫發布失敗，與確認單本身相同，須拒絕準備。HTML 與文字表須可離線閱讀、有容量限制，且交付檔案不隨自動化暫存清理刪除。查看案例不等於批准；自然需求驗證須能選擇預覽、正確解讀限制並正常確認，不得把示意當成績效。
 - **契約**：[執行計畫與確認](../execution_plans.md#execution-plans-and-confirmation-documents)、[閱讀產物交付](../run_artifacts.md#reading-artifact-delivery)。
-- **驗證**：[固定合成情境](../../tests/domain/test_confirmation_cases.py)、[確認頁與計畫狀態](../../tests/app/test_execution_plan_service.py)、[MCP 可選入口](../../tests/mcp/test_execution_plans.py)、[交付位元組](../../tests/app/test_artifact_delivery.py)。
+- **驗證**：[固定合成情境](../../tests/domain/test_confirmation_cases.py)、[確認頁與計畫狀態](../../tests/app/test_execution_plan_service.py)、[MCP 可選入口](../../tests/mcp/test_execution_plans.py)、[交付位元組](../../tests/app/test_artifact_delivery.py)、[離線自然需求流程](../../tests/e2e/test_llm_execution_plans.py)（離線案例不呼叫模型；即時模型案例須另啟）。
