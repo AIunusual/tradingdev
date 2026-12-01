@@ -208,8 +208,9 @@ ExecutionPlanService 經 PreflightService 在受監督的子程序檢查程式�
 修改需重新準備、檢查與確認。最初請求、提問或沉默不構成同意。
 
 `domain.confirmation_cases` 在既有 240 根合成測資上以同一套回測引擎推導有限長度的
-示意案例；案例與計畫及測資身分綁定，存於計畫目錄，由 `get_execution_plan_cases`
-唯讀提供，查看不改變批准狀態。內容邊界、容量、失效與失敗語意見
+示意案例；可用案例綁定 manifest 與測資身分，不可用案例可沒有測資身分，同一 manifest
+的計畫可共用等效證據。案例存於計畫目錄，由 `get_execution_plan_cases` 唯讀提供，
+查看不改變批准狀態。內容邊界、容量、失效與失敗語意見
 [執行計畫契約](docs/execution_plans.md#execution-plans-and-confirmation-documents)與
 [產物交付契約](docs/run_artifacts.md#reading-artifact-delivery)。
 
