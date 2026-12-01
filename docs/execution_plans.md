@@ -70,14 +70,14 @@ in this evidence. A fixed comparison instead uses `ComparisonPreflightReceipt`
 schema 1, binding the bundle hash and ordered candidate IDs to individual schema 2
 receipts. Every comparison candidate has both synthetic fixtures, including bundled
 strategies; the standalone bundled preparation behavior above is unchanged.
-The confirmation explicitly states that data availability,
-actual folds, model training, execution costs and performance remain unverified
-until the user approves formal execution. Optional cases run the shared engine on
-the checked synthetic frame to show signals, target and post-bar positions, and
-fills or rejections (including engine exits); they exercise fee and slippage
-calculation on that frame only. Historical fills, costs and liquidity remain
-unverified. Data or execution failures may therefore
-occur after a successful preparation.
+The confirmation explicitly states that data availability, actual folds, model
+training, historical execution costs and performance remain unverified until the
+user approves formal execution. Optional cases run the shared engine on the
+checked synthetic frame to show signals, target and post-bar positions, and fills
+or rejections (including engine exits); they exercise fee and slippage calculation
+on that fixed frame only. Those calculations do not verify historical fills,
+costs or liquidity. Data or execution failures may therefore occur after a
+successful preparation.
 
 Temporary requests, responses and tool caches live in an independent directory,
 outside regular run history. The child's `TMPDIR`, `TMP` and `TEMP` also point
