@@ -72,7 +72,9 @@ receipts. Every comparison candidate has both synthetic fixtures, including bund
 strategies; the standalone bundled preparation behavior above is unchanged.
 The confirmation explicitly states that data availability,
 actual folds, model training, execution costs and performance remain unverified
-until the user approves formal execution. Data or execution failures may therefore
+until the user approves formal execution. Optional cases exercise fee and slippage
+mechanics only on the fixed synthetic frame; historical fills, costs and liquidity
+remain unverified. Data or execution failures may therefore
 occur after a successful preparation.
 
 Temporary requests, responses and tool caches live in an independent directory,
