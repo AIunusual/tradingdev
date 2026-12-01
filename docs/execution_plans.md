@@ -153,9 +153,12 @@ resources; publication rolls back its new directory on handled failure.
 
 **Optional synthetic cases.** For a single-execution plan using a generated
 strategy, preparation captures the checked 240-row synthetic frame and attempts
-to build bounded K-bar cases; viewing the saved cases is optional. Bundled,
-training-dependent and comparison plans do not generate cases. A simulation or
-rendering failure leaves cases unavailable with an explicit reason while normal
+to build bounded K-bar cases; viewing the saved cases is optional. Bundled and
+comparison plans do not generate cases. A strategy whose executable spec declares
+a required training model is withheld before cases; generated strategies declare
+`unknown` training requirement before approval, so cases never train or call
+`fit` and do not validate training-dependent behavior. A simulation or rendering
+failure leaves cases unavailable with an explicit reason while normal
 confirmation continues. Cases illustrate the strategy's signals, target positions
 and the execution engine's recorded fills or rejections; they are not a
 historical backtest and not performance evidence. Generation reuses the exact
