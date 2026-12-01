@@ -36,7 +36,8 @@ _FIXED_UNIT_NS = {
     "D": _DAY_NS,
 }
 _WEEK_UNITS = frozenset({"w", "wk", "W"})
-_COARSE_UNITS = frozenset({"w", "wk", "W", "mo", "M", "MS", "ME"})
+_MONTH_UNITS = frozenset({"mo", "M", "MS", "ME"})
+_COARSE_UNITS = _WEEK_UNITS | _MONTH_UNITS
 
 
 def _parse_frequency(frequency: str) -> tuple[int, str] | None:
@@ -68,6 +69,15 @@ def bar_duration_ns(frequency: str) -> int | None:
         return count * 7 * _DAY_NS
     unit_ns = _FIXED_UNIT_NS.get(unit)
     return None if unit_ns is None else count * unit_ns
+
+
+def calendar_month_frequency(frequency: str) -> str | None:
+    """Canonical count and original calendar convention for monthly bars."""
+    parsed = _parse_frequency(frequency)
+    if parsed is None or parsed[1] not in _MONTH_UNITS:
+        return None
+    count, unit = parsed
+    return f"{count}{unit}"
 
 
 def daily_observation_unavailable_reason(frequency: str) -> str | None:

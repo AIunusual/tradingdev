@@ -917,12 +917,14 @@ class TestPValueMatchesInterval:
         assert result is not None
         assert result.p_value == 0.0
 
-    def test_identical_series_give_one(self) -> None:
+    @pytest.mark.parametrize("reps", [2, 50])
+    def test_identical_series_give_one(self, reps: int) -> None:
         a = _daily(np.random.default_rng(33).normal(0.0, 0.01, 30))
 
-        result = difference_interval(a, a, np.mean, reps=50, seed=0)
+        result = difference_interval(a, a, np.mean, reps=reps, seed=0)
 
         assert result is not None
+        assert result.valid_reps == reps
         assert (result.lower, result.upper) == (0.0, 0.0)
         assert result.p_value == 1.0
 

@@ -352,6 +352,7 @@ HTML 的 ML 章節與回測證據分開呈現，不推定模型與 run 的來源
 | `domain/performance/artifacts.py`、`adapters/storage/performance.py` | 具型別的結果範圍、定義快照與觀察值保存／核驗 |
 | `domain/benchmark.py`、`app/benchmark_service.py` | 資產類別對應的固定基準、買進持有計算與基準行情取得；報告只讀已保存基準 |
 | `domain/statistics/plateau.py` | `trials_from_metrics` 將全部參數試驗列轉為網格與有效試驗，`plateau_summary` 比較最佳試驗與鄰域平台；獨立計算，不讀取 jobs／runs。`app/plateau_sources.py` 從完整保存集合核驗來源，`app/plateau_service.py` 共用計算與固定 artifact，MCP 提供分析及續讀；來源、缺值、容量與交付見[參數平臺契約](docs/parameter_plateau.md) |
+| [`domain/statistics/alignment.py`](src/tradingdev/domain/statistics/alignment.py) | Python 的 `align_masked_pair` 將兩條時間戳唯一、帶時區的序列轉為 UTC，取精確交集且不補值。`MaskedPairAlignment` 保留共同座標、逐側排除原因、有效配對遮罩與日曆稽核。 |
 | `domain/statistics/comparison.py` | 對齊呼叫端提供的報酬序列，以 stationary bootstrap 提供配對統計量差值推論與各序列統計量的個別區間；公開入口為 `align_returns`、`difference_interval`、`difference_interval_outcome`、`interval_table` 與 `interval_table_outcome`。各入口的回傳契約、不可用結果、區塊長度、輸入邊界與解讀限制見 `domain/statistics/comparison.py` 的模組與函式 docstring。獨立計算，不讀取 runs，尚未接入績效發布或 MCP 查詢 |
 | `domain/statistics/benchmark.py` | 由呼叫端提供的價格序列產生買進持有報酬並對其做策略迴歸比較；公開入口為 `buy_and_hold_returns` 與 `compare_to_benchmark`，結果欄位型別為 `BenchmarkComparison`。屬研究用序列分析，與 `domain/benchmark.py` 的產品基準分屬不同職責。欄位定義、與產品基準的數值差異及解讀限制見 `domain/statistics/benchmark.py` 的模組與函式 docstring。獨立計算，尚未接入績效發布或 MCP 查詢 |
 | RunService／JobService | 摘要、探索與詳細查詢；摘要大小不決定保存哪些指標 |
@@ -361,6 +362,20 @@ QuantStats 提供報酬／風險統計，VectorBT 提供已平倉交易統計，
 不可用值保留原因，不能以零代替。解讀使用當次保存的定義、單位與設定；詳細查詢不重跑策略
 或載入 pickle。Walk-forward 摘要是分折分布，最佳化區分 trial 與樣本外結果。
 完整取樣、年化、數值及比較限制見[績效產物契約](docs/performance_artifacts.md)。
+
+做時間序列配對時，先為無時區標籤指定實際來源時區，再分期或對齊。
+[periods.py](src/tradingdev/domain/statistics/periods.py) 的 `to_utc_index` 將全無時區的輸入視為 UTC；
+`period_returns` 省略空期，以上一個有觀察的期末權益計算後續報酬，因此標籤相同的兩筆報酬仍可能涵蓋不同期間。
+
+重抽樣前，呼叫端須依來源的交易日曆、預定區段及每筆報酬的起訖確認連續性。
+`align_masked_pair` 要求帶時區的 `DatetimeIndex`；`valid_mask` 標記兩側皆為有限值的共同時刻。
+對固定 UTC 日頻或時頻，`cadence_complete` 可輔助核對首末共同時刻之間的格點；月頻與交易所休市則須按來源排程判讀。
+`declared_cadence` 正規化宣告頻率，`infer_cadence` 只辨識觀察到的間隔，可能與真正排程不同。
+格點建構的範圍與配置成本、略過稽核及格外點的判讀，見 [alignment.py](src/tradingdev/domain/statistics/alignment.py) 的 `align_masked_pair` 與 `MaskedPairAlignment`；該模組開頭說明逐側排除的分類。
+
+Bootstrap 內部的 `comparison.align_returns` 拒絕非有限報酬後取標籤交集，不會稽核交易日曆。
+它允許各 `DatetimeIndex` 都沒有時區，混用帶時區與無時區的 `DatetimeIndex` 才觸發時區檢查。
+單側缺期會在交集時消失；若只傳有效配對，任一側缺值的共同列也已移除。依剩餘列位置重抽樣，會將缺口兩端當成相鄰觀察。
 
 需要從原始觀察值獨立計算時，`domain/statistics/periods.py` 提供 UTC 期間權益、
 損益及報酬序列，基準是首筆觀察值；`performance.summarize_performance` 接受權益、

@@ -329,10 +329,10 @@ def difference_interval_outcome(
     confidence`` in exact arithmetic, for any number of resamples.
     Floating-point rounding can affect comparisons near a zero bound.
     The p-value is zero when all draws are strictly on one side of zero.
-    With at least two valid draws, a p-value below
-    ``2 / (valid_reps - 1)`` only interpolates between the two most
-    extreme resamples on one side. Draw enough ``reps`` that the levels
-    of interest lie well above this range.
+    With at least two valid draws, a p-value satisfying
+    ``0 < p < min(1, 2 / (valid_reps - 1))`` uses only the two outermost
+    draws in one tail for interpolation. Draw enough ``reps`` that the
+    levels of interest lie well above this range.
 
     Returns an :class:`~tradingdev.domain.statistics.sharpe.IntervalUnavailable`
     when the overlap is below ``MIN_BOOTSTRAP_OBSERVATIONS``, the aligned
