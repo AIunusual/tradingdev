@@ -193,21 +193,24 @@ column and OHLCV), effective execution settings, the execution-policy version an
 the case-algorithm version in a binding hash. It is not part of `plan_hash`; `cases.json`, `cases.html` and
 `cases.txt` are registered as `confirmation_cases`, `confirmation_cases_html` and
 `confirmation_cases_text`. Reads verify the canonical path, registered SHA-256,
-parsed binding and the plan's manifest hash; a changed byte, partial registration
-or another plan's evidence is rejected instead of served. Publication uses
+parsed binding and the current plan's manifest hash; a changed byte, partial
+registration, a noncanonical path or evidence bound to a different manifest is
+rejected instead of served. The binding does not include a plan ID, so two plans
+with the same manifest can use equivalent case evidence. Publication uses
 exclusive creation, so a concurrent or repeated writer cannot overwrite saved
 cases. Files live in the plan directory, not in preflight temporary storage, and
 are not removed by automated temporary-file cleanup.
 
 Availability is explicit. Bundled strategies do not execute signals during
-preparation, training-dependent strategies have no applicable model before
-approval, fixed-comparison plans do not generate per-candidate cases, and optional
-case simulation or rendering failures all return a reason and the known execution
-rules while leaving the normal confirmation flow intact. A generated strategy
-whose required signal-contract check fails is still rejected during preparation as
-before; cases are optional evidence and never weaken that check. Writing or
-registering the case files is part of plan publication, so an I/O failure there
-fails preparation like the confirmation document itself. A plan never invents a
+preparation, strategies whose executable spec declares a required training model
+have no applicable model before approval, and fixed-comparison plans do not
+generate per-candidate cases. Case simulation failures, and rendering failures
+where the unavailable notice can still be rendered, return a reason and the known
+execution rules while leaving the normal confirmation flow intact. Failure to
+render that fallback notice, like writing or registering the case files, fails
+preparation. A generated strategy whose required signal-contract check fails is
+still rejected during preparation as before; cases are optional evidence and
+never weaken that check. A plan never invents a
 case to fill the gap. If the case algorithm changes later, saved cases remain
 readable as historical illustrations and are never bound to a new plan.
 `get_execution_plan_cases` computes `stale` from the saved algorithm version at
