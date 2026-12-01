@@ -101,6 +101,54 @@ def test_output_contract_validation_is_not_replaced_by_size_check(
         check_snapshot(candidate)
 
 
+@pytest.mark.parametrize(
+    ("section", "reason"),
+    [
+        ({"$ref": "external"}, "finite local reference"),
+        ({"$ref": "#/properties/section"}, "finite local reference"),
+        ({"enum": []}, "nonempty string enum"),
+    ],
+    ids=["external-reference", "cyclic-reference", "empty-enum"],
+)
+def test_unusable_section_schema_is_rejected(
+    candidate: ContractSnapshot, section: dict[str, object], reason: str
+) -> None:
+    contract = next(t for t in candidate.tools if t["name"] == "get_strategy_contract")
+    contract["inputSchema"]["properties"]["section"] = section
+    with pytest.raises(ValueError, match=reason):
+        check_snapshot(candidate)
+
+
+def test_duplicate_tool_registration_is_rejected(candidate: ContractSnapshot) -> None:
+    candidate.tools.append(candidate.tools[0])
+    with pytest.raises(ValueError, match="Duplicate registered tool"):
+        check_snapshot(candidate)
+
+
+def test_wrong_strategy_section_is_rejected(candidate: ContractSnapshot) -> None:
+    candidate.sections["core"]["section"] = "example"
+    with pytest.raises(ValueError, match="wrong section"):
+        check_snapshot(candidate)
+
+
+def test_wrong_indicator_is_rejected(candidate: ContractSnapshot) -> None:
+    candidate.indicators["rsi"]["content"]["selected"]["name"] = "macd"
+    with pytest.raises(ValueError, match="different indicator"):
+        check_snapshot(candidate)
+
+
+def test_missing_discovery_response_is_rejected(candidate: ContractSnapshot) -> None:
+    del candidate.discovery["get_metric_catalog"]
+    with pytest.raises(ValueError, match="Missing static discovery response"):
+        check_snapshot(candidate)
+
+
+def test_failed_discovery_response_is_rejected(candidate: ContractSnapshot) -> None:
+    candidate.discovery["get_metric_catalog"]["success"] = False
+    with pytest.raises(ValueError, match="discovery failed"):
+        check_snapshot(candidate)
+
+
 def test_growth_budget_counts_utf8_bytes_without_truncation(
     candidate: ContractSnapshot,
 ) -> None:
