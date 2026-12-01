@@ -180,8 +180,10 @@ engine-rule exits and the final liquidation keep the bar and price the engine
 recorded and are labelled by reason, not as next-open signal fills. A remaining
 position is closed at the final close. Fills
 record the side, the price the engine actually used (including slippage where the
-engine adjusts price), size, fees, slippage cost and reason. Rejections record the
-engine status and requested price and are never rendered as buys or sells.
+engine adjusts price), size, fees, slippage cost and reason. Every non-filled
+engine attempt, including `ignored`, is recorded in the rejection block with its
+original engine status and requested price; `拒絕` is the case display label, not
+the engine status, and it is never rendered as a buy or sell.
 Timestamps are explicit UTC.
 
 Evidence binds the manifest hash (strategy revision and effective parameters),
