@@ -151,14 +151,18 @@ reviewable documents. The HTML is registered as `execution_confirmation` under
 both saved file digests. File publication and SQLite updates are separate
 resources; publication rolls back its new directory on handled failure.
 
-**Optional synthetic cases.** A single-execution plan whose preparation ran the
-240-row synthetic fixture may also save bounded K-bar cases. They illustrate the
-strategy's signals, target positions and the execution engine's recorded fills or
-rejections; they are not a historical backtest and not performance evidence.
-Generation reuses the exact frame that passed the signal contract and runs the
-same engine, so the signal delay, open price, costs, stop behavior and rejection
-status are the production rules rather than a second simulator. Cases never
-download market data, train a model, call `fit`, or start a formal run.
+**Optional synthetic cases.** For a single-execution plan using a generated
+strategy, preparation captures the checked 240-row synthetic frame and attempts
+to build bounded K-bar cases; viewing the saved cases is optional. Bundled,
+training-dependent and comparison plans do not generate cases. A simulation or
+rendering failure leaves cases unavailable with an explicit reason while normal
+confirmation continues. Cases illustrate the strategy's signals, target positions
+and the execution engine's recorded fills or rejections; they are not a
+historical backtest and not performance evidence. Generation reuses the exact
+frame that passed the signal contract and runs the same engine, so the signal
+delay, open price, costs, stop behavior and rejection status are the production
+rules rather than a second simulator. Cases never download market data, train a
+model, call `fit`, or start a formal run.
 
 Each case keeps 8–40 bars, at most two numeric indicator columns, and at most
 two windows per plan: one starting up to three bars before the first non-zero
