@@ -182,11 +182,12 @@ are not removed by automated temporary-file cleanup.
 Availability is explicit. Bundled strategies do not execute signals during
 preparation, training-dependent strategies have no applicable model before
 approval, fixed-comparison plans do not generate per-candidate cases, and optional
-case simulation, rendering or publication failures all return a reason and the
-known execution rules while leaving the normal confirmation flow intact. A
-generated strategy whose required signal-contract check fails is still rejected
-during preparation as before; cases are optional evidence and never weaken that
-check. A plan never invents a
+case simulation or rendering failures all return a reason and the known execution
+rules while leaving the normal confirmation flow intact. A generated strategy
+whose required signal-contract check fails is still rejected during preparation as
+before; cases are optional evidence and never weaken that check. Writing or
+registering the case files is part of plan publication, so an I/O failure there
+fails preparation like the confirmation document itself. A plan never invents a
 case to fill the gap. If the case algorithm changes later, saved cases remain
 readable as historical illustrations but are marked stale and are never bound to a
 new plan.

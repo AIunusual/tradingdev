@@ -58,7 +58,7 @@ type CaseUnavailableCode = Literal[
     "synthetic_signals_unavailable",
     "insufficient_synthetic_bars",
     "case_simulation_failed",
-    "case_publish_failed",
+    "case_render_failed",
 ]
 
 CASE_BEHAVIORS: tuple[CaseBehavior, ...] = (

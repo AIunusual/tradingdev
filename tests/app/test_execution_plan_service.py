@@ -744,5 +744,5 @@ def test_case_render_failure_degrades_to_an_explicit_reason(
     prepared = _prepare(context)
     assert prepared.cases is not None
     assert not prepared.cases.available
-    assert prepared.cases.reason == "case_publish_failed"
+    assert prepared.cases.reason == "case_render_failed"
     assert "delivery limit" in prepared.cases.message

@@ -462,9 +462,9 @@ class ExecutionPlanService:
         except (OSError, ValueError) as exc:
             evidence = unavailable_case_evidence(
                 manifest,
-                code="case_publish_failed",
+                code="case_render_failed",
                 message=(
-                    "合成案例未保存，因此不提供；仍可閱讀設定與程式檢查結果"
+                    "合成案例無法產生交付內容，因此不提供；仍可閱讀設定與程式檢查結果"
                     f"並繼續確認。原因：{exc}"
                 ),
             )
