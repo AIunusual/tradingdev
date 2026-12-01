@@ -733,6 +733,12 @@ def _select_windows(series: _Series) -> list[tuple[int, int]]:
         return [(0, min(rows, MAX_CASE_BARS))]
     start = max(0, first - 3)
     end = min(rows, start + MAX_CASE_BARS)
+    if end - start < MIN_CASE_BARS:
+        # A signal near the fixture end leaves fewer bars than the case schema
+        # allows. Shift the window back instead of raising during publication;
+        # cases are optional and must not reject an otherwise valid plan.
+        start = max(0, rows - MIN_CASE_BARS)
+        end = rows
     windows = [(start, end)]
     final_start = max(end, rows - FINAL_CASE_BARS)
     if (

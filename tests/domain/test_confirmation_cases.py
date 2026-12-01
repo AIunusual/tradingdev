@@ -17,6 +17,7 @@ from tradingdev.domain.confirmation_cases import (
     CASE_ALGORITHM_VERSION,
     CASE_DISCLAIMER,
     MAX_CASE_BARS,
+    MIN_CASE_BARS,
     CaseEvidence,
     build_case_evidence,
     unavailable_case_evidence,
@@ -241,6 +242,21 @@ def test_insufficient_synthetic_bars_is_reported() -> None:
     assert evidence.unavailable is not None
     assert evidence.unavailable.code == "insufficient_synthetic_bars"
     assert "4" in evidence.unavailable.message
+
+
+def test_late_first_signal_still_produces_a_minimum_case_window() -> None:
+    # A first signal near the end of the fixture must not create a window
+    # shorter than SyntheticCase.bars allows; optional cases must degrade to
+    # an explicit reason, never fail preparation.
+    signals = [0] * 240
+    signals[238] = 1
+    evidence = _evidence(signals)
+    assert evidence.available, evidence.unavailable
+    assert evidence.cases
+    window = evidence.cases[0]
+    assert len(window.bars) >= MIN_CASE_BARS
+    assert window.window_start_index <= 238
+    assert window.window_start_index + len(window.bars) > 238
 
 
 def test_volume_reversal_keeps_both_same_bar_fills() -> None:
