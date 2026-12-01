@@ -195,8 +195,11 @@ before; cases are optional evidence and never weaken that check. Writing or
 registering the case files is part of plan publication, so an I/O failure there
 fails preparation like the confirmation document itself. A plan never invents a
 case to fill the gap. If the case algorithm changes later, saved cases remain
-readable as historical illustrations but are marked stale and are never bound to a
-new plan.
+readable as historical illustrations and are never bound to a new plan.
+`get_execution_plan_cases` computes `stale` from the saved algorithm version at
+read time. The saved HTML and text are immutable: they keep the stale notice that
+was present when they were generated, and a direct artifact link does not add a
+new notice after a later algorithm change.
 
 `get_execution_plan_cases(plan_id)` is read-only. It returns bounded case
 summaries and the three saved descriptors. A single-execution plan saves the
