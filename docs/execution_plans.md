@@ -155,9 +155,12 @@ download market data, train a model, call `fit`, or start a formal run.
 
 Each case keeps at most 40 bars, at most two numeric indicator columns, and at
 most two windows per plan: one starting three bars before the first non-zero
-signal, plus the final 16 bars only when that window is separate and contains a
-fill, rejection or open position. A signal at bar N is displayed at bar N and its
-fill at bar N+1's open; a remaining position is closed at the final close. Fills
+signal, plus the remaining final bars (up to 16) only when they are separate and
+contain a fill, rejection or open position. For signal-driven orders, a signal at
+bar N is displayed at bar N and its fill at bar N+1's open. Stop exits, other
+engine-rule exits and the final liquidation keep the bar and price the engine
+recorded and are labelled by reason, not as next-open signal fills. A remaining
+position is closed at the final close. Fills
 record the side, the price the engine actually used (including slippage where the
 engine adjusts price), size, fees, slippage cost and reason. Rejections record the
 engine status and requested price and are never rendered as buys or sells.
@@ -185,7 +188,9 @@ readable as historical illustrations but are marked stale and are never bound to
 new plan.
 
 `get_execution_plan_cases(plan_id)` is read-only. It returns bounded case
-summaries and the three artifact descriptors; it does not change approval state,
+summaries and, when case artifacts were saved, their three descriptors. Comparison
+plans, older plans without saved cases and unavailable evidence may return no
+descriptors. It does not change approval state,
 expiry or job state, and reading a case is not approval. Content is read through
 `get_artifact` paging or HTTP delivery with the descriptor's SHA-256. The fixed
 disclaimer `假設示意，非歷史回測、非績效證據。` appears in both HTML and text,

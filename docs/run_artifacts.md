@@ -43,7 +43,7 @@ result exists. Standard roots are resolved by
 | `.workers/<launch_token>/` | Supervisor startup, readiness, stop request and cleanup acknowledgement; see [worker identity](#job-state-and-worker-identity). |
 | `.workers/<launch_token>/runtime/`, `.strategy-runtime/` | Generated execution ownership records for supervised jobs or direct API sessions; retained only when cleanup is uncertain or a session is active. |
 | `research_evidence/`, `submitted_research/` | Draft explanations and approved job snapshots, described below. |
-| `execution_plans/<plan_id>/` | Saved confirmation text/HTML and approval lock; see [Execution Plans](execution_plans.md). |
+| `execution_plans/<plan_id>/` | Saved confirmation text/HTML, approval lock and optional synthetic-case `cases.json`, `cases.html` and `cases.txt`; see [Execution Plans](execution_plans.md). |
 | `ml_datasets/`, `ml_feature_cache/`, `models/`, `ml_leaderboard/` | Independent [ML stores](ml_research.md#ml-research-artifacts). Under `ml_leaderboard/evaluation_series/`, `artifacts/<artifact_id>/` holds immutable Parquet series and manifests, `protected/` holds permanent cleanup markers, and `.evaluation-series.lock` serializes publication, protection and cleanup; see [Saved pointwise evaluation series](ml_research.md#saved-pointwise-evaluation-series). |
 | `reports/`, `research_archives/`, `feature_requests/` | Derived reports, notebook exports and recorded unsupported requests; see [Reports](reports.md). |
 | `analyses/plateau/` | Immutable saved parameter-grid analysis with its source evidence and fixed paging identity; see [parameter plateau analysis](parameter_plateau.md). |
