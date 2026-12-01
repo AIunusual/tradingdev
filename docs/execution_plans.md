@@ -202,12 +202,10 @@ version and the case-algorithm version in a binding hash. Unavailable-case evide
 binds the execution settings and algorithm version but may have no fixture identity. It is not part of `plan_hash`; `cases.json`, `cases.html` and
 `cases.txt` are registered as `confirmation_cases`, `confirmation_cases_html` and
 `confirmation_cases_text`. Reads verify the canonical path, registered SHA-256,
-parsed binding and the current plan's manifest hash. If the `confirmation_cases`
-registration is absent, reads treat the plan as having no saved cases and do not
-inspect the companions; once it exists, a changed byte, a missing HTML or text
-registration, a noncanonical path, evidence bound to a different manifest or a
-fixture identity different from the current synthetic fixture is rejected instead
-of served. The binding does not include a plan ID, so two plans
+parsed binding and the current plan's manifest hash. Reads report no saved cases
+only when all three registrations are absent; any partial set is rejected, as are
+a changed byte, a noncanonical path, evidence bound to a different manifest or a
+fixture identity different from the current synthetic fixture. The binding does not include a plan ID, so two plans
 with the same manifest can use equivalent case evidence. Publication uses
 exclusive creation, so a concurrent or repeated writer cannot overwrite saved
 cases. Files live in the plan directory, not in preflight temporary storage, and

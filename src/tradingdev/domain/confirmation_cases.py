@@ -397,7 +397,7 @@ def build_case_evidence(
             code="case_simulation_failed",
             message=(
                 "固定合成資料上的成交模擬未完成，因此不提供案例；"
-                f"仍可閱讀設定與程式檢查結果並繼續確認。原因：{exc}"
+                f"仍可閱讀設定與程式檢查結果並繼續確認。原因：{str(exc)[:200]}"
             ),
         )
     try:

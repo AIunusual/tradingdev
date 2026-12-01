@@ -190,6 +190,22 @@ def test_long_indicator_name_is_reported_without_blocking() -> None:
     assert evidence.unavailable.code == "case_evidence_failed"
 
 
+def test_long_engine_failure_message_is_reported_without_blocking(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import tradingdev.domain.confirmation_cases as cases
+
+    def explode(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("x" * 1000)
+
+    monkeypatch.setattr(cases, "create_backtest_engine", explode)
+    evidence = build_case_evidence(_manifest(), _frame([0, 1, 1, 1, 1, 1, 1, 1]))
+    assert not evidence.available
+    assert evidence.unavailable is not None
+    assert evidence.unavailable.code == "case_simulation_failed"
+    assert len(evidence.unavailable.message) <= 600
+
+
 def test_unavailable_evidence_keeps_the_confirmation_flow() -> None:
     manifest = _manifest()
     evidence = build_case_evidence(manifest, None)

@@ -40,6 +40,22 @@ def test_case_registration_must_be_complete(tmp_path: Path) -> None:
         context.service.plans.get_cases(prepared.plan_id)
 
 
+def test_missing_primary_registration_with_companions_is_rejected(
+    tmp_path: Path,
+) -> None:
+    context = plan_context(tmp_path, with_cases=True)
+    prepared = _prepare(context)
+    with context.service.jobs.store.connection() as conn:
+        conn.execute(
+            "DELETE FROM artifacts WHERE artifact_id=?",
+            (f"{prepared.plan_id}:confirmation_cases",),
+        )
+    with pytest.raises(ValueError, match="incomplete"):
+        context.service.plans.case_artifact_rows(prepared.plan_id)
+    with pytest.raises(ValueError, match="incomplete"):
+        context.service.plans.get_cases(prepared.plan_id)
+
+
 def test_plan_without_cases_has_no_case_rows(tmp_path: Path) -> None:
     context = plan_context(tmp_path)
     prepared = _prepare(context)
