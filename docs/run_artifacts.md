@@ -619,6 +619,7 @@ the registered MCP schemas. Tool definitions and response models are maintained 
 | Parameter stability across saved optimization trials or signal candidates | `analyze_parameter_plateau` creates the analysis and `get_parameter_plateau` reads further grid pages. See [source selection and delivery](parameter_plateau.md). |
 | Selected saved observations | `get_run_trades`, `get_run_equity`, `get_run_executions`, `get_run_account_history` |
 | Artifact metadata or original file text | `list_artifacts`, `get_artifact` |
+| Optional synthetic confirmation cases | `get_execution_plan_cases`; availability, read-only behavior and delivery are defined in [Execution Plans](execution_plans.md#execution-plans-and-confirmation-documents) |
 
 ### Discovery Pages
 
