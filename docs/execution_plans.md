@@ -154,9 +154,10 @@ status are the production rules rather than a second simulator. Cases never
 download market data, train a model, call `fit`, or start a formal run.
 
 Each case keeps at most 40 bars, at most two numeric indicator columns, and at
-most two windows per plan: one starting three bars before the first non-zero
-signal, plus the remaining final bars (up to 16) only when they are separate and
-contain a fill, rejection or open position. For signal-driven orders, a signal at
+most two windows per plan: one starting up to three bars before the first
+non-zero signal, plus the remaining final bars (up to 16) only when they are
+separate and contain a fill, rejection or open position. For signal-driven
+orders, a signal at
 bar N is displayed at bar N and its fill at bar N+1's open. Stop exits, other
 engine-rule exits and the final liquidation keep the bar and price the engine
 recorded and are labelled by reason, not as next-open signal fills. A remaining
@@ -167,9 +168,9 @@ engine status and requested price and are never rendered as buys or sells.
 Timestamps are explicit UTC.
 
 Evidence binds the manifest hash (strategy revision and effective parameters),
-the fixture identity (ID, rows, timeframe, start and OHLCV digest), effective
-execution settings, the execution-policy version and the case-algorithm version in
-a binding hash. It is not part of `plan_hash`; `cases.json`, `cases.html` and
+the fixture identity (ID, rows, timeframe, start and a digest over the timestamp
+column and OHLCV), effective execution settings, the execution-policy version and
+the case-algorithm version in a binding hash. It is not part of `plan_hash`; `cases.json`, `cases.html` and
 `cases.txt` are registered as `confirmation_cases`, `confirmation_cases_html` and
 `confirmation_cases_text`. Reads verify the canonical path, registered SHA-256,
 parsed binding and the plan's manifest hash; a changed byte, partial registration
@@ -188,8 +189,9 @@ readable as historical illustrations but are marked stale and are never bound to
 new plan.
 
 `get_execution_plan_cases(plan_id)` is read-only. It returns bounded case
-summaries and, when case artifacts were saved, their three descriptors. Comparison
-plans, older plans without saved cases and unavailable evidence may return no
+summaries and the three saved descriptors. A single-execution plan saves the
+descriptors even when cases are unavailable, so the reason and known rules are
+readable; comparison plans and older plans without saved cases may return no
 descriptors. It does not change approval state,
 expiry or job state, and reading a case is not approval. Content is read through
 `get_artifact` paging or HTTP delivery with the descriptor's SHA-256. The fixed
