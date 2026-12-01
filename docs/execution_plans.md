@@ -168,12 +168,13 @@ rules rather than a second simulator. Cases never download market data, train a
 model, call `fit`, or start a formal run.
 
 Each case keeps 8–40 bars, at most two numeric indicator columns, and at most
-two windows per plan: one starting up to three bars before the first non-zero
-signal (or at the first bar when no signal exists) and shifted back when needed
-to keep at least eight bars, plus the remaining final bars (8–16) only when they
-are separate and contain a fill, rejection or open position. A fixture shorter
-than eight bars reports `insufficient_synthetic_bars` rather than failing
-preparation. For signal-driven
+two windows per plan. The first window starts up to three bars before the first
+non-zero signal (or at the first bar when no signal exists); when that would
+leave fewer than eight bars, it starts at the last eight bars of the fixture
+instead, which can be more than three bars before the signal. A second window
+covers the remaining final bars (8–16) only when they are separate and contain a
+fill, rejection or open position. A fixture shorter than eight bars reports
+`insufficient_synthetic_bars` rather than failing preparation. For signal-driven
 orders, a signal at
 bar N is displayed at bar N and its fill at bar N+1's open. Stop exits, other
 engine-rule exits and the final liquidation keep the bar and price the engine
