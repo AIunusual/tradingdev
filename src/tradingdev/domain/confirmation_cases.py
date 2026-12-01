@@ -58,6 +58,7 @@ type CaseUnavailableCode = Literal[
     "synthetic_signals_unavailable",
     "insufficient_synthetic_bars",
     "case_simulation_failed",
+    "case_evidence_failed",
     "case_render_failed",
 ]
 
@@ -299,6 +300,13 @@ class CaseEvidence(_CaseModel):
             raise ValueError("Case evidence belongs to another execution")
         if self.binding.binding_hash != self.binding.recompute_hash():
             raise ValueError("Case evidence binding changed")
+        if (
+            self.binding.fixture is not None
+            and self.binding.fixture != current_case_fixture()
+        ):
+            raise ValueError(
+                "Case evidence fixture differs from the current synthetic fixture"
+            )
 
     @property
     def stale(self) -> bool:
@@ -392,14 +400,24 @@ def build_case_evidence(
                 f"仍可閱讀設定與程式檢查結果並繼續確認。原因：{exc}"
             ),
         )
-    fixture = _fixture_identity(frame)
-    binding = _binding(manifest, fixture)
-    series = _bar_series(frame, result, config)
-    windows = _select_windows(series)
-    cases = tuple(
-        _build_case(index, window, series)
-        for index, window in enumerate(windows, start=1)
-    )
+    try:
+        fixture = _fixture_identity(frame)
+        binding = _binding(manifest, fixture)
+        series = _bar_series(frame, result, config)
+        windows = _select_windows(series)
+        cases = tuple(
+            _build_case(index, window, series)
+            for index, window in enumerate(windows, start=1)
+        )
+    except Exception as exc:  # noqa: BLE001 - presentation must not block approval
+        return unavailable_case_evidence(
+            manifest,
+            code="case_evidence_failed",
+            message=(
+                "固定合成資料的成交結果無法整理成案例，因此不提供；"
+                f"仍可閱讀設定與程式檢查結果並繼續確認。原因：{str(exc)[:200]}"
+            ),
+        )
     return CaseEvidence(
         algorithm_version=CASE_ALGORITHM_VERSION,
         binding=binding,
@@ -418,6 +436,21 @@ def _fixture_identity(frame: pd.DataFrame) -> CaseFixtureIdentity:
         start=_timestamp_text(timestamps.iloc[0]),
         ohlcv_sha256=hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
     )
+
+
+def current_case_frame() -> pd.DataFrame:
+    """The deterministic synthetic frame used by the checked dry-run fixture."""
+    from tradingdev.domain.strategies.contract import (  # noqa: PLC0415 - avoid import cycle
+        DRY_RUN_FIXTURE_ROWS,
+        _fixture_df,
+    )
+
+    return _fixture_df(DRY_RUN_FIXTURE_ROWS)
+
+
+def current_case_fixture() -> CaseFixtureIdentity:
+    """Fixture identity that case evidence must carry to bind to a new plan."""
+    return _fixture_identity(current_case_frame())
 
 
 def _infer_timeframe(timestamps: pd.Series) -> str:

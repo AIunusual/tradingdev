@@ -86,24 +86,13 @@ class FixedPreflight(PreflightService):
 
 def synthetic_cases(manifest: ExecutionManifest) -> CaseEvidence:
     """Fixed case evidence for protocol tests; never a historical illustration."""
-    import pandas as pd
-
-    from tradingdev.domain.confirmation_cases import build_case_evidence
-
-    rows = 12
-    close = [100.0 + index for index in range(rows)]
-    signals = [0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0]
-    frame = pd.DataFrame(
-        {
-            "timestamp": pd.date_range("2024-01-01T00:00:00Z", periods=rows, freq="h"),
-            "open": [value - 0.5 for value in close],
-            "high": [value + 1.0 for value in close],
-            "low": [value - 1.0 for value in close],
-            "close": close,
-            "volume": [1000.0] * rows,
-            "signal": signals,
-        }
+    from tradingdev.domain.confirmation_cases import (
+        build_case_evidence,
+        current_case_frame,
     )
+
+    frame = current_case_frame()
+    frame["signal"] = [0, 0, 1, 1, 1] + [0] * (len(frame) - 5)
     return build_case_evidence(manifest, frame)
 
 

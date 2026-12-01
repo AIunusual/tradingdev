@@ -20,6 +20,7 @@ from tradingdev.domain.confirmation_cases import (
     MIN_CASE_BARS,
     CaseEvidence,
     build_case_evidence,
+    current_case_frame,
     unavailable_case_evidence,
 )
 
@@ -157,7 +158,9 @@ def test_timestamps_are_explicit_utc() -> None:
 
 
 def test_binding_is_tied_to_one_manifest_and_algorithm_version() -> None:
-    evidence = _evidence([0, 1, 1, 1, 1, 1, 1, 1])
+    frame = current_case_frame()
+    frame["signal"] = [0, 0, 1] + [0] * (len(frame) - 3)
+    evidence = build_case_evidence(_manifest(), frame)
     assert evidence.binding.algorithm_version == CASE_ALGORITHM_VERSION
     evidence.verify_for_manifest(evidence.binding.manifest_hash)
     with pytest.raises(ValueError, match="another execution"):
@@ -166,6 +169,25 @@ def test_binding_is_tied_to_one_manifest_and_algorithm_version() -> None:
     payload["binding_hash"] = "f" * 64
     with pytest.raises(ValidationError, match="binding hash"):
         type(evidence.binding).model_validate(payload)
+
+
+def test_evidence_from_another_fixture_is_rejected_for_the_current_plan() -> None:
+    manifest = _manifest()
+    evidence = build_case_evidence(
+        manifest, _frame([0, 1, 1, 1, 1, 1, 1, 1], start="2024-01-02T00:00:00Z")
+    )
+    assert evidence.available, evidence.unavailable
+    with pytest.raises(ValueError, match="fixture"):
+        evidence.verify_for_manifest(manifest.manifest_hash)
+
+
+def test_long_indicator_name_is_reported_without_blocking() -> None:
+    frame = _frame([0, 1, 1, 1, 1, 1, 1, 1])
+    frame["x" * 33] = [100.0 + index for index in range(len(frame))]
+    evidence = build_case_evidence(_manifest(), frame)
+    assert not evidence.available
+    assert evidence.unavailable is not None
+    assert evidence.unavailable.code == "case_evidence_failed"
 
 
 def test_unavailable_evidence_keeps_the_confirmation_flow() -> None:

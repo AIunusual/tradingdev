@@ -196,8 +196,9 @@ binds the execution settings and algorithm version but may have no fixture ident
 `cases.txt` are registered as `confirmation_cases`, `confirmation_cases_html` and
 `confirmation_cases_text`. Reads verify the canonical path, registered SHA-256,
 parsed binding and the current plan's manifest hash; a changed byte, partial
-registration, a noncanonical path or evidence bound to a different manifest is
-rejected instead of served. The binding does not include a plan ID, so two plans
+registration, a noncanonical path, evidence bound to a different manifest or a
+fixture identity different from the current synthetic fixture is rejected instead
+of served. The binding does not include a plan ID, so two plans
 with the same manifest can use equivalent case evidence. Publication uses
 exclusive creation, so a concurrent or repeated writer cannot overwrite saved
 cases. Files live in the plan directory, not in preflight temporary storage, and
@@ -206,9 +207,10 @@ are not removed by automated temporary-file cleanup.
 Availability is explicit. Bundled strategies do not execute signals during
 preparation, strategies whose executable spec declares a required training model
 have no applicable model before approval, and fixed-comparison plans do not
-generate per-candidate cases. Case simulation failures, and rendering failures
-where the unavailable notice can still be rendered, return a reason and the known
-execution rules while leaving the normal confirmation flow intact. Failure to
+generate per-candidate cases. Case simulation and evidence-construction failures,
+and rendering failures where the unavailable notice can still be rendered, return
+a reason and the known execution rules while leaving the normal confirmation flow
+intact. Failure to
 render that fallback notice, like writing or registering the case files, fails
 preparation. A generated strategy whose required signal-contract check fails is
 still rejected during preparation as before; cases are optional evidence and
