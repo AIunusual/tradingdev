@@ -46,6 +46,8 @@ class MaskedPairAlignment:
 
     ``cadence_complete`` describes the shared timestamps. ``valid_mask`` selects
     the usable pairs at those timestamps, which can have gaps on a complete grid.
+    ``gap_excluded`` counts interior and empty-series exclusions on shared
+    coordinates per side; one-sided absences appear only in ``excluded``.
     """
 
     common: pd.DataFrame
@@ -120,8 +122,9 @@ def align_masked_pair(
     pair. The missing list can be empty when the audit is skipped or there
     are extra coordinates without missing expected ones.
 
-    Malformed input raises ``ValueError``. Converting an oversized integer to
-    float64 can raise ``OverflowError``.
+    Invalid series or timestamp coordinates raise ``ValueError``. Converting an
+    oversized observation to float64 can raise ``OverflowError``. Other cadence
+    strings return an alignment with ``cadence="unsupported"`` and no grid audit.
     """
     if not isinstance(a, pd.Series) or not isinstance(b, pd.Series):
         raise ValueError("both inputs must be pandas Series")
