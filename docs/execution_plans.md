@@ -182,9 +182,11 @@ engine-rule exits and the final liquidation keep the bar and price the engine
 recorded and are labelled by reason, not as next-open signal fills. A remaining
 position is closed at the final close. Fills
 record the side, the price the engine actually used (including slippage where the
-engine adjusts price), size, fees, slippage cost and reason. In signal-mode cases, every non-filled engine attempt, including `ignored`, is
-recorded in the rejection block with its original engine status and requested
-price; volume-mode cases do not record rejections. `拒絕` is the case display
+engine adjusts price), size, fees, slippage cost and reason. In signal-mode cases,
+a non-filled engine attempt, including `ignored`, is recorded in a per-bar
+rejection entry with its original engine status and requested price; at most one
+rejection is retained per bar, so a later attempt on the same bar replaces an
+earlier one. Volume-mode cases do not record rejections. `拒絕` is the case display
 label, not the engine status, and it is never rendered as a buy or sell.
 Timestamps are explicit UTC.
 
