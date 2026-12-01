@@ -352,7 +352,7 @@ HTML 的 ML 章節與回測證據分開呈現，不推定模型與 run 的來源
 | `domain/performance/artifacts.py`、`adapters/storage/performance.py` | 具型別的結果範圍、定義快照與觀察值保存／核驗 |
 | `domain/benchmark.py`、`app/benchmark_service.py` | 資產類別對應的固定基準、買進持有計算與基準行情取得；報告只讀已保存基準 |
 | `domain/statistics/plateau.py` | `trials_from_metrics` 將全部參數試驗列轉為網格與有效試驗，`plateau_summary` 比較最佳試驗與鄰域平台；獨立計算，不讀取 jobs／runs。`app/plateau_sources.py` 從完整保存集合核驗來源，`app/plateau_service.py` 共用計算與固定 artifact，MCP 提供分析及續讀；來源、缺值、容量與交付見[參數平臺契約](docs/parameter_plateau.md) |
-| [`domain/statistics/alignment.py`](src/tradingdev/domain/statistics/alignment.py) | Python 的 `align_masked_pair` 接收兩條時間戳唯一且帶時區的序列。核對已知排程時用 `declared_cadence` 正規化頻率；`infer_cadence` 僅辨識實際間隔，等距樣本仍可能漏掉更細的格點。至少兩個共同 UTC 時刻且指定 `1d`（預設）或 `1h` 才稽核首末共同時刻間的格點。缺格清單可以為空；需連續樣本時須同時核對 `cadence_complete` 和 `valid_mask` 的內部缺值。下列 bootstrap 入口用 `comparison.align_returns` 先拒絕任一輸入中的非有限值，再取標籤交集；若只送入有效配對，缺口前後的列會被當作相鄰觀察。 |
+| [`domain/statistics/alignment.py`](src/tradingdev/domain/statistics/alignment.py) | Python 的 `align_masked_pair` 將兩條時間戳唯一、帶時區的序列轉為 UTC，取精確交集且不補值。`MaskedPairAlignment` 保留共同座標、逐側排除原因、有效配對遮罩與日曆稽核。 |
 | `domain/statistics/comparison.py` | 對齊呼叫端提供的報酬序列，以 stationary bootstrap 提供配對統計量差值推論與各序列統計量的個別區間；公開入口為 `align_returns`、`difference_interval`、`difference_interval_outcome`、`interval_table` 與 `interval_table_outcome`。各入口的回傳契約、不可用結果、區塊長度、輸入邊界與解讀限制見 `domain/statistics/comparison.py` 的模組與函式 docstring。獨立計算，不讀取 runs，尚未接入績效發布或 MCP 查詢 |
 | `domain/statistics/benchmark.py` | 由呼叫端提供的價格序列產生買進持有報酬並對其做策略迴歸比較；公開入口為 `buy_and_hold_returns` 與 `compare_to_benchmark`，結果欄位型別為 `BenchmarkComparison`。屬研究用序列分析，與 `domain/benchmark.py` 的產品基準分屬不同職責。欄位定義、與產品基準的數值差異及解讀限制見 `domain/statistics/benchmark.py` 的模組與函式 docstring。獨立計算，尚未接入績效發布或 MCP 查詢 |
 | RunService／JobService | 摘要、探索與詳細查詢；摘要大小不決定保存哪些指標 |
@@ -362,6 +362,16 @@ QuantStats 提供報酬／風險統計，VectorBT 提供已平倉交易統計，
 不可用值保留原因，不能以零代替。解讀使用當次保存的定義、單位與設定；詳細查詢不重跑策略
 或載入 pickle。Walk-forward 摘要是分折分布，最佳化區分 trial 與樣本外結果。
 完整取樣、年化、數值及比較限制見[績效產物契約](docs/performance_artifacts.md)。
+
+需要按已知排程核對缺期時，以 `declared_cadence` 正規化宣告頻率。`infer_cadence` 只識別實際間隔，
+等距觀察也可能漏掉更細的格點。`align_masked_pair` 至少有兩個共同時刻且指定 `1d`（預設）或 `1h`
+才建立首末共同時刻間的完整格點；即使原始觀察稀疏，格點與缺期清單的空間仍隨期間增長。
+`cadence_complete` 單獨衡量時間覆蓋。格外觀察若雙側值有效，仍保留配對。所有預期格點都出現但另有格外觀察時，缺期清單為空，格點仍不完整。
+
+連續樣本的重抽樣須同時查格點與 `valid_mask`：完整格點上也可能有內部缺值。
+`comparison.align_returns` 先拒絕任一輸入中的非有限值，再取共同標籤。直接傳兩條有限序列時，
+只出現在單側的日期會被移除；只傳有效配對時，內部缺值也已移除。兩種情況的 bootstrap 都依剩餘列的位置抽樣，
+會將缺口兩端視為相鄰觀察。各排除與計數的定義見 [`MaskedPairAlignment`](src/tradingdev/domain/statistics/alignment.py)。
 
 需要從原始觀察值獨立計算時，`domain/statistics/periods.py` 提供 UTC 期間權益、
 損益及報酬序列，基準是首筆觀察值；`performance.summarize_performance` 接受權益、

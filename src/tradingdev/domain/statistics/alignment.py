@@ -76,7 +76,7 @@ def _utc_index(values: object, label: str) -> pd.DatetimeIndex:
     if values.tz is None:
         raise ValueError(
             f"series {label} has timezone-naive timestamps; "
-            "localize them to UTC before comparison"
+            "localize them to their source timezone before comparison"
         )
     return pd.DatetimeIndex(values).tz_convert("UTC")
 
@@ -112,8 +112,10 @@ def align_masked_pair(
 ) -> MaskedPairAlignment:
     """Align two series on their exact shared UTC timestamps.
 
-    Each coordinate must have a unique, timezone-aware timestamp. At shared
-    coordinates, missing or nonfinite observations are recorded as exclusions.
+    Each coordinate must have a unique, timezone-aware timestamp. If labels
+    are naive, localize them to their actual source timezone first; alignment
+    converts aware labels to UTC. At shared coordinates, missing or nonfinite
+    observations are recorded as exclusions.
     The caller supplies the cadence (default ``1d``). Given at least two shared
     timestamps, ``1d`` and ``1h`` audit the grid from the first shared coordinate
     through the last, independently of value validity. Both grid construction

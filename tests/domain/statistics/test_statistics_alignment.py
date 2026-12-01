@@ -53,11 +53,15 @@ def test_timezone_mixing_and_naive_index_are_rejected() -> None:
         index=pd.to_datetime(["2024-01-01", "2024-01-02"]),
         dtype="float64",
     )
-    with pytest.raises(ValueError, match="timezone-naive"):
+    with pytest.raises(ValueError, match="timezone-naive.*source timezone"):
         align_masked_pair(naive, aware)
     local = _series((1, 2), (0.01, 0.02), tz="Asia/Taipei")
-    result = align_masked_pair(aware, local)
+    local_labels = pd.DatetimeIndex(local.index).tz_localize(None)
+    result = align_masked_pair(
+        aware, local.set_axis(local_labels.tz_localize("Asia/Taipei"))
+    )
     assert result.overlap == 2
+    assert list(result.paired.index) == list(aware.index)
 
 
 def test_warm_up_nan_keeps_coordinates_and_is_not_shifted() -> None:
