@@ -262,9 +262,12 @@ ID but are not reported as successfully started work.
 Preparation and lookup return `confirmation_summary` and `confirmation_artifact`
 as defined by `app/contracts/plans.py:ConfirmationArtifact`. The artifact descriptor
 binds the registered HTML to its saved SHA-256 and server-local storage path; it is
-not a user-facing link. The former `confirmation_link`, `html_path` and top-level
-`artifact_id` response fields are removed. Clients must refresh tool schemas and
-consume the descriptor; stored plans and confirmation files are unchanged.
+not a user-facing link. They may also return an optional `cases` summary: it reports
+case availability and, when cases are present, the saved descriptors. Its field
+schema lives in `app/contracts/plans.py:CaseSummary`, not in this contract. The former
+`confirmation_link`, `html_path` and top-level `artifact_id` response fields are
+removed. Clients must refresh tool schemas and consume the descriptor; stored plans
+and confirmation files are unchanged.
 
 For HTTP delivery, call `get_artifact_download` with the descriptor's artifact ID
 and `sha256` as `expected_sha256`, then present its `download_url` unchanged.
