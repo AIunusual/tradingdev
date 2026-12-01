@@ -648,6 +648,29 @@ def test_viewing_optional_cases_never_changes_plan_state(tmp_path: Path) -> None
     assert (retained.status, retained.expires_at) == state
 
 
+def test_case_summary_accepts_json_string_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    context = plan_context(tmp_path, with_cases=True)
+    prepared = _prepare(context)
+    rows = context.service.plans.case_artifact_rows(prepared.plan_id)
+    assert rows is not None
+    string_rows = {
+        name: (
+            {**row, "metadata": json.dumps(row["metadata"])}
+            if name == "confirmation_cases"
+            else row
+        )
+        for name, row in rows.items()
+    }
+    monkeypatch.setattr(
+        context.service.plans, "case_artifact_rows", lambda _plan_id: string_rows
+    )
+    summary = context.service._case_summary(prepared.plan_id)
+    assert summary is not None
+    assert summary.available is True
+
+
 def test_changed_case_bytes_are_rejected_instead_of_served(tmp_path: Path) -> None:
     context = plan_context(tmp_path, with_cases=True)
     prepared = _prepare(context)
