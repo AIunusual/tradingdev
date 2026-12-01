@@ -32,7 +32,11 @@ from tooling.process_guard import (
     report_cleanup_failure,
     run_captured,
 )
-from tooling.review_options import add_review_arguments, validate_review_options
+from tooling.review_options import (
+    ReviewQuestion,
+    add_review_arguments,
+    validate_review_options,
+)
 
 
 def _remote_refs(source: str, base_ref: str, head_ref: str) -> tuple[str, str]:
@@ -84,6 +88,7 @@ def check_pr(
     review_scopes: tuple[str, ...] | None = None,
     review_context: tuple[str, ...] = (),
     review_context_for: tuple[tuple[str, str], ...] = (),
+    review_questions: tuple[ReviewQuestion, ...] = (),
     max_prompt_bytes: int | None = None,
     max_total_prompt_bytes: int | None = None,
     snapshot_timeout_seconds: int = DEFAULT_SNAPSHOT_TIMEOUT_SECONDS,
@@ -94,6 +99,7 @@ def check_pr(
         review_scopes=review_scopes,
         review_context=review_context,
         review_context_for=review_context_for,
+        review_questions=review_questions,
         max_prompt_bytes=max_prompt_bytes,
         max_total_prompt_bytes=max_total_prompt_bytes,
     )
@@ -152,6 +158,7 @@ def check_pr(
             review_scopes=review_scopes,
             review_context=review_context,
             review_context_for=review_context_for,
+            review_questions=review_questions,
             max_prompt_bytes=max_prompt_bytes,
             max_total_prompt_bytes=max_total_prompt_bytes,
             snapshot_timeout_seconds=snapshot_timeout_seconds,
@@ -181,6 +188,29 @@ def check_pr(
                 raise RuntimeError(
                     "The PR/base refs changed during checks; rerun the check."
                 )
+            evidence_paths = set(review_context)
+            evidence_paths.update(path for _, path in review_context_for)
+            evidence_paths.update(
+                path for question in review_questions for path in question.paths
+            )
+            if evidence_paths:
+                changed_paths = git(
+                    "-C",
+                    str(updated.repository),
+                    "diff",
+                    "--name-only",
+                    "--no-renames",
+                    "-z",
+                    candidate.tree,
+                    updated.tree,
+                    "--",
+                ).split("\0")
+                changed_evidence = sorted(evidence_paths.intersection(changed_paths))
+                if changed_evidence:
+                    raise RuntimeError(
+                        "Additional review evidence changed during presentation "
+                        f"refresh: {', '.join(changed_evidence)}. Rerun the PR check."
+                    )
             check_snapshot(
                 updated.tree,
                 "presentations",
@@ -245,10 +275,12 @@ def main() -> None:
     review_scopes = None if args.review_scopes is None else tuple(args.review_scopes)
     review_context = tuple(args.review_context)
     review_context_for = tuple(args.review_context_for)
+    review_questions = tuple(args.review_question)
     validate_review_options(
         review_scopes=review_scopes,
         review_context=review_context,
         review_context_for=review_context_for,
+        review_questions=review_questions,
         max_prompt_bytes=args.max_prompt_bytes,
         max_total_prompt_bytes=args.max_total_prompt_bytes,
     )
@@ -273,6 +305,7 @@ def main() -> None:
         review_scopes=review_scopes,
         review_context=review_context,
         review_context_for=review_context_for,
+        review_questions=review_questions,
         max_prompt_bytes=args.max_prompt_bytes,
         max_total_prompt_bytes=args.max_total_prompt_bytes,
         snapshot_timeout_seconds=snapshot_timeout_seconds,

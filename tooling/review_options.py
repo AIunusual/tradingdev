@@ -3,8 +3,98 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
+from dataclasses import dataclass
+from pathlib import PurePosixPath
+from typing import Any
 
 from tooling.review_scope import SCOPES
+
+RUNTIME_SOURCE_ROOTS = frozenset({"workspace", ".git", ".venv"})
+
+
+def validate_review_source_path(
+    path: str, *, error: type[Exception] = ValueError
+) -> None:
+    """Require the exact Git tree spelling without resolving a host filesystem path."""
+    name = PurePosixPath(path)
+    if (
+        not name.parts
+        or name.is_absolute()
+        or name.as_posix() != path
+        or ".." in name.parts
+        or "\0" in path
+        or name.parts[0] in RUNTIME_SOURCE_ROOTS
+    ):
+        raise error(
+            "Review source must name a regular non-runtime file in the candidate "
+            f"Git tree by its canonical repository-relative Git path: {path!r}"
+        )
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise error(f"Review source must have a UTF-8 Git path: {path!r}") from exc
+
+
+@dataclass(frozen=True)
+class ReviewQuestion:
+    """A review responsibility and the candidate originals it needs together."""
+
+    question: str
+    paths: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.question, str) or not self.question.strip():
+            raise ValueError("Review question text must be nonempty.")
+        if (
+            not isinstance(self.paths, tuple)
+            or not self.paths
+            or any(not isinstance(path, str) or not path for path in self.paths)
+            or len(set(self.paths)) != len(self.paths)
+        ):
+            raise ValueError("Review question paths must be distinct nonempty files.")
+        for path in self.paths:
+            validate_review_source_path(path)
+        object.__setattr__(self, "question", self.question.strip())
+        object.__setattr__(self, "paths", tuple(sorted(self.paths)))
+
+    def as_json(self) -> str:
+        return json.dumps(
+            {"question": self.question, "paths": self.paths},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+
+    @property
+    def id(self) -> str:
+        return hashlib.sha256(self.as_json().encode("utf-8")).hexdigest()
+
+
+def load_review_json(raw: str, *, duplicate_error: type[Exception]) -> Any:
+    """Reject ambiguous evidence selections and verdicts before a key can be lost."""
+
+    def unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise duplicate_error("Review JSON contains a duplicate field.")
+        return fields
+
+    return json.loads(raw, object_pairs_hook=unique_fields)
+
+
+def _parse_question(value: str) -> ReviewQuestion:
+    try:
+        fields = load_review_json(value, duplicate_error=ValueError)
+        if (
+            not isinstance(fields, dict)
+            or fields.keys() != {"question", "paths"}
+            or not isinstance(fields["paths"], list)
+        ):
+            raise ValueError('expected {"question":"…","paths":["…"]}')
+        return ReviewQuestion(fields["question"], tuple(fields["paths"]))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
 def _positive_integer(value: str) -> int:
@@ -50,6 +140,14 @@ def add_review_arguments(parser: argparse.ArgumentParser) -> None:
         help="Include a file only in this scope (repeat; cross_scope allowed)",
     )
     parser.add_argument(
+        "--review-question",
+        action="append",
+        type=_parse_question,
+        default=[],
+        metavar="JSON",
+        help="Verify a specific question with its complete candidate files (repeat)",
+    )
+    parser.add_argument(
         "--max-prompt-bytes",
         type=_positive_integer,
         help="Limit each complete rendered model prompt in UTF-8 bytes",
@@ -66,6 +164,7 @@ def validate_review_options(
     review_scopes: tuple[str, ...] | None = None,
     review_context: tuple[str, ...] = (),
     review_context_for: tuple[tuple[str, str], ...] = (),
+    review_questions: tuple[ReviewQuestion, ...] = (),
     max_prompt_bytes: int | None = None,
     max_total_prompt_bytes: int | None = None,
 ) -> None:
@@ -80,6 +179,8 @@ def validate_review_options(
         not isinstance(path, str) or not path for path in review_context
     ):
         raise RuntimeError("Review context must contain nonempty repository paths.")
+    for path in review_context:
+        validate_review_source_path(path, error=RuntimeError)
     if not isinstance(review_context_for, tuple):
         raise RuntimeError("Scoped review context must be a tuple of scope/path pairs.")
     for item in review_context_for:
@@ -91,6 +192,13 @@ def validate_review_options(
             or not item[1]
         ):
             raise RuntimeError("Scoped review context requires a known scope and path.")
+        validate_review_source_path(item[1], error=RuntimeError)
+    if not isinstance(review_questions, tuple) or any(
+        not isinstance(item, ReviewQuestion) for item in review_questions
+    ):
+        raise RuntimeError("Review questions must be a tuple of ReviewQuestion values.")
+    if len({item.question for item in review_questions}) != len(review_questions):
+        raise RuntimeError("Duplicate review question; combine its necessary paths.")
     for name, value in (
         ("Per-prompt", max_prompt_bytes),
         ("Total prompt", max_total_prompt_bytes),
@@ -106,6 +214,7 @@ def review_arguments(
     review_scopes: tuple[str, ...] | None = None,
     review_context: tuple[str, ...] = (),
     review_context_for: tuple[tuple[str, str], ...] = (),
+    review_questions: tuple[ReviewQuestion, ...] = (),
     max_prompt_bytes: int | None = None,
     max_total_prompt_bytes: int | None = None,
 ) -> list[str]:
@@ -114,6 +223,7 @@ def review_arguments(
         review_scopes=review_scopes,
         review_context=review_context,
         review_context_for=review_context_for,
+        review_questions=review_questions,
         max_prompt_bytes=max_prompt_bytes,
         max_total_prompt_bytes=max_total_prompt_bytes,
     )
@@ -127,6 +237,7 @@ def review_arguments(
             arguments.extend(["--review-context", path])
     for scope, path in review_context_for:
         arguments.append(f"--review-context-for={scope}:{path}")
+    arguments.extend(f"--review-question={item.as_json()}" for item in review_questions)
     if max_prompt_bytes is not None:
         arguments.extend(["--max-prompt-bytes", str(max_prompt_bytes)])
     if max_total_prompt_bytes is not None:

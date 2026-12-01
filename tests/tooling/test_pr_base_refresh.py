@@ -15,6 +15,7 @@ import pytest
 from tooling import presentations
 from tooling.git import candidates, check_pr
 from tooling.process_guard import ProcessCleanupError
+from tooling.review_options import ReviewQuestion
 
 if TYPE_CHECKING:
     from typing import Any
@@ -27,6 +28,9 @@ from tests.tooling.git_check_scenarios import (
     _commit,
     _git,
     _source_state,
+)
+from tests.tooling.git_check_scenarios import (
+    lightweight_scenario as lightweight_scenario,
 )
 from tests.tooling.git_check_scenarios import (
     scenario as scenario,
@@ -114,6 +118,87 @@ def test_disjoint_main_deck_update_runs_only_fresh_presentation_snapshot(
     assert (after[0], after[2:]) == (before[0], before[2:])
     assert _git(scenario.source, "write-tree") == index
     _assert_cleaned(scenario)
+
+
+@pytest.mark.parametrize("selection", ["global", "scope", "question", "unrelated"])
+def test_presentation_refresh_checks_explicit_review_sources(
+    scenario: Scenario, monkeypatch: MonkeyPatch, selection: str
+) -> None:
+    slides = f"{presentations.DECK}/slides.md"
+    theme = f"{presentations.DECK}/theme.css"
+    _advance_main(scenario.source, {slides: "reviewed slides", theme: "reviewed theme"})
+    selected = theme if selection == "unrelated" else slides
+    question = ReviewQuestion(
+        "Is this source consistent with the PR?", ("head.txt", selected)
+    )
+    reviewed: list[str] = []
+    snapshots: list[str] = []
+
+    def verify(candidate: candidates.MergeCandidate, **kwargs: Any) -> None:
+        reviewed.append(
+            _git(candidate.repository, "show", f"{candidate.tree}:{selected}")
+        )
+        _advance_main(scenario.source, {slides: "changed after review"})
+
+    def snapshot(tree: str, profile: str, *, repo: Path, timeout_seconds: int) -> None:
+        assert profile == "presentations"
+        assert _git(repo, "show", f"{tree}:{slides}") == "changed after review"
+        snapshots.append(_git(repo, "show", f"{tree}:{selected}"))
+
+    monkeypatch.setattr(check_pr, "verify_candidate", verify)
+    monkeypatch.setattr(check_pr, "check_snapshot", snapshot)
+
+    def run_check() -> None:
+        check_pr.check_pr(
+            7,
+            review_context=(selected,) if selection in {"global", "unrelated"} else (),
+            review_context_for=(("general", selected),)
+            if selection in {"scope", "unrelated"}
+            else (),
+            review_questions=(question,)
+            if selection in {"question", "unrelated"}
+            else (),
+        )
+
+    if selection == "unrelated":
+        run_check()
+        assert reviewed == snapshots == ["reviewed theme"]
+    else:
+        with pytest.raises(RuntimeError, match="review evidence changed") as error:
+            run_check()
+        assert slides in str(error.value)
+        assert reviewed == ["reviewed slides"]
+        assert not snapshots
+    _assert_cleaned(scenario)
+
+
+@pytest.mark.parametrize("lightweight_scenario", ["docs"], indirect=True)
+@pytest.mark.parametrize("scoped", [False, True], ids=["global", "scope"])
+def test_docs_candidate_rejects_aliased_refresh_source_before_any_snapshot(
+    lightweight_scenario: Scenario, monkeypatch: MonkeyPatch, scoped: bool
+) -> None:
+    slides = f"{presentations.DECK}/slides.md"
+    _advance_main(lightweight_scenario.source, {slides: "original slides"})
+    snapshots: list[str] = []
+
+    def snapshot(tree: str, profile: str, *, repo: Path, timeout_seconds: int) -> None:
+        snapshots.append(profile)
+        if profile == "docs":
+            assert _git(repo, "show", f"{tree}:{slides}") == "original slides"
+            _advance_main(lightweight_scenario.source, {slides: "new slides"})
+
+    monkeypatch.setattr(candidates, "check_snapshot", snapshot)
+    monkeypatch.setattr(check_pr, "check_snapshot", snapshot)
+    alias = f"./{slides}"
+    with pytest.raises(RuntimeError, match="canonical") as error:
+        check_pr.check_pr(
+            7,
+            review_context=() if scoped else (alias,),
+            review_context_for=(("general", alias),) if scoped else (),
+        )
+    assert alias in str(error.value)
+    assert not snapshots
+    assert not lightweight_scenario.temporary_paths
 
 
 @pytest.mark.parametrize(
