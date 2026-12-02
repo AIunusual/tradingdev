@@ -333,7 +333,8 @@ All saved scopes are validated, including sources of omitted sections. Scalar
 observations and aggregate fold statistics remain distinct. Missing or corrupt
 sources fail generation. The report names selected/omitted sections rather than
 claiming every suggested section is present. Included record tables expose all
-records and local CSV export; SVG equity and drawdown charts
+records and local CSV export; the bounded cases excerpt renders as an HTML chart
+and table without a separate export. SVG equity, drawdown and case charts
 and scripts are embedded for offline use. UTC times, units, unavailable reasons,
 provenance and known overlap/interpretation limits are supplied by the backend.
 Static record tables are embedded as semantic HTML inside `noscript` elements.

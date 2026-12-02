@@ -456,7 +456,7 @@ Codex CLI 專用入口由 `adapters/clients/` 驅動 app-server，轉譯可見�
 
 ### 歷史查詢與報告組裝
 
-TradeHistoryService 從已核驗 JSON 與 manifest 提供參數、交易、委託及帳戶查詢，
+TradeHistoryService 從已核驗 JSON 與 manifest 提供參數、交易、委託、帳戶及已保存案例查詢，
 保留 scope、來源與分頁身分；不能用配對交易補造缺失委託，或將聚合 fold 變成權益序列。
 Signal 的原生 order attempts 與帳戶紀錄由共用執行記錄模型保存，使用 generic accounting，
 不宣稱是交易所錢包、保證金或資金費率帳本。
