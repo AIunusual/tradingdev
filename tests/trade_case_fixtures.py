@@ -77,6 +77,16 @@ def _flat_frame() -> pd.DataFrame:
     return market_frame()
 
 
+def _varied_frame() -> pd.DataFrame:
+    """Ten early long entries and one later short entry, ending flat."""
+    frame = market_frame(56)
+    for index in range(10):
+        start = 2 + index * 4
+        frame.loc[start : start + 1, "signal"] = 1
+    frame.loc[44:45, "signal"] = -1
+    return frame
+
+
 def _busy_frame() -> pd.DataFrame:
     """Twelve alternating long entries, ending flat so nothing is liquidated."""
     frame = market_frame(48)
@@ -106,6 +116,7 @@ def engine_result(kind: str = "mixed") -> BacktestResult:
         "mixed": _mixed_frame,
         "flat": _flat_frame,
         "busy": _busy_frame,
+        "varied": _varied_frame,
     }
     frame = frames[kind]()
     return create_backtest_engine(_config(frame)).run(frame)
@@ -277,7 +288,7 @@ def _rejected_result() -> BacktestResult:
 
 def fixture_result(kind: str = "mixed") -> BacktestResult:
     """Return one named fixture result without mutating the shared engine run."""
-    if kind in {"mixed", "flat", "busy"}:
+    if kind in {"mixed", "flat", "busy", "varied"}:
         return engine_result(kind)
     if kind == "open":
         return _open_position_result()

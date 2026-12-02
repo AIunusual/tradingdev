@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from tests.trade_case_fixtures import (
@@ -25,6 +25,7 @@ from tradingdev.domain.performance.trade_cases import (
     CaseFill,
     CaseRejection,
     CaseSelection,
+    TradeCase,
     TradeCaseBundle,
     TradeCaseIdentity,
     build_trade_case_artifacts,
@@ -181,12 +182,15 @@ def test_selection_is_reproducible_and_capped() -> None:
 
 def test_selection_keeps_one_case_per_kind_before_filling_by_time() -> None:
     """With more evidence than slots, every observed kind must still appear."""
-    bundle = _bundle(fixture_result("mixed"))
+    bundle = _bundle(fixture_result("varied"))
     assert bundle.selection is not None
+    assert bundle.selection.truncated is True
+    assert len(bundle.cases) == MAX_CASES
     assert set(bundle.selection.available_kinds) <= set(bundle.selection.selected_kinds)
-    assert bundle.selection.truncated is (
-        sum(bundle.selection.candidate_counts.values()) > len(bundle.cases)
-    )
+    # Ten long entries precede the only short entry, so a time-only cap would
+    # drop it; the fixed per-kind pass keeps it in the excerpt.
+    assert "short_entry" in {case.kind for case in bundle.cases}
+    assert sum(bundle.selection.candidate_counts.values()) > len(bundle.cases)
 
 
 def test_verify_accepts_the_published_bundle_and_rejects_a_foreign_scope() -> None:
@@ -409,3 +413,432 @@ def test_cases_from_pipeline_uses_the_same_scope_ids_as_performance() -> None:
     )
     assert set(artifacts.scopes) == {"full"}
     verify_trade_cases(artifacts, observations_bundle(result))
+
+
+def _valid_case(bundle: TradeCaseBundle) -> dict[str, object]:
+    return bundle.cases[0].model_dump()
+
+
+def _valid_selection(bundle: TradeCaseBundle) -> dict[str, object]:
+    assert bundle.selection is not None
+    return bundle.selection.model_dump()
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"window_start_index": 99}, "window start differs"),
+        ({"anchor_bar_index": 999}, "anchor lies outside"),
+        ({"kind": "rejected_order"}, "omit a trade reference"),
+        ({"direction": None}, "requires its recorded direction"),
+        ({"entry_in_window": False}, "entry flag must match"),
+    ],
+)
+def test_case_rejects_incoherent_windows(
+    override: dict[str, object], message: str
+) -> None:
+    bundle = _bundle(fixture_result("mixed"))
+    payload = _valid_case(bundle) | override
+    with pytest.raises(ValueError, match=message):
+        TradeCase.model_validate(payload)
+
+
+def test_case_rejects_an_exit_flag_that_disagrees_with_the_saved_bar() -> None:
+    bundle = _bundle(fixture_result("mixed"))
+    case = bundle.cases[0]
+    payload = _valid_case(bundle) | {"exit_in_window": not case.exit_in_window}
+    with pytest.raises(ValueError, match="exit flag must match"):
+        TradeCase.model_validate(payload)
+
+
+def test_case_rejects_a_rejected_order_that_claims_a_direction() -> None:
+    bundle = _bundle(fixture_result("rejected"))
+    payload = _valid_case(bundle) | {"direction": "long"}
+    with pytest.raises(ValueError, match="no trade direction"):
+        TradeCase.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"max_case_bars": 12}, "window limits disagree"),
+        ({"candidate_counts": {}}, "cover exactly the available kinds"),
+        (
+            {"selected_kinds": ("long_entry", "long_entry")},
+            "Selected kinds must be unique",
+        ),
+        (
+            {"selected_kinds": ("open_position",)},
+            "come from available evidence",
+        ),
+    ],
+)
+def test_selection_rejects_incoherent_records(
+    override: dict[str, object], message: str
+) -> None:
+    bundle = _bundle(fixture_result("mixed"))
+    payload = _valid_selection(bundle) | override
+    with pytest.raises(ValueError, match=message):
+        CaseSelection.model_validate(payload)
+
+
+def _bundle_payload(bundle: TradeCaseBundle) -> dict[str, object]:
+    return bundle.model_dump()
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"reason": "no_trades"}, "cannot carry a refusal reason"),
+        ({"detail": "why"}, "cannot carry a refusal reason"),
+        ({"selection": None}, "requires its selection record"),
+        ({"empty_reason": "no_trades"}, "cannot claim an empty result"),
+        (
+            {
+                "selection": {
+                    "rule": "r",
+                    "algorithm_version": "v",
+                    "max_cases": 8,
+                    "max_case_bars": 13,
+                    "window_before": 6,
+                    "window_after": 6,
+                    "available_kinds": ("long_entry", "short_entry"),
+                    "selected_kinds": ("short_entry", "long_entry"),
+                    "candidate_counts": {"long_entry": 1, "short_entry": 1},
+                    "truncated": False,
+                }
+            },
+            "must match the saved cases in order",
+        ),
+    ],
+)
+def test_bundle_rejects_incoherent_availability(
+    override: dict[str, object], message: str
+) -> None:
+    bundle = _bundle(fixture_result("mixed"))
+    payload = _bundle_payload(bundle) | override
+    with pytest.raises(ValueError, match=message):
+        TradeCaseBundle.model_validate(payload)
+
+
+def test_bundle_rejects_unavailable_evidence_that_still_carries_cases() -> None:
+    bundle = _bundle(fixture_result("mixed"))
+    payload = _bundle_payload(bundle) | {"status": "unavailable"}
+    with pytest.raises(ValueError, match="requires an explicit reason"):
+        TradeCaseBundle.model_validate(payload)
+    payload = _bundle_payload(bundle) | {
+        "status": "unavailable",
+        "cases": (),
+        "selection": None,
+        "reason": "missing_market_bars",
+        "empty_reason": "no_trades",
+    }
+    with pytest.raises(ValueError, match="cannot be empty-but-available"):
+        TradeCaseBundle.model_validate(payload)
+
+
+def test_empty_available_evidence_requires_the_no_trades_reason() -> None:
+    bundle = _bundle(fixture_result("flat"))
+    payload = _bundle_payload(bundle) | {"empty_reason": None}
+    with pytest.raises(ValueError, match="requires a no-trades reason"):
+        TradeCaseBundle.model_validate(payload)
+
+
+def test_bundle_rejects_duplicate_case_ids() -> None:
+    bundle = _bundle(fixture_result("mixed"))
+    payload = _bundle_payload(bundle)
+    cases = list(cast("tuple[dict[str, Any], ...]", payload["cases"]))
+    cases[1] = {**cases[1], "case_id": cases[0]["case_id"]}
+    payload["cases"] = tuple(cases)
+    with pytest.raises(ValueError, match="Case IDs must be unique"):
+        TradeCaseBundle.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("attribute", "reason"),
+    [
+        ("timestamps", "missing_timestamps"),
+        ("execution_records", "missing_execution_records"),
+        ("account_history", "missing_account_history"),
+        ("bar_signals", "missing_market_bars"),
+        ("bar_targets", "missing_market_bars"),
+    ],
+)
+def test_missing_capture_is_reported_per_stream(attribute: str, reason: str) -> None:
+    base = fixture_result("mixed")
+    result = replace(base, **{attribute: None})  # type: ignore[arg-type]
+    bundle = _bundle(result)
+    assert bundle.status == "unavailable"
+    assert bundle.reason == reason
+
+
+def test_empty_bar_sequence_is_available_without_cases() -> None:
+    base = fixture_result("mixed")
+    assert base.market_bars is not None
+    assert base.bar_signals is not None
+    assert base.bar_targets is not None
+    assert base.timestamps is not None
+    result = replace(
+        base,
+        market_bars=base.market_bars[:0],
+        bar_signals=base.bar_signals[:0],
+        bar_targets=base.bar_targets[:0],
+        timestamps=base.timestamps[:0],
+        account_history=[],
+        execution_records=[],
+        trades=[],
+    )
+    bundle = _bundle(result)
+    assert bundle.status == "available"
+    assert bundle.empty_reason == "no_trades"
+
+
+def test_mismatched_capture_lengths_are_rejected() -> None:
+    base = fixture_result("mixed")
+    assert base.bar_signals is not None
+    result = replace(base, bar_signals=base.bar_signals[:-1])
+    with pytest.raises(ValueError, match="different lengths"):
+        _bundle(result)
+
+
+def test_verify_rejects_foreign_run_and_manifest_identity() -> None:
+    result = fixture_result("mixed")
+    bundle = _bundle(result)
+    artifacts = build_trade_case_artifacts("run", None, {"full": bundle})
+    foreign = artifacts.model_copy(update={"run_id": "other"})
+    with pytest.raises(ValueError, match="different run"):
+        verify_trade_cases(foreign, observations_bundle(result))
+    manifest = artifacts.model_copy(update={"manifest_hash": "c" * 64})
+    with pytest.raises(ValueError, match="identity differs"):
+        verify_trade_cases(manifest, observations_bundle(result))
+
+
+def test_verify_rejects_a_rejection_that_differs_from_its_execution() -> None:
+    result = fixture_result("rejected")
+    bundle = _bundle(result)
+    case = bundle.cases[0]
+    bars = list(case.bars)
+    index = next(
+        offset
+        for offset, bar in enumerate(bars)
+        if bar.bar_index == case.anchor_bar_index
+    )
+    rejection = bars[index].rejections[0].model_copy(update={"execution_id": 7})
+    bars[index] = bars[index].model_copy(update={"rejections": (rejection,)})
+    tampered = bundle.model_copy(
+        update={
+            "cases": (case.model_copy(update={"bars": tuple(bars)}), *bundle.cases[1:])
+        }
+    )
+    with pytest.raises(ValueError, match="no recorded rejected execution"):
+        _verified(tampered, result)
+
+
+def test_verify_rejects_a_trade_reference_outside_the_saved_trades() -> None:
+    result = fixture_result("mixed")
+    bundle = _bundle(result)
+    case = next(item for item in bundle.cases if item.trade_id is not None)
+    tampered = bundle.model_copy(
+        update={
+            "cases": (
+                case.model_copy(update={"trade_id": 99}),
+                *[item for item in bundle.cases if item is not case],
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="outside the saved sequence"):
+        _verified(tampered, result)
+
+
+def test_verify_rejects_a_trade_whose_entry_differs() -> None:
+    result = fixture_result("mixed")
+    bundle = _bundle(result)
+    case = next(item for item in bundle.cases if item.trade_id is not None)
+    assert case.entry_bar_index is not None
+    tampered = bundle.model_copy(
+        update={
+            "cases": (
+                case.model_copy(update={"entry_bar_index": case.entry_bar_index + 1}),
+                *[item for item in bundle.cases if item is not case],
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="trade reference differs"):
+        _verified(tampered, result)
+
+
+def test_verify_requires_observations_with_timestamps_and_account_history() -> None:
+    result = fixture_result("mixed")
+    bundle = _bundle(result)
+    observations = observations_bundle(result)
+    scope = observations.scopes["full"]
+    no_timestamps = observations.model_copy(
+        update={
+            "scopes": {
+                "full": scope.model_copy(update={"timestamps": None}),
+            }
+        }
+    )
+    with pytest.raises(ValueError, match="observation timestamps"):
+        verify_trade_cases(
+            build_trade_case_artifacts("run", None, {"full": bundle}), no_timestamps
+        )
+    no_history = observations.model_copy(
+        update={
+            "scopes": {
+                "full": scope.model_copy(update={"account_history": None}),
+            }
+        }
+    )
+    with pytest.raises(ValueError, match="account history"):
+        verify_trade_cases(
+            build_trade_case_artifacts("run", None, {"full": bundle}), no_history
+        )
+    no_ledger = observations.model_copy(
+        update={
+            "scopes": {
+                "full": scope.model_copy(update={"execution_records": None}),
+            }
+        }
+    )
+    with pytest.raises(ValueError, match="execution ledger"):
+        verify_trade_cases(
+            build_trade_case_artifacts("run", None, {"full": bundle}), no_ledger
+        )
+
+
+def test_case_bar_rejects_a_low_above_another_price() -> None:
+    with pytest.raises(ValueError, match="low is above"):
+        CaseBar(
+            bar_index=0,
+            timestamp="2024-01-01T00:00:00+00:00",
+            open=10.0,
+            high=12.0,
+            low=11.0,
+            close=10.5,
+            signal=0,
+            target_position=0,
+            position_after=0.0,
+        )
+
+
+def test_selection_rejects_a_zero_candidate_count() -> None:
+    bundle = _bundle(fixture_result("mixed"))
+    counts = dict(cast("dict[str, int]", _valid_selection(bundle)["candidate_counts"]))
+    counts[next(iter(counts))] = 0
+    payload = _valid_selection(bundle) | {"candidate_counts": counts}
+    with pytest.raises(ValueError, match="at least one candidate"):
+        CaseSelection.model_validate(payload)
+
+
+def test_artifacts_reject_a_bundle_keyed_by_another_scope() -> None:
+    bundle = _bundle(fixture_result("mixed"))
+    with pytest.raises(ValueError, match="identity differs from its artifact"):
+        build_trade_case_artifacts("run", None, {"other": bundle})
+
+
+def test_numeric_observation_indices_are_not_timestamps() -> None:
+    result = fixture_result("mixed")
+    import numpy as np
+
+    numeric = replace(result, timestamps=np.arange(len(result.equity_curve)))
+    with pytest.raises(ValueError, match="Numeric observation indices"):
+        _bundle(numeric)
+
+
+def test_verify_rejects_a_changed_fill_price() -> None:
+    result = fixture_result("mixed")
+    bundle = _bundle(result)
+    case = next(item for item in bundle.cases if item.kind == "long_entry")
+    bars = list(case.bars)
+    index = next(
+        offset
+        for offset, bar in enumerate(bars)
+        if bar.bar_index == case.anchor_bar_index
+    )
+    fill = bars[index].fills[0].model_copy(update={"price": 1.0})
+    bars[index] = bars[index].model_copy(update={"fills": (fill,)})
+    tampered = bundle.model_copy(
+        update={
+            "cases": (
+                case.model_copy(update={"bars": tuple(bars)}),
+                *[item for item in bundle.cases if item is not case],
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="differs from its recorded execution"):
+        _verified(tampered, result)
+
+
+def test_verify_rejects_a_changed_fill_bar_close() -> None:
+    result = fixture_result("mixed")
+    bundle = _bundle(result)
+    case = next(item for item in bundle.cases if item.kind == "long_entry")
+    bars = list(case.bars)
+    index = next(
+        offset
+        for offset, bar in enumerate(bars)
+        if bar.bar_index == case.anchor_bar_index
+    )
+    # Change both the bar close and the saved account mark so only the
+    # execution market reference can reject the tampered bar.
+    observations = observations_bundle(result)
+    scope = observations.scopes["full"]
+    assert scope.account_history is not None
+    history = list(scope.account_history)
+    state = history[index]
+    history[index] = state.model_copy(update={"mark_price": state.mark_price + 1.0})
+    tampered_observations = observations.model_copy(
+        update={
+            "scopes": {"full": scope.model_copy(update={"account_history": history})}
+        }
+    )
+    bar = bars[index]
+    bars[index] = bar.model_copy(
+        update={
+            "close": bar.close + 1.0,
+            "high": bar.high + 1.0,
+        }
+    )
+    tampered = bundle.model_copy(
+        update={
+            "cases": (
+                case.model_copy(update={"bars": tuple(bars)}),
+                *[item for item in bundle.cases if item is not case],
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="recorded market"):
+        verify_trade_cases(
+            build_trade_case_artifacts("run", None, {"full": tampered}),
+            tampered_observations,
+        )
+
+
+def test_verify_rejects_a_rejection_recorded_on_another_bar() -> None:
+    result = fixture_result("rejected")
+    bundle = _bundle(result)
+    case = bundle.cases[0]
+    bars = list(case.bars)
+    index = next(
+        offset
+        for offset, bar in enumerate(bars)
+        if bar.bar_index == case.anchor_bar_index
+    )
+    moved = bars[index].model_copy(
+        update={
+            "rejections": (
+                bars[index].rejections[0].model_copy(update={"execution_id": 0}),
+            )
+        }
+    )
+    # Move the rejection onto a neighbouring bar that keeps the same window.
+    bars[index] = bars[index].model_copy(update={"rejections": ()})
+    bars[index + 1] = bars[index + 1].model_copy(
+        update={"rejections": moved.rejections}
+    )
+    tampered = bundle.model_copy(
+        update={"cases": (case.model_copy(update={"bars": tuple(bars)}),)}
+    )
+    with pytest.raises(ValueError, match="rejection differs"):
+        _verified(tampered, result)

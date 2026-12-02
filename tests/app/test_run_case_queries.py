@@ -225,3 +225,54 @@ def test_report_manifest_records_case_availability_without_the_section(
     manifest = _Path(str(artifact["path"])).read_text(encoding="utf-8")
     assert '"case_count"' in manifest
     assert '"cases"' in manifest
+
+
+def _rewrite_with_valid_digest(published: PublishedCaseRun, tampered: object) -> None:
+    """Simulate a corrupted producer: new bytes with a matching registered digest."""
+    import hashlib
+
+    from tradingdev.adapters.storage.trade_cases import TradeCaseStore
+    from tradingdev.domain.performance.trade_cases import TradeCaseArtifacts
+
+    artifacts = TradeCaseArtifacts.model_validate(tampered)
+    content = TradeCaseStore._encode(artifacts)
+    path = published.workspace.runs / published.run_id / "trade_cases.json"
+    path.write_bytes(content)
+    with published.store.connection() as connection:
+        connection.execute(
+            "update artifacts set sha256 = ? where artifact_id = ?",
+            (hashlib.sha256(content).hexdigest(), f"{published.run_id}:trade_cases"),
+        )
+
+
+def _tampered_artifacts(published: PublishedCaseRun) -> object:
+    artifacts = published.cases
+    bundle = artifacts.scopes["full"]
+    case = bundle.cases[0]
+    bar = case.bars[0].model_copy(update={"close": case.bars[0].close + 1.0})
+    tampered_case = case.model_copy(update={"bars": (bar, *case.bars[1:])})
+    tampered_bundle = bundle.model_copy(
+        update={"cases": (tampered_case, *bundle.cases[1:])}
+    )
+    return artifacts.model_copy(update={"scopes": {"full": tampered_bundle}})
+
+
+def test_semantically_tampered_cases_are_rejected_even_with_a_valid_digest(
+    tmp_path: Path,
+) -> None:
+    published = publish_case_run(tmp_path)
+    _rewrite_with_valid_digest(published, _tampered_artifacts(published))
+    response = _service(published).get_run_cases(published.run_id)
+    assert response["success"] is False
+    assert response["code"] == "case_evidence_invalid"
+
+
+def test_report_refuses_semantically_tampered_cases_with_a_valid_digest(
+    tmp_path: Path,
+) -> None:
+    published = publish_case_run(tmp_path)
+    _rewrite_with_valid_digest(published, _tampered_artifacts(published))
+    result = _report(published, ["overview", "cases"])
+    assert result["success"] is False
+    assert result["code"] == "case_evidence_invalid"
+    assert not (published.workspace.root / "reports").exists()

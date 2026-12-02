@@ -506,7 +506,10 @@ class ReportService:
             config = loaded.manifest.config_copy() if loaded.manifest else None
             case_evidence = self._history.load_cases(run_id)
             if case_evidence is not None:
-                verify_trade_cases(case_evidence, loaded.observations)
+                try:
+                    verify_trade_cases(case_evidence, loaded.observations)
+                except ValueError as exc:
+                    raise HistoryReadError("case_evidence_invalid", str(exc)) from exc
             for scope_id, scope in bundle.scopes.items():
                 entry = {"scope_id": scope_id, **scope.model_dump(mode="json")}
                 entry["cases"] = _case_payload(case_evidence, scope_id)

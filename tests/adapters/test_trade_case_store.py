@@ -11,6 +11,7 @@ from tradingdev.adapters.storage.trade_cases import (
     TradeCaseArtifactError,
     TradeCaseStore,
 )
+from tradingdev.domain.performance.trade_cases import build_trade_case_artifacts
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -88,3 +89,34 @@ def test_invalid_run_id_cannot_escape_the_workspace(tmp_path: Path) -> None:
     store = TradeCaseStore(published.workspace, published.store)
     with pytest.raises(TradeCaseArtifactError, match="Invalid run ID"):
         store.path("../escape")
+
+
+def test_publish_requires_the_run_identity(tmp_path: Path) -> None:
+    published = publish_case_run(tmp_path)
+    store = TradeCaseStore(published.workspace, published.store)
+    scope = published.cases.scopes["full"].model_copy(update={"run_id": "missing"})
+    foreign = build_trade_case_artifacts("missing", None, {"full": scope})
+    with pytest.raises(TradeCaseArtifactError, match="identity differs from its run"):
+        store.publish(foreign)
+
+
+def test_republishing_identical_bytes_is_idempotent(tmp_path: Path) -> None:
+    published = publish_case_run(tmp_path)
+    store = TradeCaseStore(published.workspace, published.store)
+    first = store.path(published.run_id).read_bytes()
+    store.publish(published.cases)
+    assert store.path(published.run_id).read_bytes() == first
+
+
+def test_a_registered_artifact_for_another_path_is_rejected(tmp_path: Path) -> None:
+    published = publish_case_run(tmp_path)
+    store = TradeCaseStore(published.workspace, published.store)
+    other = published.workspace.runs / "elsewhere.json"
+    other.write_bytes(store.path(published.run_id).read_bytes())
+    with published.store.connection() as connection:
+        connection.execute(
+            "update artifacts set path = ? where artifact_id = ?",
+            (str(other), f"{published.run_id}:trade_cases"),
+        )
+    with pytest.raises(TradeCaseArtifactError, match="does not belong"):
+        store.load(published.run_id)

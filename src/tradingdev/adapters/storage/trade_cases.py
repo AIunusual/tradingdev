@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING
 
-from tradingdev.adapters.storage.filesystem import now_iso, sha256_file
+from tradingdev.adapters.storage.filesystem import now_iso
 from tradingdev.domain.performance.trade_cases import TradeCaseArtifacts
 
 if TYPE_CHECKING:
@@ -182,19 +182,6 @@ class TradeCaseStore:
     def registered(self, run_id: str) -> bool:
         """Report whether a run registered case evidence, without reading it."""
         return self._store.get_artifact(f"{run_id}:trade_cases") is not None
-
-    def verify_registered(self, run_id: str) -> None:
-        """A retry may reuse a run only while its registered bytes are intact."""
-        for artifact in self._store.list_artifacts(run_id):
-            try:
-                if sha256_file(Path(artifact["path"])) != artifact.get("sha256"):
-                    raise ValueError("SHA-256 differs from the registered artifact")
-            except (OSError, TypeError, ValueError) as exc:
-                raise TradeCaseArtifactError(
-                    "trade_case_artifact_invalid",
-                    "Existing artifact is missing or corrupt: "
-                    f"{artifact['artifact_id']}",
-                ) from exc
 
 
 __all__ = ["TradeCaseArtifactError", "TradeCaseStore"]
