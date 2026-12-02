@@ -758,6 +758,7 @@ _CASE_REASONS = {
     "missing_timestamps": "執行時沒有保存 UTC 時間，因此不提供成交案例。",
     "missing_execution_records": "執行時沒有保存委託／成交紀錄，因此不提供成交案例。",
     "missing_account_history": "執行時沒有保存逐根帳戶狀態，因此不提供成交案例。",
+    "case_evidence_failed": "執行資料無法組成一致的 K 棒案例，因此不提供案例。",
     "no_trades": "此執行沒有成交，因此沒有成交案例。",
 }
 _CASE_UP = "#c0392b"
@@ -783,7 +784,9 @@ def _case_outcome(bar: dict[str, Any]) -> str:
     parts = []
     for fill in bar["fills"]:
         side = "買入" if fill["side"] == "buy" else "賣出"
-        reason = "期末平倉" if fill["reason"] == "terminal_liquidation" else "依訊號"
+        reason = (
+            "期末平倉" if fill["reason"] == "terminal_liquidation" else "依委託規則"
+        )
         parts.append(
             f"<strong>{side} {_case_number(fill['price'])}</strong>"
             f"<br><small>{reason}；手續費 {_case_number(fill['fees'])}；"

@@ -49,13 +49,14 @@ type CaseKind = Literal[
     "open_position",
     "rejected_order",
 ]
-type CaseFillReason = Literal["signal", "terminal_liquidation"]
+type CaseFillReason = Literal["order", "terminal_liquidation"]
 type CaseUnavailableReason = Literal[
     "unsupported_volume_accounting",
     "missing_market_bars",
     "missing_timestamps",
     "missing_execution_records",
     "missing_account_history",
+    "case_evidence_failed",
 ]
 type CaseDirection = Literal["long", "short"]
 
@@ -506,7 +507,7 @@ def _grouped_fills(
                     * record.filled_size,
                     reason="terminal_liquidation"
                     if record.execution_id == terminal_execution_id
-                    else "signal",
+                    else "order",
                 )
             )
         elif record.status == "rejected":
@@ -674,23 +675,40 @@ def cases_from_pipeline(
     )
     scopes: dict[str, TradeCaseBundle] = {}
     for scope in executed_scopes(pipeline):
-        scopes[scope.scope_id] = build_trade_cases(
-            run_id=run_id,
-            scope=scope.scope_id,
-            result=scope.result,
-            identity=TradeCaseIdentity(
-                strategy_id=strategy_id,
-                revision_id=revision_id,
-                source_hash=source_hash,
-                parameters=scope_parameters.get(scope.scope_id, {}),
-                dataset_id=dataset_id,
-                symbol=symbol,
-                timeframe=timeframe,
-            ),
-            manifest_hash=manifest_hash,
-            split=scope.split,
-            fold_index=scope.fold_index,
+        identity = TradeCaseIdentity(
+            strategy_id=strategy_id,
+            revision_id=revision_id,
+            source_hash=source_hash,
+            parameters=scope_parameters.get(scope.scope_id, {}),
+            dataset_id=dataset_id,
+            symbol=symbol,
+            timeframe=timeframe,
         )
+        try:
+            bundle = build_trade_cases(
+                run_id=run_id,
+                scope=scope.scope_id,
+                result=scope.result,
+                identity=identity,
+                manifest_hash=manifest_hash,
+                split=scope.split,
+                fold_index=scope.fold_index,
+            )
+        except ValueError as exc:
+            # Case evidence is supplementary: a scope that cannot be captured
+            # must not abort publishing the backtest that already succeeded.
+            bundle = _unavailable(
+                run_id=run_id,
+                scope=scope.scope_id,
+                split=scope.split,
+                fold_index=scope.fold_index,
+                mode="signal" if scope.result.mode == "signal" else "volume",
+                manifest_hash=manifest_hash,
+                identity=identity,
+                reason="case_evidence_failed",
+                detail=str(exc),
+            )
+        scopes[scope.scope_id] = bundle
     return build_trade_case_artifacts(run_id, manifest_hash, scopes)
 
 

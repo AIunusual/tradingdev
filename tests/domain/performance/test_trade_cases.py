@@ -144,7 +144,7 @@ def test_only_the_appended_liquidation_is_labelled_on_a_shared_final_bar() -> No
         if bar.bar_index == 23
     )
     reasons = {fill.side: fill.reason for fill in final_bar.fills}
-    assert reasons == {"buy": "signal", "sell": "terminal_liquidation"}
+    assert reasons == {"buy": "order", "sell": "terminal_liquidation"}
 
 
 def test_open_trade_case_anchors_on_the_last_bar_and_has_no_exit() -> None:
@@ -345,7 +345,7 @@ def test_case_bar_rejects_an_impossible_candle_and_a_fill_marked_rejected() -> N
                     price=10.0,
                     fees=0.1,
                     slippage_cost=0.1,
-                    reason="signal",
+                    reason="order",
                 ),
             ),
             rejections=(
@@ -859,3 +859,29 @@ def test_verify_rejects_a_rejection_recorded_on_another_bar() -> None:
     )
     with pytest.raises(ValueError, match="rejection differs"):
         _verified(tampered, result)
+
+
+def test_a_scope_that_cannot_be_captured_keeps_the_run_publishable() -> None:
+    """Supplementary evidence must never abort an already completed backtest."""
+    result = fixture_result("mixed")
+    assert result.market_bars is not None
+    broken = result.market_bars.copy()
+    broken[4] = (broken[4][0], broken[4][2], broken[4][1], broken[4][3])
+    pipeline = PipelineResult(
+        mode="simple", backtest_result=replace(result, market_bars=broken)
+    )
+    artifacts = cases_from_pipeline(
+        "run",
+        pipeline,
+        strategy_id="fixture",
+        revision_id=None,
+        source_hash=None,
+        dataset_id=None,
+        symbol="BTCUSDT",
+        timeframe="1h",
+        scope_parameters={"full": {}},
+    )
+    bundle = artifacts.scopes["full"]
+    assert bundle.status == "unavailable"
+    assert bundle.reason == "case_evidence_failed"
+    assert bundle.cases == ()

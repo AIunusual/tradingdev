@@ -911,8 +911,11 @@ trade cases (both absent for a rejected attempt), `anchor_bar_index`,
 `timestamp`, `open`/`high`/`low`/`close`, the strategy `signal`, the applied
 `target_position`, `position_after`, and the `fills` and `rejections` recorded on
 that bar. A fill keeps `execution_id`, `order_id`, `side`, `price`, `fees`,
-`slippage_cost` and `reason` (`signal` or `terminal_liquidation`); a rejection
-keeps `execution_id` and the recorded `reason` and is never drawn as a fill.
+`slippage_cost` and `reason`: `order` for any fill the engine produced from an
+order, or `terminal_liquidation` for the appended final-close fill. The case does
+not attribute a stop-loss or take-profit trigger; the execution ledger carries
+that detail. A rejection keeps `execution_id` and the recorded `reason` and is
+never drawn as a fill.
 
 **Selection.** `rule: "fixed-kind-then-time-v1"` selects the earliest case of
 each observed kind in the fixed order `long_entry`, `short_entry`, `reversal`,
