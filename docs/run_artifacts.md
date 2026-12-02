@@ -866,8 +866,9 @@ saved JSON only: no replay, current strategy loading, pickle, or data download.
 `get_run_cases` reads bounded saved execution cases: without a selector it lists
 the fixed-rule excerpt with its selection limits, and with `trade_id` or `case_id`
 it returns that case's bars, signals, positions and recorded fills. `case_id`
-reaches a rejected attempt, which has no trade. A selector outside the excerpt is
-`not_selected`, not absent evidence. See [Saved Trade Cases](#saved-trade-cases).
+reaches a rejected attempt, which has no trade. The two selectors cannot be
+combined; supplying both returns `invalid_history_query`. A selector outside the
+excerpt is `not_selected`, not absent evidence. See [Saved Trade Cases](#saved-trade-cases).
 
 `get_run_executions` reads `records` with optional filled/ignored/rejected status,
 buy/sell side and timestamp filters. Side refers to filled order direction;
@@ -914,8 +915,9 @@ that bar. A fill keeps `execution_id`, `order_id`, `side`, `price`, `fees`,
 `slippage_cost` and `reason`: `order` for any fill the engine produced from an
 order, or `terminal_liquidation` for the appended final-close fill. The case does
 not attribute a stop-loss or take-profit trigger; the execution ledger carries
-that detail. A rejection keeps `execution_id` and the recorded `reason` and is
-never drawn as a fill.
+that detail. A rejection keeps `execution_id` and its `reason`, which is the
+recorded status text or the fallback `rejected` when the execution recorded none;
+it is never drawn as a fill.
 
 **Selection.** `rule: "fixed-kind-then-time-v1"` selects the earliest case of
 each observed kind in the fixed order `long_entry`, `short_entry`, `reversal`,
