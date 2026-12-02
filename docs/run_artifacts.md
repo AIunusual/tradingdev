@@ -728,7 +728,7 @@ the following files are independently registered under `runs/<run_id>/`:
 | `strategy.py` | Source snapshot when a source path is available; generated source is from the selected immutable revision. |
 | `dataset_fingerprint.json` | Dataset identity and fingerprint, not a complete archive of inputs. |
 | `pipeline_result.pkl` | Dashboard cache for completed backtest/walk-forward runs, including successful backtest comparison children. |
-| `trade_cases.json` | Bounded saved execution cases for completed signal-mode scopes of a run published from an executed pipeline (backtest, walk-forward fold, comparison child, CLI save); see [Saved Trade Cases](#saved-trade-cases). Optimization runs publish performance scopes without a pipeline, and runs published before this artifact existed have none. |
+| `trade_cases.json` | Bounded saved execution cases for the scopes of a run published from an executed pipeline (backtest, walk-forward fold, comparison child, CLI save). Signal-mode scopes carry cases; volume-mode scopes carry an entry that reports why they have none. Optimization runs publish performance scopes without a pipeline, and runs published before this artifact existed have none. See [Saved Trade Cases](#saved-trade-cases). |
 | `research_evidence.json` | Independently readable approved explanation when recorded; see [Research Evidence Records](#research-evidence-records). |
 
 For both background runs and direct CLI backtests, saving a [statistics analysis](statistics_analysis.md)
