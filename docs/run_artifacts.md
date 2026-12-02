@@ -928,15 +928,19 @@ bar; a still-open position and a final-close liquidation are anchored on the las
 observed bar. The excerpt is not a complete behaviour or performance sample.
 
 **Availability.** Cases are captured only for signal-mode scopes that recorded
-OHLC bars, timestamps, an execution ledger and per-bar account states. A
+`open`, `high`, `low` and `close`, timestamps, an execution ledger and per-bar
+account states. A run can complete from `close` alone, with a missing `open`
+defaulted to it, but such a scope has no case evidence and reports
+`missing_market_bars`. A
 volume-mode scope still saves a bundle, which reports
 `unsupported_volume_accounting`. A scope missing a captured observation reports
 `missing_market_bars`, `missing_timestamps`, `missing_execution_records` or
 `missing_account_history`. Bars and signals are withheld together when the
 strategy's own signal is missing or outside `-1`/`0`/`1` on any bar; that also
 reports `missing_market_bars`, with a detail naming the signals, even when OHLC
-bars exist; a captured signal that still reaches case construction outside that
-vocabulary is rejected as `case_evidence_failed`. A scope whose captured bars or records cannot form a consistent case,
+bars exist; the check runs on the recorded values, so a fractional signal is not
+truncated into a valid one. A captured signal that still reaches case construction
+outside that vocabulary is rejected as `case_evidence_failed`. A scope whose captured bars or records cannot form a consistent case,
 such as an incoherent OHLC bar, reports `case_evidence_failed` with the reason;
 the completed backtest is still published with that scope marked unavailable. An
 empty signal-mode input captures no bars to select from and reports `no_trades`.

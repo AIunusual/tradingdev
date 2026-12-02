@@ -491,6 +491,17 @@ def test_terminal_liquidation_bar_is_reported_only_when_one_was_appended() -> No
     assert still_open.execution_records[-1].bar_index == 4
 
 
+def test_a_fractional_signal_captures_no_case_bars() -> None:
+    """Casting first would publish a 1 for a 1.5 the strategy never emitted."""
+    engine = SignalBacktestEngine(init_cash=1000.0, fees=0.0, slippage=0.0, freq="1h")
+    market = _market([0, 1, 1, 0, 0])
+    market["signal"] = [0.0, 1.5, 1.0, 0.0, 0.0]
+    result = engine.run(market)
+    assert result.market_bars is None
+    assert result.bar_signals is None
+    assert result.bar_targets is None
+
+
 def test_a_frame_without_ohlc_captures_no_case_bars() -> None:
     engine = SignalBacktestEngine(init_cash=1000.0, fees=0.0, slippage=0.0, freq="1h")
     market = _market([0, 1, 1, 0, 0]).drop(columns=["high", "low"])

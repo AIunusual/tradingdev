@@ -190,13 +190,17 @@ def _captured_bars(
     raw = market["signal"]
     if raw.isna().any():
         return None, None, None
-    signals = raw.astype(int)
-    if not signals.isin((-1, 0, 1)).all():
+    values = raw.to_numpy()
+    # Check the recorded values before casting: ``astype(int)`` would turn 1.5
+    # into a valid-looking 1 and publish evidence for a signal the strategy
+    # never emitted.
+    if values.dtype == np.bool_ or not np.isin(values, (-1, 0, 1)).all():
         return None, None, None
+    signals = np.asarray(values, dtype=np.int64)
     bars = market[["open", "high", "low", "close"]].to_numpy(dtype=np.float64)
     return (
         cast("npt.NDArray[np.float64]", bars),
-        cast("npt.NDArray[np.int64]", signals.to_numpy()),
+        cast("npt.NDArray[np.int64]", signals),
         cast("npt.NDArray[np.int64]", target.to_numpy()),
     )
 
