@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import vectorbt as vbt
@@ -27,6 +27,7 @@ from tradingdev.domain.backtest.result import BacktestResult
 from tradingdev.shared.utils.logger import setup_logger
 
 if TYPE_CHECKING:
+    import numpy.typing as npt
     import pandas as pd
 
 logger = setup_logger(__name__)
@@ -124,7 +125,7 @@ class SignalBacktestEngine(BaseBacktestEngine):
             kwargs["tp_stop"] = self._take_profit
 
         pf = vbt.Portfolio.from_signals(**kwargs)
-        pf = _liquidate_at_last_close(pf, self._fees, self._slippage)
+        pf, liquidation_bar = _liquidate_at_last_close(pf, self._fees, self._slippage)
 
         analysis = calculate_metrics(
             pf,
@@ -145,6 +146,7 @@ class SignalBacktestEngine(BaseBacktestEngine):
         execution_records, account_history = extract_execution_records(
             pf, market, timestamps
         )
+        market_bars, bar_signals, bar_targets = _captured_bars(market, signal)
 
         return BacktestResult(
             metrics=metrics,
@@ -157,26 +159,63 @@ class SignalBacktestEngine(BaseBacktestEngine):
             returns=analysis.returns,
             execution_records=execution_records,
             account_history=account_history,
+            market_bars=market_bars,
+            bar_signals=bar_signals,
+            bar_targets=bar_targets,
+            terminal_liquidation_bar=liquidation_bar,
         )
+
+
+def _captured_bars(
+    market: pd.DataFrame, target: pd.Series
+) -> tuple[
+    npt.NDArray[np.float64] | None,
+    npt.NDArray[np.int64] | None,
+    npt.NDArray[np.int64] | None,
+]:
+    """Copy the executed OHLC and signals for bounded case evidence.
+
+    Nothing is re-read or re-simulated later. A frame without OHLC, or a signal
+    outside the documented ``-1``/``0``/``1`` vocabulary, captures no case
+    evidence instead of publishing a guessed bar shape.
+    """
+    if not {"open", "high", "low", "close"} <= set(market.columns):
+        return None, None, None
+    raw = market["signal"]
+    if raw.isna().any():
+        return None, None, None
+    signals = raw.astype(int)
+    if not signals.isin((-1, 0, 1)).all():
+        return None, None, None
+    bars = market[["open", "high", "low", "close"]].to_numpy(dtype=np.float64)
+    return (
+        cast("npt.NDArray[np.float64]", bars),
+        cast("npt.NDArray[np.int64]", signals.to_numpy()),
+        cast("npt.NDArray[np.int64]", target.to_numpy()),
+    )
 
 
 def _liquidate_at_last_close(
     portfolio: vbt.Portfolio, fees: float, slippage: float
-) -> vbt.Portfolio:
+) -> tuple[vbt.Portfolio, int | None]:
     """Append a real closing fill after the final bar's ordinary executions.
 
     Preserve the original bar index and every signal/stop fill, including an
     entry or reversal at the final open. Native order processing supplies the
     matching cash, fee, debt, trade and execution-log accounting. An unfillable
     close fails the run instead of publishing a partly liquidated account.
+
+    Return the liquidation bar index, or ``None`` when nothing was appended, so
+    case evidence can label that fill from the engine rather than guess it from
+    a price or an order position.
     """
     original_logs = portfolio.logs.records_arr
     if not len(original_logs):
-        return portfolio
+        return portfolio, None
     last = original_logs[-1]
     position = float(last["new_position"])
     if position == 0:
-        return portfolio
+        return portfolio, None
     original_orders = portfolio.orders.records_arr
     orders = np.empty(len(original_orders) + 1, dtype=original_orders.dtype)
     orders[:-1] = original_orders
@@ -209,6 +248,9 @@ def _liquidate_at_last_close(
     )
     if result.status != OrderStatus.Filled or state.position != 0:
         raise ValueError("Terminal liquidation could not close the entire position")
-    return portfolio.replace(
-        order_records=orders[: state.oidx], log_records=logs[: state.lidx]
+    return (
+        portfolio.replace(
+            order_records=orders[: state.oidx], log_records=logs[: state.lidx]
+        ),
+        int(len(portfolio.close) - 1),
     )

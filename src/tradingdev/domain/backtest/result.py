@@ -39,6 +39,14 @@ class BacktestResult:
             when not recorded, and an empty list when recorded without orders.
         account_history: Per-bar generic VectorBT cash, assets and equity; these
             are not exchange wallet balances or perpetual margin snapshots.
+        market_bars: Per-bar ``open``/``high``/``low``/``close`` copied from the
+            executed frame, or ``None`` when the frame lacked them. Captured for
+            bounded case evidence only; it is not a market-data cache.
+        bar_signals: The strategy's own per-bar signal before the one-bar
+            execution delay, or ``None`` when it was not captured.
+        bar_targets: The per-bar target direction the engine actually applied.
+        terminal_liquidation_bar: Index of the appended final-close liquidation,
+            or ``None`` when no position remained open at the end.
     """
 
     metrics: dict[str, MetricScalar]
@@ -51,3 +59,7 @@ class BacktestResult:
     returns: npt.NDArray[np.float64] | None = None
     execution_records: list[ExecutionRecord] | None = None
     account_history: list[AccountState] | None = None
+    market_bars: npt.NDArray[np.float64] | None = None
+    bar_signals: npt.NDArray[np.int64] | None = None
+    bar_targets: npt.NDArray[np.int64] | None = None
+    terminal_liquidation_bar: int | None = None

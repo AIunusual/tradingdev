@@ -1,0 +1,411 @@
+"""Saved trade-case evidence: bounded selection, integrity and refusals."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import TYPE_CHECKING
+
+import pytest
+from tests.trade_case_fixtures import (
+    BARS,
+    FEES,
+    SLIPPAGE,
+    fixture_result,
+    observations_bundle,
+)
+
+from tradingdev.domain.backtest.pipeline_result import PipelineResult
+from tradingdev.domain.performance.artifacts import scope_from_backtest
+from tradingdev.domain.performance.trade_cases import (
+    CASE_KIND_ORDER,
+    MAX_CASE_BARS,
+    MAX_CASES,
+    WINDOW_BEFORE,
+    CaseBar,
+    CaseFill,
+    CaseRejection,
+    CaseSelection,
+    TradeCaseBundle,
+    TradeCaseIdentity,
+    build_trade_case_artifacts,
+    build_trade_cases,
+    cases_from_pipeline,
+    verify_trade_cases,
+)
+
+if TYPE_CHECKING:
+    from tradingdev.domain.backtest.result import BacktestResult
+
+
+def _bundle(result: BacktestResult) -> TradeCaseBundle:
+    return build_trade_cases(
+        run_id="run",
+        scope="full",
+        result=result,
+        identity=TradeCaseIdentity(strategy_id="fixture"),
+        manifest_hash=None,
+        split="full",
+        fold_index=None,
+    )
+
+
+def _verified(bundle: TradeCaseBundle, result: BacktestResult) -> None:
+    verify_trade_cases(
+        build_trade_case_artifacts("run", None, {"full": bundle}),
+        observations_bundle(result),
+    )
+
+
+def test_signal_precedes_its_fill_by_exactly_one_bar() -> None:
+    """A signal at bar N closes; the fill is at bar N+1's open, never the same bar."""
+    bundle = _bundle(fixture_result("mixed"))
+    entry = next(case for case in bundle.cases if case.kind == "long_entry")
+    signal_bar = next(
+        bar for bar in entry.bars if bar.bar_index == entry.anchor_bar_index - 1
+    )
+    fill_bar = next(
+        bar for bar in entry.bars if bar.bar_index == entry.anchor_bar_index
+    )
+    assert signal_bar.signal == 1
+    assert signal_bar.fills == ()
+    assert signal_bar.target_position == 0
+    assert len(fill_bar.fills) == 1
+    assert fill_bar.fills[0].side == "buy"
+    # The strategy still targets long on the fill bar; only the applied target
+    # (shifted by one bar) drives the execution.
+    assert fill_bar.signal == 1
+    assert fill_bar.target_position == 1
+
+
+def test_fill_price_fees_and_utc_come_from_the_recorded_execution() -> None:
+    """Prices and costs must match the saved execution, not a re-estimate."""
+    result = fixture_result("mixed")
+    bundle = _bundle(result)
+    entry = next(case for case in bundle.cases if case.kind == "long_entry")
+    fill_bar = next(
+        bar for bar in entry.bars if bar.bar_index == entry.anchor_bar_index
+    )
+    fill = fill_bar.fills[0]
+    assert result.market_bars is not None
+    open_price = float(result.market_bars[entry.anchor_bar_index][0])
+    assert fill.price == pytest.approx(open_price * (1 + SLIPPAGE), rel=1e-12)
+    assert fill.fees == pytest.approx(fill_bar.position_after * fill.price * FEES)
+    assert fill.slippage_cost == pytest.approx(
+        fill_bar.position_after * open_price * SLIPPAGE
+    )
+    assert fill_bar.timestamp == "2024-01-01T03:00:00+00:00"
+
+
+def test_reversal_case_shows_the_opening_fill_on_the_flip_bar() -> None:
+    bundle = _bundle(fixture_result("mixed"))
+    reversal = next(case for case in bundle.cases if case.kind == "reversal")
+    anchor = next(
+        bar for bar in reversal.bars if bar.bar_index == reversal.anchor_bar_index
+    )
+    assert [fill.side for fill in anchor.fills] == ["buy"]
+    assert reversal.direction == "long"
+    assert reversal.entry_bar_index == reversal.anchor_bar_index
+    assert reversal.exit_bar_index == BARS - 1
+    assert reversal.exit_in_window is False
+
+
+def test_terminal_liquidation_is_labelled_by_the_engine_not_by_price() -> None:
+    result = fixture_result("mixed")
+    assert result.terminal_liquidation_bar == BARS - 1
+    bundle = _bundle(result)
+    liquidation = next(
+        case for case in bundle.cases if case.kind == "terminal_liquidation"
+    )
+    assert liquidation.anchor_bar_index == BARS - 1
+    bar = next(
+        item
+        for item in liquidation.bars
+        if item.bar_index == liquidation.anchor_bar_index
+    )
+    assert [fill.reason for fill in bar.fills] == ["terminal_liquidation"]
+    assert [fill.side for fill in bar.fills] == ["sell"]
+    assert result.market_bars is not None
+    close = float(result.market_bars[-1][3])
+    assert bar.fills[0].price == pytest.approx(close * (1 - SLIPPAGE), rel=1e-12)
+
+
+def test_open_trade_case_anchors_on_the_last_bar_and_has_no_exit() -> None:
+    bundle = _bundle(fixture_result("open"))
+    case = next(item for item in bundle.cases if item.kind == "open_position")
+    assert case.anchor_bar_index == 11
+    assert case.exit_bar_index is None
+    assert case.exit_in_window is False
+    assert case.entry_in_window is False
+    assert case.bars[-1].position_after > 0
+
+
+def test_rejected_attempt_is_evidence_but_never_a_fill() -> None:
+    bundle = _bundle(fixture_result("rejected"))
+    assert [case.kind for case in bundle.cases] == ["rejected_order"]
+    case = bundle.cases[0]
+    assert case.trade_id is None
+    assert case.direction is None
+    bar = next(item for item in case.bars if item.bar_index == case.anchor_bar_index)
+    assert bar.fills == ()
+    assert [item.reason for item in bar.rejections] == ["size_is_zero"]
+
+
+def test_zero_trade_scope_reports_no_cases_and_its_reason() -> None:
+    bundle = _bundle(fixture_result("flat"))
+    assert bundle.status == "available"
+    assert bundle.cases == ()
+    assert bundle.empty_reason == "no_trades"
+    assert bundle.selection is not None
+    assert bundle.selection.available_kinds == ()
+
+
+def test_selection_is_reproducible_and_capped() -> None:
+    result = fixture_result("mixed")
+    first = _bundle(result)
+    second = _bundle(result)
+    assert first == second
+    assert 0 < len(first.cases) <= MAX_CASES
+    assert all(len(case.bars) <= MAX_CASE_BARS for case in first.cases)
+    selection = first.selection
+    assert selection is not None
+    assert selection.rule == "fixed-kind-then-time-v1"
+    assert selection.window_before == WINDOW_BEFORE
+    assert sum(selection.candidate_counts.values()) >= len(first.cases)
+    assert tuple(selection.available_kinds) == tuple(
+        kind for kind in CASE_KIND_ORDER if kind in selection.candidate_counts
+    )
+    assert tuple(selection.selected_kinds) == tuple(
+        dict.fromkeys(case.kind for case in first.cases)
+    )
+
+
+def test_selection_keeps_one_case_per_kind_before_filling_by_time() -> None:
+    """With more evidence than slots, every observed kind must still appear."""
+    bundle = _bundle(fixture_result("mixed"))
+    assert bundle.selection is not None
+    assert set(bundle.selection.available_kinds) <= set(bundle.selection.selected_kinds)
+    assert bundle.selection.truncated is (
+        sum(bundle.selection.candidate_counts.values()) > len(bundle.cases)
+    )
+
+
+def test_verify_accepts_the_published_bundle_and_rejects_a_foreign_scope() -> None:
+    result = fixture_result("mixed")
+    bundle = _bundle(result)
+    _verified(bundle, result)
+    other = build_trade_cases(
+        run_id="run",
+        scope="other",
+        result=result,
+        identity=TradeCaseIdentity(strategy_id="fixture"),
+        manifest_hash=None,
+        split="full",
+        fold_index=None,
+    )
+    with pytest.raises(ValueError, match="unknown observation scope"):
+        verify_trade_cases(
+            build_trade_case_artifacts("run", None, {"other": other}),
+            observations_bundle(result),
+        )
+
+
+def test_verify_rejects_a_tampered_bar_close() -> None:
+    result = fixture_result("mixed")
+    bundle = _bundle(result)
+    case = bundle.cases[0]
+    tampered_bar = case.bars[0].model_copy(update={"close": case.bars[0].close + 1.0})
+    tampered = bundle.model_copy(
+        update={
+            "cases": (
+                case.model_copy(update={"bars": (tampered_bar, *case.bars[1:])}),
+                *bundle.cases[1:],
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="close differs"):
+        _verified(tampered, result)
+
+
+def test_verify_rejects_a_tampered_position() -> None:
+    result = fixture_result("mixed")
+    bundle = _bundle(result)
+    case = bundle.cases[0]
+    tampered_bar = case.bars[0].model_copy(
+        update={"position_after": case.bars[0].position_after + 1.0}
+    )
+    tampered = bundle.model_copy(
+        update={
+            "cases": (
+                case.model_copy(update={"bars": (tampered_bar, *case.bars[1:])}),
+                *bundle.cases[1:],
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="position differs"):
+        _verified(tampered, result)
+
+
+def test_verify_rejects_a_fill_without_its_recorded_execution() -> None:
+    result = fixture_result("mixed")
+    bundle = _bundle(result)
+    case = next(item for item in bundle.cases if item.kind == "long_entry")
+    bars = list(case.bars)
+    index = next(
+        offset
+        for offset, bar in enumerate(bars)
+        if bar.bar_index == case.anchor_bar_index
+    )
+    fill = bars[index].fills[0].model_copy(update={"execution_id": 999})
+    bars[index] = bars[index].model_copy(update={"fills": (fill,)})
+    tampered = bundle.model_copy(
+        update={
+            "cases": (case.model_copy(update={"bars": tuple(bars)}), *bundle.cases[1:])
+        }
+    )
+    with pytest.raises(ValueError, match="no recorded filled execution"):
+        _verified(tampered, result)
+
+
+def test_verify_rejects_a_bar_outside_the_saved_sequence() -> None:
+    result = fixture_result("mixed")
+    bundle = _bundle(result)
+    case = bundle.cases[0]
+    shift = BARS * 2
+    shifted = tuple(
+        bar.model_copy(update={"bar_index": bar.bar_index + shift}) for bar in case.bars
+    )
+    broken = case.model_copy(
+        update={
+            "bars": shifted,
+            "window_start_index": shifted[0].bar_index,
+            "anchor_bar_index": case.anchor_bar_index + shift,
+            "entry_bar_index": case.entry_bar_index + shift
+            if case.entry_bar_index is not None
+            else None,
+            "exit_bar_index": case.exit_bar_index + shift
+            if case.exit_bar_index is not None
+            else None,
+        }
+    )
+    tampered = bundle.model_copy(update={"cases": (broken, *bundle.cases[1:])})
+    with pytest.raises(ValueError, match="outside the saved observation"):
+        _verified(tampered, result)
+
+
+def test_case_bar_rejects_an_impossible_candle_and_a_fill_marked_rejected() -> None:
+    with pytest.raises(ValueError, match="high is below"):
+        CaseBar(
+            bar_index=0,
+            timestamp="2024-01-01T00:00:00+00:00",
+            open=10.0,
+            high=9.0,
+            low=8.0,
+            close=9.5,
+            signal=0,
+            target_position=0,
+            position_after=0.0,
+        )
+    with pytest.raises(ValueError, match="both filled and rejected"):
+        CaseBar(
+            bar_index=0,
+            timestamp="2024-01-01T00:00:00+00:00",
+            open=10.0,
+            high=11.0,
+            low=9.0,
+            close=9.5,
+            signal=0,
+            target_position=0,
+            position_after=0.0,
+            fills=(
+                CaseFill(
+                    execution_id=1,
+                    order_id=1,
+                    side="buy",
+                    price=10.0,
+                    fees=0.1,
+                    slippage_cost=0.1,
+                    reason="signal",
+                ),
+            ),
+            rejections=(
+                CaseRejection(execution_id=1, status="rejected", reason="size_is_zero"),
+            ),
+        )
+
+
+def test_case_window_must_be_contiguous_and_cover_its_anchor() -> None:
+    bundle = _bundle(fixture_result("mixed"))
+    case = bundle.cases[0]
+    gapped = (
+        case.bars[0],
+        *(
+            bar.model_copy(update={"bar_index": bar.bar_index + 1})
+            for bar in case.bars[1:]
+        ),
+    )
+    with pytest.raises(ValueError, match="contiguous"):
+        type(case).model_validate(case.model_dump() | {"bars": gapped})
+    with pytest.raises(ValueError, match="anchor lies outside"):
+        type(case).model_validate(
+            case.model_dump() | {"anchor_bar_index": case.bars[-1].bar_index + 5}
+        )
+
+
+def test_bundle_refuses_available_evidence_without_a_selection() -> None:
+    with pytest.raises(ValueError, match="requires its selection record"):
+        TradeCaseBundle(
+            run_id="run",
+            scope="full",
+            split="full",
+            mode="signal",
+            identity=TradeCaseIdentity(strategy_id="fixture"),
+            status="available",
+        )
+
+
+def test_selection_refuses_counts_that_do_not_cover_the_available_kinds() -> None:
+    with pytest.raises(ValueError, match="cover exactly the available kinds"):
+        CaseSelection(
+            rule="fixed-kind-then-time-v1",
+            algorithm_version="saved-trade-case-v1",
+            max_cases=8,
+            max_case_bars=13,
+            window_before=6,
+            window_after=6,
+            available_kinds=("long_entry",),
+            selected_kinds=("long_entry",),
+            candidate_counts={"short_entry": 1},
+            truncated=False,
+        )
+
+
+def test_volume_mode_is_unavailable_instead_of_guessed() -> None:
+    bundle = _bundle(replace(fixture_result("flat"), mode="volume"))
+    assert bundle.status == "unavailable"
+    assert bundle.reason == "unsupported_volume_accounting"
+    assert bundle.cases == ()
+
+
+def test_missing_capture_is_reported_instead_of_invented() -> None:
+    bundle = _bundle(replace(fixture_result("mixed"), market_bars=None))
+    assert bundle.status == "unavailable"
+    assert bundle.reason == "missing_market_bars"
+
+
+def test_cases_from_pipeline_uses_the_same_scope_ids_as_performance() -> None:
+    result = fixture_result("mixed")
+    scope, observations = scope_from_backtest(result)
+    pipeline = PipelineResult(mode="simple", backtest_result=result)
+    artifacts = cases_from_pipeline(
+        "run",
+        pipeline,
+        strategy_id="fixture",
+        revision_id=None,
+        source_hash=None,
+        dataset_id=None,
+        symbol="BTCUSDT",
+        timeframe="1h",
+        scope_parameters={"full": scope.parameters},
+    )
+    assert set(artifacts.scopes) == {"full"}
+    verify_trade_cases(artifacts, observations_bundle(result))

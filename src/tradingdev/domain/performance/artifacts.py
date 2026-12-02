@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any, Literal, Self
 
 import pandas as pd
@@ -731,6 +731,56 @@ def _benchmark_scope(
     )
 
 
+@dataclass(frozen=True)
+class ExecutedScope:
+    """One backtest result that produced a scalar scope, in execution order."""
+
+    scope_id: str
+    result: BacktestResult
+    split: Literal["full", "train", "test"]
+    fold_index: int | None
+    strategy_parameters: dict[str, Any] | None
+
+
+def executed_scopes(pipeline: PipelineResult) -> list[ExecutedScope]:
+    """Enumerate executed scopes once so every artifact uses the same identities."""
+    if pipeline.mode == "simple":
+        if pipeline.backtest_result is None:
+            raise ValueError("Simple pipeline has no backtest observations")
+        return [
+            ExecutedScope(
+                scope_id="full",
+                result=pipeline.backtest_result,
+                split="full",
+                fold_index=None,
+                strategy_parameters=None,
+            )
+        ]
+    if pipeline.mode != "walk_forward":
+        raise ValueError(f"Unsupported pipeline mode: {pipeline.mode}")
+    if not pipeline.fold_results:
+        raise ValueError("Walk-forward pipeline has no fold observations")
+    scopes: list[ExecutedScope] = []
+    for fold in pipeline.fold_results:
+        splits: tuple[tuple[Literal["train", "test"], BacktestResult | None], ...] = (
+            ("train", fold.train_backtest),
+            ("test", fold.test_backtest),
+        )
+        for split, result in splits:
+            if result is None:
+                raise ValueError("Walk-forward fold has no backtest observations")
+            scopes.append(
+                ExecutedScope(
+                    scope_id=f"fold/{fold.fold_index}/{split}",
+                    result=result,
+                    split=split,
+                    fold_index=fold.fold_index,
+                    strategy_parameters=fold.strategy_params,
+                )
+            )
+    return scopes
+
+
 def bundles_from_pipeline(
     run_id: str,
     pipeline: PipelineResult,
@@ -745,11 +795,11 @@ def bundles_from_pipeline(
         if pipeline.execution_manifest is not None
         else None
     )
+    executed = executed_scopes(pipeline)
     if pipeline.mode == "simple":
-        if pipeline.backtest_result is None:
-            raise ValueError("Simple pipeline has no backtest observations")
+        single = executed[0]
         scopes["full"], observations["full"] = _execution_scope(
-            pipeline.backtest_result,
+            single.result,
             pipeline.config_snapshot,
             split="full",
             parameters=parameters,
@@ -757,30 +807,19 @@ def bundles_from_pipeline(
         if scopes["full"].values != normalize_json_object(projection):
             raise ValueError("Saved metrics differ from executed backtest metrics")
         default_scope = "full"
-    elif pipeline.mode == "walk_forward":
-        if not pipeline.fold_results:
-            raise ValueError("Walk-forward pipeline has no fold observations")
-        for fold in pipeline.fold_results:
-            splits: tuple[
-                tuple[Literal["train", "test"], BacktestResult | None], ...
-            ] = (
-                ("train", fold.train_backtest),
-                ("test", fold.test_backtest),
+    else:
+        for scope in executed:
+            scope_id = scope.scope_id
+            if scope_id in scopes:
+                raise ValueError("Duplicate walk-forward fold index")
+            scopes[scope_id], observations[scope_id] = _execution_scope(
+                scope.result,
+                pipeline.config_snapshot,
+                split=scope.split,
+                fold_index=scope.fold_index,
+                parameters=parameters,
+                strategy_parameters=scope.strategy_parameters,
             )
-            for split, result in splits:
-                if result is None:
-                    raise ValueError("Walk-forward fold has no backtest observations")
-                scope_id = f"fold/{fold.fold_index}/{split}"
-                if scope_id in scopes:
-                    raise ValueError("Duplicate walk-forward fold index")
-                scopes[scope_id], observations[scope_id] = _execution_scope(
-                    result,
-                    pipeline.config_snapshot,
-                    split=split,
-                    fold_index=fold.fold_index,
-                    parameters=parameters,
-                    strategy_parameters=fold.strategy_params,
-                )
         test_scopes = {
             key: scope for key, scope in scopes.items() if scope.split == "test"
         }
@@ -817,14 +856,12 @@ def bundles_from_pipeline(
             }
         )
         default_scope = "test_summary"
-    else:
-        raise ValueError(f"Unsupported pipeline mode: {pipeline.mode}")
     benchmarks: dict[str, BenchmarkScope] = {}
     evidence = pipeline.benchmark
     if evidence is not None:
         settings = _benchmark_settings(pipeline.config_snapshot)
-        for scope_id, scope in scopes.items():
-            if scope.kind != "backtest":
+        for scope_id, perf_scope in scopes.items():
+            if perf_scope.kind != "backtest":
                 continue
             observation = observations[scope_id]
             benchmarks[scope_id] = _benchmark_scope(

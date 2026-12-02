@@ -460,3 +460,42 @@ def test_json_publication_and_reload_preserve_execution_records_without_pickle(
     with pytest.raises(ValidationError, match="frozen"):
         snapshot.cash = 1.0
     assert path.read_bytes() == before
+
+
+def test_signal_engine_captures_the_bars_and_signals_it_executed() -> None:
+    """Case evidence copies the executed frame; it never re-reads market data."""
+    engine = SignalBacktestEngine(init_cash=1000.0, fees=0.0, slippage=0.0, freq="1h")
+    market = _market([0, 1, 1, 0, 0])
+    result = engine.run(market)
+    assert result.market_bars is not None
+    assert result.market_bars.shape == (len(market), 4)
+    np.testing.assert_allclose(
+        result.market_bars,
+        market[["open", "high", "low", "close"]].to_numpy(dtype=float),
+    )
+    assert result.bar_signals is not None
+    assert result.bar_signals.tolist() == [0, 1, 1, 0, 0]
+    assert result.bar_targets is not None
+    # The applied target is the strategy signal delayed by exactly one bar.
+    assert result.bar_targets.tolist() == [0, 0, 1, 1, 0]
+    assert result.terminal_liquidation_bar is None
+
+
+def test_terminal_liquidation_bar_is_reported_only_when_one_was_appended() -> None:
+    engine = SignalBacktestEngine(init_cash=1000.0, fees=0.0, slippage=0.0, freq="1h")
+    closed = engine.run(_market([0, 1, 1, 0, 0]))
+    assert closed.terminal_liquidation_bar is None
+    still_open = engine.run(_market([0, 1, 1, 1, 1]))
+    assert still_open.terminal_liquidation_bar == 4
+    assert still_open.execution_records is not None
+    assert still_open.execution_records[-1].bar_index == 4
+
+
+def test_a_frame_without_ohlc_captures_no_case_bars() -> None:
+    engine = SignalBacktestEngine(init_cash=1000.0, fees=0.0, slippage=0.0, freq="1h")
+    market = _market([0, 1, 1, 0, 0]).drop(columns=["high", "low"])
+    result = engine.run(market)
+    assert result.market_bars is None
+    assert result.bar_signals is None
+    assert result.bar_targets is None
+    assert result.execution_records is not None
