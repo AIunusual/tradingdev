@@ -211,10 +211,11 @@ def register(
         excerpt has a case and window cap and is not a complete behaviour or
         performance sample. Without a selector, lists the excerpt and its
         selection. With trade_id or case_id, returns that case's bars; case_id
-        reaches a rejected attempt that has no trade. Either selector returns
-        not_selected when other cases were kept - the trade still happened. Runs
-        published before case evidence existed report case_artifact_missing.
-        Viewing never reruns a strategy.
+        reaches a rejected attempt that has no trade. An omitted trade_id is
+        not_selected, not proof the trade is absent. An unknown case_id is
+        not_selected and proves nothing about trades. Runs published before case
+        evidence existed report case_artifact_missing. Viewing never reruns a
+        strategy.
         """
         result = history.get_run_cases(
             run_id, scope=scope, trade_id=trade_id, case_id=case_id

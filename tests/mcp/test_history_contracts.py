@@ -755,11 +755,13 @@ def test_run_cases_tool_states_its_source_and_unavailable_reason(
 
     async def check() -> None:
         tools = {tool.name: tool for tool in await server.list_tools()}
-        description = tools["get_run_cases"].description or ""
+        raw = tools["get_run_cases"].description or ""
+        description = " ".join(raw.split())
         for phrase in (
             "saved by the original backtest execution",
             "never re-downloaded or re-simulated",
-            "not_selected",
+            "reaches a rejected attempt that has no trade",
+            "not_selected and proves nothing about trades",
             "case_artifact_missing",
             "Viewing never reruns a strategy",
         ):
