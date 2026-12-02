@@ -154,7 +154,7 @@ selected `provenance` and `limitations` sections appear directly in the main vie
 The overview, if selected, stays first; other sections keep their requested order.
 Unknown result hashes leave the main view visible rather than opening empty details.
 The standard recipe is `overview`, `research`, `settings`, `metrics`,
-`benchmark`, `equity`, `ledger`, `trades`, `limitations`, `provenance`;
+`benchmark`, `equity`, `ledger`, `trades`, `cases`, `limitations`, `provenance`;
 comparison is `overview`, `research`, `metrics`, `benchmark`, `equity`,
 `provenance`; trades is `overview`, `research`, `ledger`, `trades`, `provenance`.
 The `ml_research` recipe contains `ml`. ML evidence stays in the main view and is
@@ -312,6 +312,15 @@ recorded. A matching check does not validate the strategy, market quotes or exch
 accounting, and close records do not invent missing debt values.
 The `trades` section is supplementary paired-trade PnL rather than the reconciliation
 ledger; a reversal can close one paired trade and open another in a single fill.
+The `cases` section renders the bounded execution cases saved with the run: an
+offline SVG candlestick chart with signal and fill marks kept apart, plus a text
+table of the same bars. Prices, fees and slippage come from the saved execution;
+the report never downloads market data or reruns the strategy. The section states
+the selection rule, the case and window caps, the kinds actually observed, and
+that the excerpt is not a complete behaviour or performance sample. A run without
+saved cases states that the evidence is unavailable instead of drawing a
+reconstruction, and a tampered case artifact fails generation like any other
+corrupt source.
 
 All saved scopes are validated, including sources of omitted sections. Scalar
 observations and aggregate fold statistics remain distinct. Missing or corrupt

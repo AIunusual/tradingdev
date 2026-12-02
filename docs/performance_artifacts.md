@@ -196,6 +196,11 @@ margin, liquidation or funding accounting. A negative position denotes short
 base-asset quantity; it is not a stock share count. Market fields are the original
 bar, so a daily record cannot supply intraday bid/ask prices.
 
+Bounded execution cases are a separate `trade_cases.json` artifact, not part of
+`observations.json`: they copy only the bars around selected events, so every
+metric reply keeps its size. Their format, selection rule and integrity checks are
+defined in [Saved Trade Cases](run_artifacts.md#saved-trade-cases).
+
 The metadata's `observations` block declares availability and valuation/time
 semantics. Old JSON missing these optional fields loads as `null` (`not_recorded`);
 volume mode remains `null` (`unsupported_volume_accounting`). New signal runs with

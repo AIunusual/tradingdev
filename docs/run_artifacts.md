@@ -728,6 +728,7 @@ the following files are independently registered under `runs/<run_id>/`:
 | `strategy.py` | Source snapshot when a source path is available; generated source is from the selected immutable revision. |
 | `dataset_fingerprint.json` | Dataset identity and fingerprint, not a complete archive of inputs. |
 | `pipeline_result.pkl` | Dashboard cache for completed backtest/walk-forward runs, including successful backtest comparison children. |
+| `trade_cases.json` | Bounded saved execution cases for completed signal-mode scopes; see [Saved Trade Cases](#saved-trade-cases). Absent on runs published before this artifact existed. |
 | `research_evidence.json` | Independently readable approved explanation when recorded; see [Research Evidence Records](#research-evidence-records). |
 
 For both background runs and direct CLI backtests, saving a [statistics analysis](statistics_analysis.md)
@@ -862,6 +863,11 @@ separate from a real exit. Signal equity is account value; volume observations
 are cumulative PnL, without fabricated account capital. Queries read verified
 saved JSON only: no replay, current strategy loading, pickle, or data download.
 
+`get_run_cases` reads bounded saved execution cases: without `trade_id` it lists
+the fixed-rule excerpt with its selection limits, and with `trade_id` it returns
+that case's bars, signals, positions and recorded fills. A trade outside the
+excerpt is `not_selected`, not absent evidence. See [Saved Trade Cases](#saved-trade-cases).
+
 `get_run_executions` reads `records` with optional filled/ignored/rejected status,
 buy/sell side and timestamp filters. Side refers to filled order direction;
 unfilled attempts have no fill side. `get_run_account_history` reads `states`
@@ -871,6 +877,75 @@ date rules, returning availability, accounting and valuation/time semantics.
 `not_recorded` and volume `unsupported_volume_accounting` return explicit
 unavailable status with zero rows, never reconstructed history. Records remain
 aligned to their original bar indices after filtering and paging.
+
+## Saved Trade Cases
+
+`runs/<run_id>/trade_cases.json` holds bounded case evidence copied while an
+authorized backtest executed. It answers only what happened on the bars that
+execution observed: the strategy signal, the target and position the engine
+applied, and the fills or rejections it recorded. It is not a re-download of
+market data, a replay of the strategy, or a second simulation. Runs published
+before this artifact existed have no case evidence, and viewing them never
+creates it.
+
+The file is one JSON object per run:
+
+| Field | Meaning |
+| --- | --- |
+| `schema_version`, `run_id`, `manifest_hash` | Artifact format and the exact run/execution identity it belongs to. |
+| `scopes` | One bundle per executed scalar scope, keyed by the same scope IDs as `performance.json` (`full`, `fold/<n>/train`, `fold/<n>/test`). |
+
+Each scope bundle records `algorithm_version`, `split`, `fold_index`, `mode`,
+`calendar_timezone` (`UTC`), the `identity` copied from the run (strategy ID,
+revision, source hash, effective parameters, dataset ID, symbol, timeframe), the
+`selection` record, and `cases`. An unavailable scope instead carries `status:
+"unavailable"` with an explicit `reason` and no cases; an available scope with
+no events carries `empty_reason: "no_trades"`. Availability is a value, never an
+omitted key.
+
+**Case fields.** Each case has `case_id`, `kind`, `trade_id` and `direction` for
+trade cases (both absent for a rejected attempt), `anchor_bar_index`,
+`entry_bar_index`, `exit_bar_index`, `entry_in_window`, `exit_in_window`,
+`window_start_index`, and `bars`. Every bar keeps its original `bar_index`, UTC
+`timestamp`, `open`/`high`/`low`/`close`, the strategy `signal`, the applied
+`target_position`, `position_after`, and the `fills` and `rejections` recorded on
+that bar. A fill keeps `execution_id`, `order_id`, `side`, `price`, `fees`,
+`slippage_cost` and `reason` (`signal` or `terminal_liquidation`); a rejection
+keeps `execution_id` and the recorded `reason` and is never drawn as a fill.
+
+**Selection.** `rule: "fixed-kind-then-time-v1"` selects the earliest case of
+each observed kind in the fixed order `long_entry`, `short_entry`, `reversal`,
+`terminal_liquidation`, `open_position`, `rejected_order`, then fills the
+remaining slots with the earliest evidence. Selection never ranks by profit or
+loss. `max_cases` (8), `max_case_bars` (13), `window_before` (6) and
+`window_after` (6) are saved with the cases; `candidate_counts` and `truncated`
+state how much evidence the excerpt left out. Entries are anchored on their fill
+bar; a still-open position and a final-close liquidation are anchored on the last
+observed bar. The excerpt is not a complete behaviour or performance sample.
+
+**Availability.** Cases are captured only for signal-mode scopes that recorded
+OHLC bars, timestamps, an execution ledger and per-bar account states. Volume
+mode returns `unsupported_volume_accounting`; a scope missing any captured
+observation returns `missing_market_bars`, `missing_timestamps`,
+`missing_execution_records` or `missing_account_history`. A query for a run with
+no artifact returns `case_artifact_missing`; a trade outside the excerpt returns
+`not_selected` with the selection record, never an empty success.
+
+**Integrity.** The artifact is registered with its SHA-256 and read back only
+from those bytes. Before any case is returned or rendered, the reader checks it
+against the saved observations: every bar's timestamp, close and position must
+match the recorded observation at that bar index, every fill must match its
+recorded execution (bar, order, side, price, fees and that bar's OHLC), and every
+`trade_id` must match the saved entry, exit and direction. A foreign scope, an
+out-of-range bar or a changed value is rejected, and a report refuses to publish
+instead of showing the mismatch. Costs are the recorded fees; `slippage_cost` is
+the saved filled-versus-requested price difference times the saved filled size,
+not a re-estimated execution.
+
+**Reading.** `get_run_cases` and the report's `cases` section read this file
+only. They never download market data, load a strategy, open `pipeline_result.pkl`
+or rerun a backtest, and they do not write to the run. Removing the mutable market
+cache, the pipeline pickle or the strategy snapshot leaves the cases readable.
 
 ## Ranking Saved Run Scopes
 

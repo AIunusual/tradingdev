@@ -1,0 +1,227 @@
+"""Saved execution cases through the query and report surfaces."""
+
+from __future__ import annotations
+
+import shutil
+from typing import TYPE_CHECKING
+
+from tests.trade_case_fixtures import PublishedCaseRun, publish_case_run
+
+from tradingdev.app.contracts.history import RunCasesResponse
+from tradingdev.app.report_service import ReportService
+from tradingdev.app.trade_history_service import TradeHistoryService
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def _service(published: PublishedCaseRun) -> TradeHistoryService:
+    return TradeHistoryService(workspace=published.workspace, store=published.store)
+
+
+def _report(published: PublishedCaseRun, sections: list[str]) -> dict[str, object]:
+    reports = ReportService(workspace=published.workspace, store=published.store)
+    return reports.generate_report([published.run_id], sections)
+
+
+def _html(published: PublishedCaseRun, result: dict[str, object]) -> str:
+    return (published.workspace.root / str(result["path"])).read_text(encoding="utf-8")
+
+
+def test_query_lists_saved_cases_with_their_selection(tmp_path: Path) -> None:
+    published = publish_case_run(tmp_path)
+    response = RunCasesResponse.model_validate(
+        _service(published).get_run_cases(published.run_id)
+    )
+    assert response.availability == "available"
+    assert response.source == "saved_execution"
+    assert response.case_count == len(response.cases) > 0
+    assert response.case is None
+    assert response.selection is not None
+    assert response.selection.rule == "fixed-kind-then-time-v1"
+    assert response.calendar_timezone == "UTC"
+    assert "節選" in (response.next_step or "")
+
+
+def test_query_by_trade_id_returns_the_same_bars_as_the_selection(
+    tmp_path: Path,
+) -> None:
+    published = publish_case_run(tmp_path)
+    service = _service(published)
+    listing = RunCasesResponse.model_validate(service.get_run_cases(published.run_id))
+    trade_id = next(
+        case.trade_id for case in listing.cases if case.kind == "long_entry"
+    )
+    assert trade_id is not None
+    detail = RunCasesResponse.model_validate(
+        service.get_run_cases(published.run_id, trade_id=trade_id)
+    )
+    assert detail.case is not None
+    summary = next(case for case in listing.cases if case.trade_id == trade_id)
+    assert detail.case.case_id == summary.case_id
+    assert detail.case.bars[0].bar_index == summary.window_start_index
+    assert len(detail.case.bars) == summary.bar_count
+    assert detail.case.bars[0].timestamp.startswith("2024-01-01T")
+    assert detail.case.bars[0].timestamp.endswith("+00:00")
+
+
+def test_query_reports_a_trade_outside_the_saved_selection(tmp_path: Path) -> None:
+    published = publish_case_run(tmp_path, kind="busy")
+    service = _service(published)
+    listing = RunCasesResponse.model_validate(service.get_run_cases(published.run_id))
+    selected = {case.trade_id for case in listing.cases}
+    observations = service.load_scope(published.run_id).observations
+    missing = next(
+        trade_id
+        for trade_id in range(len(observations.trades))
+        if trade_id not in selected
+    )
+    response = RunCasesResponse.model_validate(
+        service.get_run_cases(published.run_id, trade_id=missing)
+    )
+    assert response.availability == "not_selected"
+    assert response.reason == "trade_outside_saved_cases"
+    assert response.case is None
+    assert response.case_count == len(listing.cases)
+
+
+def test_query_reports_an_unknown_trade(tmp_path: Path) -> None:
+    published = publish_case_run(tmp_path)
+    response = RunCasesResponse.model_validate(
+        _service(published).get_run_cases(published.run_id, trade_id=9_999)
+    )
+    assert response.availability == "not_selected"
+    assert response.reason == "trade_not_found"
+
+
+def test_legacy_run_without_cases_is_explicitly_unavailable(tmp_path: Path) -> None:
+    published = publish_case_run(tmp_path, with_cases=False)
+    response = RunCasesResponse.model_validate(
+        _service(published).get_run_cases(published.run_id)
+    )
+    assert response.availability == "unavailable"
+    assert response.reason == "case_artifact_missing"
+    assert response.detail == "此執行未保存案例資料"
+    assert response.cases == []
+
+
+def test_zero_trade_scope_reports_no_cases_and_its_reason(tmp_path: Path) -> None:
+    published = publish_case_run(tmp_path, kind="flat")
+    response = RunCasesResponse.model_validate(
+        _service(published).get_run_cases(published.run_id)
+    )
+    assert response.availability == "available"
+    assert response.empty_reason == "no_trades"
+    assert response.cases == []
+
+
+def test_tampered_case_file_is_rejected_by_the_query(tmp_path: Path) -> None:
+    published = publish_case_run(tmp_path)
+    path = published.workspace.runs / published.run_id / "trade_cases.json"
+    path.write_bytes(path.read_bytes().replace(b'"signal":1', b'"signal":0', 1))
+    response = _service(published).get_run_cases(published.run_id)
+    assert response["success"] is False
+    assert response["code"] == "trade_case_artifact_invalid"
+
+
+def test_query_does_not_write_download_or_rerun(tmp_path: Path) -> None:
+    published = publish_case_run(tmp_path)
+    service = _service(published)
+    run_dir = published.workspace.runs / published.run_id
+    before = {
+        path.relative_to(published.workspace.root): (
+            path.read_bytes(),
+            path.stat().st_mtime_ns,
+        )
+        for path in published.workspace.root.rglob("*")
+        if path.is_file()
+    }
+    service.get_run_cases(published.run_id)
+    service.get_run_cases(published.run_id, trade_id=0)
+    after = {
+        path.relative_to(published.workspace.root): (
+            path.read_bytes(),
+            path.stat().st_mtime_ns,
+        )
+        for path in published.workspace.root.rglob("*")
+        if path.is_file()
+    }
+    assert after == before
+    assert sorted(path.name for path in run_dir.iterdir()) == [
+        "observations.json",
+        "performance.json",
+        "trade_cases.json",
+    ]
+
+
+def test_cases_survive_removal_of_the_pickle_and_market_cache(tmp_path: Path) -> None:
+    published = publish_case_run(tmp_path)
+    service = _service(published)
+    expected = RunCasesResponse.model_validate(service.get_run_cases(published.run_id))
+    for name in ("pipeline_result.pkl", "strategy.py", "config.yaml"):
+        (published.workspace.runs / published.run_id / name).unlink(missing_ok=True)
+    shutil.rmtree(published.workspace.raw_data, ignore_errors=True)
+    shutil.rmtree(published.workspace.processed_data, ignore_errors=True)
+    after = RunCasesResponse.model_validate(service.get_run_cases(published.run_id))
+    assert after == expected
+
+
+def test_report_renders_the_same_saved_bars_offline(tmp_path: Path) -> None:
+    published = publish_case_run(tmp_path)
+    result = _report(published, ["overview", "cases"])
+    assert result["success"] is True, result
+    html = _html(published, result)
+    listing = RunCasesResponse.model_validate(
+        _service(published).get_run_cases(published.run_id)
+    )
+    first = listing.cases[0]
+    detail = RunCasesResponse.model_validate(
+        _service(published).get_run_cases(published.run_id, trade_id=first.trade_id)
+    )
+    assert detail.case is not None
+    assert "<svg" in html
+    assert first.case_id in html
+    for bar in detail.case.bars[:3]:
+        assert bar.timestamp in html
+    assert "來源：已保存執行案例（非合成、非重新執行）" in html
+    assert "節選" in html
+    assert "不是完整行為或績效代表" in html
+
+
+def test_report_states_missing_case_evidence(tmp_path: Path) -> None:
+    published = publish_case_run(tmp_path, with_cases=False)
+    result = _report(published, ["overview", "cases"])
+    assert result["success"] is True, result
+    html = _html(published, result)
+    assert "案例不可取得" in html
+    assert "此執行未保存案例資料" in html
+
+
+def test_report_fails_instead_of_publishing_tampered_cases(tmp_path: Path) -> None:
+    published = publish_case_run(tmp_path)
+    path = published.workspace.runs / published.run_id / "trade_cases.json"
+    path.write_bytes(path.read_bytes().replace(b'"signal":1', b'"signal":0', 1))
+    result = _report(published, ["overview", "cases"])
+    assert result["success"] is False
+    assert result["code"] in {
+        "trade_case_artifact_invalid",
+        "case_evidence_invalid",
+        "report_generation_failed",
+    }
+    assert not (published.workspace.root / "reports").exists()
+
+
+def test_report_manifest_records_case_availability_without_the_section(
+    tmp_path: Path,
+) -> None:
+    published = publish_case_run(tmp_path)
+    result = _report(published, ["overview"])
+    assert result["success"] is True, result
+    manifest_id = str(result["manifest_artifact_id"])
+    artifact = published.store.get_artifact(manifest_id)
+    assert artifact is not None
+    from pathlib import Path as _Path
+
+    manifest = _Path(str(artifact["path"])).read_text(encoding="utf-8")
+    assert '"case_count"' in manifest
+    assert '"cases"' in manifest

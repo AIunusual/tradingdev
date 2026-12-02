@@ -23,6 +23,7 @@ from tradingdev.adapters.storage.submitted_research import (
     ResearchSnapshot,
     SubmittedResearchStore,
 )
+from tradingdev.adapters.storage.trade_cases import TradeCaseStore
 from tradingdev.app.execution_dataset import execution_data_binding
 from tradingdev.app.run_lineage import (
     StrategySourceSnapshot,
@@ -38,6 +39,11 @@ from tradingdev.domain.performance.artifacts import (
     PerformanceBundle,
     bundles_from_pipeline,
     validate_projection,
+)
+from tradingdev.domain.performance.trade_cases import (
+    TradeCaseArtifacts,
+    cases_from_pipeline,
+    verify_trade_cases,
 )
 from tradingdev.domain.research_scope import verify_research_scopes
 from tradingdev.shared.utils.json_values import normalize_json_object
@@ -80,6 +86,7 @@ class _Publication:
     random_seed: int | None
     dataset_fingerprint: dict[str, str]
     details: PerformanceArtifacts | None
+    cases: TradeCaseArtifacts | None
     pipeline: PipelineResult | None
     research_evidence: ApprovedResearch | None
     research_target: ExecutionTarget | None
@@ -93,6 +100,7 @@ class RunPublisher:
         self._store = store
         self._manifests = ExecutionManifestStore(workspace)
         self._research = SubmittedResearchStore(workspace)
+        self._cases = TradeCaseStore(workspace, store)
 
     def publish(
         self,
@@ -204,7 +212,8 @@ class RunPublisher:
             ):
                 raise ManifestError("Published result artifact path differs")
             if (
-                item["artifact_type"] not in {"performance_json", "observations_json"}
+                item["artifact_type"]
+                not in {"performance_json", "observations_json", "trade_cases"}
                 and item["metadata"].get("job_id") != binding.job_id
             ):
                 raise ManifestError("Published artifact belongs to a different job")
@@ -248,6 +257,8 @@ class RunPublisher:
         ):
             raise ManifestError("Published performance identity differs")
         validate_projection(details, run["metrics"])
+        if self._cases.registered(binding.run_id):
+            verify_trade_cases(self._cases.load(binding.run_id), details.observations)
         if approved is not None:
             verify_research_scopes(manifest, details.performance, details.observations)
         if self._research.load_run(run, self._store, manifest) != approved:
@@ -279,6 +290,7 @@ class RunPublisher:
                         "dataset_fingerprint.json",
                         "pipeline_result.pkl",
                         "research_evidence.json",
+                        "trade_cases.json",
                     )
                 ],
             )
@@ -386,6 +398,8 @@ class RunPublisher:
                 )
             if context.details is not None:
                 performance_store.publish(context.details)
+            if context.cases is not None:
+                self._cases.publish(context.cases)
         return result_path
 
     def _prepare(
@@ -572,6 +586,26 @@ class RunPublisher:
             if config_payload is not None
             else None
         )
+        cases = (
+            cases_from_pipeline(
+                binding.run_id,
+                pipeline,
+                strategy_id=str(job.get("strategy_name") or ""),
+                revision_id=source.revision_id,
+                source_hash=source.source_hash,
+                dataset_id=job.get("dataset_id"),
+                symbol=job.get("symbol"),
+                timeframe=job.get("timeframe"),
+                scope_parameters={
+                    key: scope.parameters
+                    for key, scope in details.performance.scopes.items()
+                },
+            )
+            if pipeline is not None and details is not None
+            else None
+        )
+        if cases is not None and details is not None:
+            verify_trade_cases(cases, details.observations)
         return _Publication(
             binding=binding,
             job=job,
@@ -586,6 +620,7 @@ class RunPublisher:
             random_seed=extract_random_seed(config_payload),
             dataset_fingerprint=_dataset_fingerprint(job),
             details=details,
+            cases=cases,
             pipeline=pipeline,
             research_evidence=evidence,
             research_target=parent,
@@ -634,6 +669,13 @@ class RunPublisher:
             != context.research_evidence
         ):
             raise ManifestError("Existing run research differs from its submission")
+        if self._cases.registered(context.binding.run_id):
+            stored = self._cases.load(context.binding.run_id)
+            if context.cases is None or stored != context.cases:
+                raise PerformanceArtifactError(
+                    "performance_artifact_invalid",
+                    "An existing run has different saved case evidence",
+                )
         # PerformanceStore performs the same integrity check under its publication
         # lock; summary-only legacy results still need protection against rewriting.
         if context.details is None:

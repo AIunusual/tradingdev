@@ -20,6 +20,7 @@ from tradingdev.adapters.storage.performance import (
     PerformanceArtifactError,
     PerformanceStore,
 )
+from tradingdev.adapters.storage.trade_cases import TradeCaseStore
 from tradingdev.app.execution_submission import (
     ExecutionSubmissionService,
 )
@@ -40,6 +41,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
     from typing import Any
+
+    from tradingdev.domain.performance.trade_cases import TradeCaseArtifacts
 
 
 def _manifest(source: Path, window: int) -> ExecutionManifest:
@@ -132,6 +135,7 @@ def test_multiple_run_publications_keep_job_and_artifact_identity_separate(
             "pipeline_result",
             "performance_json",
             "observations_json",
+            "trade_cases",
         }
         for artifact in artifacts:
             assert artifact["artifact_id"].startswith(f"{binding.run_id}:")
@@ -140,6 +144,7 @@ def test_multiple_run_publications_keep_job_and_artifact_identity_separate(
             if artifact["artifact_type"] not in {
                 "performance_json",
                 "observations_json",
+                "trade_cases",
             }:
                 assert artifact["metadata"]["job_id"] == "parent"
         assert (
@@ -598,3 +603,41 @@ def test_concurrent_legacy_summary_and_child_publication_preserve_registered_res
     assert artifact is not None and artifact["sha256"] == sha256_file(result_path)
     assert other_jobs.get_job(binding.run_id) is None
     assert not list(jobs.workspace.runs.rglob(".result-publication"))
+
+
+def test_failed_case_publication_leaves_no_run_or_case_reference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed case write must not leave a run claiming complete evidence."""
+    jobs, publisher, binding, _ = _submitted(tmp_path)
+    assert binding.expected_manifest is not None
+    original_publish = TradeCaseStore.publish
+
+    def fail_after_writing(self: TradeCaseStore, artifacts: TradeCaseArtifacts) -> Path:
+        original_publish(self, artifacts)
+        raise RuntimeError("case publication failed")
+
+    monkeypatch.setattr(TradeCaseStore, "publish", fail_after_writing)
+    with pytest.raises(RuntimeError, match="case publication failed"):
+        publisher.publish(
+            binding,
+            {"total_return": 0.1},
+            pipeline=_pipeline(binding.expected_manifest),
+        )
+    assert jobs.list_runs() == []
+    assert jobs.list_artifacts() == []
+    assert not (jobs.workspace.runs / binding.run_id / "trade_cases.json").exists()
+    assert not list(jobs.workspace.runs.rglob(".result-publication"))
+
+
+def test_republishing_a_run_with_tampered_cases_fails(tmp_path: Path) -> None:
+    jobs, publisher, binding, _ = _submitted(tmp_path)
+    assert binding.expected_manifest is not None
+    pipeline = _pipeline(binding.expected_manifest)
+    publisher.publish(binding, {"total_return": 0.1}, pipeline=pipeline)
+    path = jobs.workspace.runs / binding.run_id / "trade_cases.json"
+    path.write_bytes(
+        path.read_bytes().replace(b'"run_id":"candidate"', b'"run_id":"other"')
+    )
+    with pytest.raises(PerformanceArtifactError, match="missing or corrupt"):
+        publisher.publish(binding, {"total_return": 0.1}, pipeline=pipeline)
