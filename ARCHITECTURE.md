@@ -262,8 +262,9 @@ CLI 透過 ArtifactService 保存，均共用儲存 adapters。SQLite 保存索�
 
 RunService 查詢 run 與指標，ArtifactService 探索與讀取檔案。Dashboard 使用已保存的
 PipelineResult；最佳化沒有此 pickle。讀取依保存路徑，不用目前 YAML 重建查找鍵，
-也不自動重用以前的回測。signal 模式執行另由 `domain/performance/trade_cases.py`
-擷取有限案例，`adapters/storage/trade_cases.py` 在 run 的 publication guard 內發布；
+也不自動重用以前的回測。有 pipeline 的 signal 模式執行（回測、walk-forward 與比較子結果、
+CLI 儲存）另由 `domain/performance/trade_cases.py` 擷取有限案例；最佳化發布只有績效產物，
+不產生案例。`adapters/storage/trade_cases.py` 在 run 的 publication guard 內發布；
 案例檔與 SQLite 登錄仍是分開寫入，失敗由該 guard 回復，不留宣稱完整的引用。
 歷史查詢與報告讀該檔案並與保存的觀察值交叉核對，不重跑策略。格式與查詢入口見
 [執行產物契約](docs/run_artifacts.md)、[保存案例](docs/run_artifacts.md#saved-trade-cases)。
