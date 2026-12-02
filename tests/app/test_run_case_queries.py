@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import shutil
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from tests.trade_case_fixtures import PublishedCaseRun, publish_case_run
 
@@ -116,6 +116,70 @@ def test_query_refuses_two_selectors(tmp_path: Path) -> None:
     )
     assert response["success"] is False
     assert response["code"] == "invalid_history_query"
+
+
+def test_query_reports_an_unknown_run(tmp_path: Path) -> None:
+    published = publish_case_run(tmp_path)
+    response = _service(published).get_run_cases("missing")
+    assert response["success"] is False
+    assert response["code"] == "run_not_found"
+
+
+def test_query_rejects_a_non_integer_trade_id(tmp_path: Path) -> None:
+    published = publish_case_run(tmp_path)
+    response = _service(published).get_run_cases(
+        published.run_id, trade_id=cast("int", "3")
+    )
+    assert response["success"] is False
+    assert response["code"] == "invalid_history_query"
+
+
+def test_query_reports_a_scope_without_case_evidence(tmp_path: Path) -> None:
+    from tradingdev.adapters.storage.trade_cases import TradeCaseStore
+    from tradingdev.domain.performance.trade_cases import build_trade_case_artifacts
+
+    published = publish_case_run(tmp_path, with_cases=False)
+    TradeCaseStore(published.workspace, published.store).publish(
+        build_trade_case_artifacts(published.run_id, None, {})
+    )
+    response = RunCasesResponse.model_validate(
+        _service(published).get_run_cases(published.run_id)
+    )
+    assert response.availability == "unavailable"
+    assert response.reason == "case_scope_missing"
+
+
+def test_query_reports_an_unavailable_volume_scope(tmp_path: Path) -> None:
+    from dataclasses import replace as replace_dataclass
+
+    from tests.trade_case_fixtures import fixture_result
+
+    from tradingdev.adapters.storage.trade_cases import TradeCaseStore
+    from tradingdev.domain.performance.trade_cases import (
+        TradeCaseIdentity,
+        build_trade_case_artifacts,
+        build_trade_cases,
+    )
+
+    published = publish_case_run(tmp_path, with_cases=False)
+    bundle = build_trade_cases(
+        run_id=published.run_id,
+        scope="full",
+        result=replace_dataclass(fixture_result("flat"), mode="volume"),
+        identity=TradeCaseIdentity(strategy_id="fixture"),
+        manifest_hash=None,
+        split="full",
+        fold_index=None,
+    )
+    assert bundle.status == "unavailable"
+    TradeCaseStore(published.workspace, published.store).publish(
+        build_trade_case_artifacts(published.run_id, None, {"full": bundle})
+    )
+    response = RunCasesResponse.model_validate(
+        _service(published).get_run_cases(published.run_id)
+    )
+    assert response.availability == "unavailable"
+    assert response.reason == "unsupported_volume_accounting"
 
 
 def test_query_reports_an_unknown_trade(tmp_path: Path) -> None:
