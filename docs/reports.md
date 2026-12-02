@@ -315,9 +315,11 @@ ledger; a reversal can close one paired trade and open another in a single fill.
 The `cases` section renders the bounded execution cases saved with the run: an
 offline SVG candlestick chart with signal and fill marks kept apart, plus a text
 table of the same bars. Prices, fees and slippage come from the saved execution;
-the report never downloads market data or reruns the strategy. The section states
-the selection rule, the case and window caps, the kinds actually observed, and
-that the excerpt is not a complete behaviour or performance sample. A run without
+the report never downloads market data or reruns the strategy. When cases are
+available the section states the selection rule, the case and window caps, the
+kinds actually observed, and that the excerpt is not a complete behaviour or
+performance sample; an unavailable scope shows its reason and an empty one its
+no-trades status instead. A run without
 saved cases states that the evidence is unavailable instead of drawing a
 reconstruction. A case artifact whose bytes no longer match its registered digest,
 or whose bar timestamps, closes, positions, fill prices and fees, rejection
