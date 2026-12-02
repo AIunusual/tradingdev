@@ -930,8 +930,8 @@ bar; a still-open position and a final-close liquidation are anchored on the las
 observed bar. The excerpt is not a complete behaviour or performance sample.
 
 **Availability.** Cases are captured only for signal-mode scopes that recorded
-`open`, `high`, `low` and `close`, timestamps, an execution ledger and per-bar
-account states. A run can complete from `close` alone, with a missing `open`
+`open`, `high`, `low` and `close`, timestamps, an execution ledger, per-bar
+account states and the captured strategy signal and target position arrays. A run can complete from `close` alone, with a missing `open`
 defaulted to it, but such a scope has no case evidence and reports
 `missing_market_bars`. A
 volume-mode scope still saves a bundle, which reports
