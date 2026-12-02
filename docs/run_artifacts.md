@@ -928,12 +928,20 @@ bar; a still-open position and a final-close liquidation are anchored on the las
 observed bar. The excerpt is not a complete behaviour or performance sample.
 
 **Availability.** Cases are captured only for signal-mode scopes that recorded
-OHLC bars, timestamps, an execution ledger and per-bar account states. Volume
-mode returns `unsupported_volume_accounting`; a scope missing any captured
-observation returns `missing_market_bars`, `missing_timestamps`,
-`missing_execution_records` or `missing_account_history`. A query for a run with
-no artifact returns `case_artifact_missing`; a trade outside the excerpt returns
-`not_selected` with the selection record, never an empty success.
+OHLC bars, timestamps, an execution ledger and per-bar account states. A
+volume-mode scope still saves a bundle, which reports
+`unsupported_volume_accounting`. A scope missing a captured observation reports
+`missing_market_bars`, `missing_timestamps`, `missing_execution_records` or
+`missing_account_history`. Bars and signals are withheld together when the
+strategy's own signal is missing or outside `-1`/`0`/`1` on any bar; that also
+reports `missing_market_bars`, with a detail naming the signals, even when OHLC
+bars exist. A scope whose captured bars or records cannot form a consistent case,
+such as an incoherent OHLC bar, reports `case_evidence_failed` with the reason;
+the completed backtest is still published with that scope marked unavailable. An
+empty signal-mode input captures no bars to select from and reports `no_trades`.
+A query for a run with no artifact returns `case_artifact_missing`; a trade or
+case outside the excerpt returns `not_selected` with the selection record, never
+an empty success.
 
 **Integrity.** The artifact is registered with its SHA-256 and read back only
 from those bytes, so any changed byte is rejected before the file is parsed.
