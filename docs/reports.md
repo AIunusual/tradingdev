@@ -319,8 +319,11 @@ the report never downloads market data or reruns the strategy. The section state
 the selection rule, the case and window caps, the kinds actually observed, and
 that the excerpt is not a complete behaviour or performance sample. A run without
 saved cases states that the evidence is unavailable instead of drawing a
-reconstruction, and a tampered case artifact fails generation like any other
-corrupt source.
+reconstruction. A case artifact whose bytes no longer match its registered digest,
+or whose bars, fills, rejections or trade references disagree with the saved
+observations, fails generation like any other corrupt source; fields without an
+independent saved source, such as the raw signal and target position, are bound by
+the digest only.
 
 All saved scopes are validated, including sources of omitted sections. Scalar
 observations and aggregate fold statistics remain distinct. Missing or corrupt

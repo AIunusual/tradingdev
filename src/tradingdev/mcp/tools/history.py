@@ -202,6 +202,7 @@ def register(
         run_id: str,
         scope: str | None = None,
         trade_id: int | None = None,
+        case_id: str | None = None,
     ) -> RunCasesResponse | HistoryQueryError:
         """Read bounded K-bar cases saved by the original backtest execution.
 

@@ -474,12 +474,14 @@ class TradeHistoryService:
         run_id: str,
         scope: str | None = None,
         trade_id: int | None = None,
+        case_id: str | None = None,
     ) -> dict[str, Any]:
         """Read bounded saved execution cases; never download, infer or re-run.
 
         A run published before case evidence existed states that it has none.
         Selecting a trade that the bounded rule did not keep is ``not_selected``,
-        which never means the trade did not happen.
+        which never means the trade did not happen. ``case_id`` selects a saved
+        case that has no trade reference, such as a rejected order attempt.
         """
         try:
             loaded = self.load_run(run_id)
@@ -537,6 +539,35 @@ class TradeHistoryService:
             }
         assert bundle.selection is not None
         selection = bundle.selection.model_dump()
+        if trade_id is not None and case_id is not None:
+            return _query_error(
+                HistoryReadError(
+                    "invalid_history_query",
+                    "Select a trade_id or a case_id, not both",
+                )
+            )
+        if case_id is not None:
+            match = next(
+                (case for case in bundle.cases if case.case_id == case_id), None
+            )
+            if match is None:
+                return {
+                    **base,
+                    "availability": "not_selected",
+                    "reason": "case_not_found",
+                    "detail": "此案例不在已保存的有限節選內。",
+                    "selection": selection,
+                    "case_count": len(bundle.cases),
+                    "cases": [_case_summary(case) for case in bundle.cases],
+                    "next_step": "改以 cases 內的 case_id 或 trade_id 查詢已保存案例。",
+                }
+            return {
+                **base,
+                "selection": selection,
+                "case_count": 1,
+                "cases": [_case_summary(match)],
+                "case": {"case_id": match.case_id, "bars": _case_bars(match)},
+            }
         if trade_id is not None:
             if type(trade_id) is not int or trade_id < 0:
                 return _query_error(

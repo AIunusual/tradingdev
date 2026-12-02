@@ -863,10 +863,11 @@ separate from a real exit. Signal equity is account value; volume observations
 are cumulative PnL, without fabricated account capital. Queries read verified
 saved JSON only: no replay, current strategy loading, pickle, or data download.
 
-`get_run_cases` reads bounded saved execution cases: without `trade_id` it lists
-the fixed-rule excerpt with its selection limits, and with `trade_id` it returns
-that case's bars, signals, positions and recorded fills. A trade outside the
-excerpt is `not_selected`, not absent evidence. See [Saved Trade Cases](#saved-trade-cases).
+`get_run_cases` reads bounded saved execution cases: without a selector it lists
+the fixed-rule excerpt with its selection limits, and with `trade_id` or `case_id`
+it returns that case's bars, signals, positions and recorded fills. `case_id`
+reaches a rejected attempt, which has no trade. A selector outside the excerpt is
+`not_selected`, not absent evidence. See [Saved Trade Cases](#saved-trade-cases).
 
 `get_run_executions` reads `records` with optional filled/ignored/rejected status,
 buy/sell side and timestamp filters. Side refers to filled order direction;
@@ -932,15 +933,23 @@ no artifact returns `case_artifact_missing`; a trade outside the excerpt returns
 `not_selected` with the selection record, never an empty success.
 
 **Integrity.** The artifact is registered with its SHA-256 and read back only
-from those bytes. Before any case is returned or rendered, the reader checks it
-against the saved observations: every bar's timestamp, close and position must
-match the recorded observation at that bar index, every fill must match its
-recorded execution (bar, order, side, price, fees and that bar's OHLC), and every
-`trade_id` must match the saved entry, exit and direction. A foreign scope, an
-out-of-range bar or a changed value is rejected, and a report refuses to publish
-instead of showing the mismatch. Costs are the recorded fees; `slippage_cost` is
-the saved filled-versus-requested price difference times the saved filled size,
-not a re-estimated execution.
+from those bytes, so any changed byte is rejected before the file is parsed.
+Before a case is returned or rendered, the reader also cross-checks it against the
+saved observations: every bar's timestamp, close and position must match the
+recorded observation at that bar index; every fill must match its recorded
+execution (bar, order, side, price and fees) and that execution's market close and
+recorded OHLC; every rejection must match a rejected execution on that bar; and
+every `trade_id` must match the saved entry, exit and direction. A foreign scope,
+an out-of-range bar or a disagreement in those fields is rejected, and a report
+refuses to publish instead of showing the mismatch.
+
+The cross-check is limited to fields that also exist in the observation artifact.
+`signal` and `target_position` have no independent saved source, and OHLC is
+cross-checked only on bars that carry a fill; those values are bound by the
+registered digest, not re-derived. An artifact rewritten with a matching new digest
+is therefore caught only where a saved observation disagrees. Costs are the
+recorded fees; `slippage_cost` is the saved filled-versus-requested price difference
+times the saved filled size, not a re-estimated execution.
 
 **Reading.** `get_run_cases` and the report's `cases` section read this file
 only. They never download market data, load a strategy, open `pipeline_result.pkl`

@@ -85,6 +85,39 @@ def test_query_reports_a_trade_outside_the_saved_selection(tmp_path: Path) -> No
     assert response.case_count == len(listing.cases)
 
 
+def test_query_by_case_id_reaches_a_rejected_attempt(tmp_path: Path) -> None:
+    published = publish_case_run(tmp_path, kind="rejected")
+    service = _service(published)
+    listing = RunCasesResponse.model_validate(service.get_run_cases(published.run_id))
+    case = listing.cases[0]
+    assert case.trade_id is None
+    detail = RunCasesResponse.model_validate(
+        service.get_run_cases(published.run_id, case_id=case.case_id)
+    )
+    assert detail.case is not None
+    assert detail.case.case_id == case.case_id
+    assert detail.case.bars[0].bar_index == case.window_start_index
+    assert detail.cases[0].rejections
+
+
+def test_query_reports_a_case_outside_the_saved_selection(tmp_path: Path) -> None:
+    published = publish_case_run(tmp_path)
+    response = RunCasesResponse.model_validate(
+        _service(published).get_run_cases(published.run_id, case_id="long_entry-999")
+    )
+    assert response.availability == "not_selected"
+    assert response.reason == "case_not_found"
+
+
+def test_query_refuses_two_selectors(tmp_path: Path) -> None:
+    published = publish_case_run(tmp_path)
+    response = _service(published).get_run_cases(
+        published.run_id, trade_id=0, case_id="long_entry-3"
+    )
+    assert response["success"] is False
+    assert response["code"] == "invalid_history_query"
+
+
 def test_query_reports_an_unknown_trade(tmp_path: Path) -> None:
     published = publish_case_run(tmp_path)
     response = RunCasesResponse.model_validate(
