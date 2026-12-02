@@ -617,7 +617,7 @@ the registered MCP schemas. Tool definitions and response models are maintained 
 | Current metric definitions or saved values/comparisons | `get_metric_catalog`, `get_run_metrics`, `compare_runs` |
 | Statistical analysis of one saved run/scope | `analyze_run_statistics`; see [statistics analysis](statistics_analysis.md) |
 | Parameter stability across saved optimization trials or signal candidates | `analyze_parameter_plateau` creates the analysis and `get_parameter_plateau` reads further grid pages. See [source selection and delivery](parameter_plateau.md). |
-| Selected saved observations | `get_run_trades`, `get_run_equity`, `get_run_executions`, `get_run_account_history` |
+| Selected saved observations | `get_run_trades`, `get_run_equity`, `get_run_executions`, `get_run_account_history`, `get_run_cases` |
 | Artifact metadata or original file text | `list_artifacts`, `get_artifact` |
 
 ### Discovery Pages

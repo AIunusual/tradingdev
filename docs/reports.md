@@ -120,9 +120,9 @@ Up to 20 plain-text title/text notes
 replace computed values or inject HTML. The client selects information and writes
 interpretation; the server renders tables, charts and document structure.
 
-Report schema 3 / template 24 uses two navigation levels within one offline HTML
+Report schema 4 / template 25 uses two navigation levels within one offline HTML
 file when at least one detail section (`settings`, `metrics`, `benchmark`,
-`equity`, `ledger`, or `trades`) is selected. The overview compares every loaded
+`equity`, `ledger`, `trades`, or `cases`) is selected. The overview compares every loaded
 run/scope, including effective parameters, date coverage, train/test role,
 principal saved metrics, and the baseline symbol, its buy-and-hold return and the
 strategy's excess return over it.
@@ -263,7 +263,7 @@ overlay is omitted. The
 baseline is not selected by the client: there is no request parameter for it,
 and the same market always yields the same reference. An undefined asset class
 or an unusable baseline is reported with its reason and never as a zero return.
-The schema 3 manifest has a `benchmarks` mapping keyed first by run ID and then
+The schema 4 manifest has a `benchmarks` mapping keyed first by run ID and then
 by scope ID. Each entry summarizes `status`, baseline `id` and `symbol`,
 `asset_class`, `source`, `dataset_id`, `reason` and `coverage`. Scopes without
 saved benchmark evidence are omitted, so a run can have an empty mapping.

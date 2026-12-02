@@ -75,7 +75,7 @@
 ## FR-RES-011 已完成回測的歷史成交案例
 
 - **需求**：經授權的 signal 模式回測在執行期間保存有容量上限的案例證據，讓使用者從完成結果取得離線 K 棒圖與文字表；查詢與報告只讀已保存案例，不重新下載行情、不重跑策略。
-- **驗收**：案例只在正式執行期間產生，事後不得以可變快取、現行策略或今天的模型補算；移除可變行情快取與 pipeline pickle 後仍可讀取。保存內容包含版本、run/scope、策略版本／source hash、有效參數、資料／manifest 身分、UTC 時間、原始 bar index、OHLC、當時 signal／目標持倉／實際持倉、成交／拒單與 trade／order 引用；圖上的價格與成本取自保存的 execution，不重新估算。選例規則固定可重現，例數與前後窗口有上限並明示是節選；涵蓋有證據的多／空、反轉、期末平倉、未平倉與拒單，沒有證據的類型不編造，零交易回覆沒有案例及原因。舊 run 沒有案例 artifact 時明示不可取得；指定交易不在節選內時回覆 `not_selected`，不代表沒有成交。資料篡改、錯誤 run/scope 或 bar 引用須被拒絕，報告不得出版不一致案例。固定金額模式及缺少 OHLC／execution／account 紀錄的 scope 明示 unavailable。保存失敗不得留下宣稱完整的引用，既有結果不被覆寫。
+- **驗收**：案例只在正式執行期間產生，事後不得以可變快取、現行策略或今天的模型補算；移除可變行情快取與 pipeline pickle 後仍可讀取。圖上的價格與成本取自保存的 execution，不重新估算。選例固定可重現、有例數與窗口上限並明示是節選；只呈現有證據的類型，沒有證據不編造，零交易回覆沒有案例及原因。舊 run 沒有案例時明示不可取得；指定交易不在節選內時回覆 `not_selected`，不代表沒有成交。資料篡改、錯誤 run/scope 或 bar 引用須被拒絕，報告不得出版不一致案例。不支援或缺少紀錄的 scope 明示 unavailable。保存失敗不得留下宣稱完整的引用，既有結果不被覆寫。欄位、選例規則與完整性檢查由契約維護。
 - **契約**：[保存案例格式](../run_artifacts.md#saved-trade-cases)、[歷史案例查詢](../run_artifacts.md#historical-observation-queries)、[離線報告章節](../reports.md#composable-offline-reports)。
 - **驗證**：[案例模型與選例](../../tests/domain/performance/test_trade_cases.py)、[案例 artifact](../../tests/adapters/test_trade_case_store.py)、[查詢與報告](../../tests/app/test_run_case_queries.py)、[發布與回滾](../../tests/app/test_run_publisher.py)、[執行期擷取](../../tests/domain/backtest/test_execution_records.py)、[MCP 契約](../../tests/mcp/test_history_contracts.py) 為離線檢查入口，列為入口不代表測試已通過。
 
