@@ -130,6 +130,23 @@ def test_terminal_liquidation_is_labelled_by_the_engine_not_by_price() -> None:
     assert bar.fills[0].price == pytest.approx(close * (1 - SLIPPAGE), rel=1e-12)
 
 
+def test_only_the_appended_liquidation_is_labelled_on_a_shared_final_bar() -> None:
+    """A reversal fill on the last bar must keep its signal reason."""
+    result = fixture_result("flip_at_end")
+    assert result.terminal_liquidation_bar == 23
+    assert result.terminal_liquidation_execution_id is not None
+    bundle = _bundle(result)
+    final_bar = next(
+        bar
+        for case in bundle.cases
+        if case.anchor_bar_index == 23
+        for bar in case.bars
+        if bar.bar_index == 23
+    )
+    reasons = {fill.side: fill.reason for fill in final_bar.fills}
+    assert reasons == {"buy": "signal", "sell": "terminal_liquidation"}
+
+
 def test_open_trade_case_anchors_on_the_last_bar_and_has_no_exit() -> None:
     bundle = _bundle(fixture_result("open"))
     case = next(item for item in bundle.cases if item.kind == "open_position")

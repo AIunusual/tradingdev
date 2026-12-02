@@ -209,12 +209,16 @@ def register(
         Copies the executed OHLC, signal, target, position and recorded fills with
         fees and slippage; never re-downloaded or re-simulated. The fixed-rule
         excerpt has a case and window cap and is not a complete behaviour or
-        performance sample. Without trade_id, lists the excerpt and its selection.
-        With trade_id, returns that case's bars, or not_selected when other cases
-        were kept - the trade still happened. Runs published before case evidence
-        existed report case_artifact_missing. Viewing never reruns a strategy.
+        performance sample. Without a selector, lists the excerpt and its
+        selection. With trade_id or case_id, returns that case's bars; case_id
+        reaches a rejected attempt that has no trade. Either selector returns
+        not_selected when other cases were kept - the trade still happened. Runs
+        published before case evidence existed report case_artifact_missing.
+        Viewing never reruns a strategy.
         """
-        result = history.get_run_cases(run_id, scope=scope, trade_id=trade_id)
+        result = history.get_run_cases(
+            run_id, scope=scope, trade_id=trade_id, case_id=case_id
+        )
         if result.get("success") is False:
             return HistoryQueryError.model_validate(result)
         return RunCasesResponse.model_validate(result)

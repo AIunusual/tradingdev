@@ -125,7 +125,9 @@ class SignalBacktestEngine(BaseBacktestEngine):
             kwargs["tp_stop"] = self._take_profit
 
         pf = vbt.Portfolio.from_signals(**kwargs)
-        pf, liquidation_bar = _liquidate_at_last_close(pf, self._fees, self._slippage)
+        pf, liquidation_bar, liquidation_id = _liquidate_at_last_close(
+            pf, self._fees, self._slippage
+        )
 
         analysis = calculate_metrics(
             pf,
@@ -163,6 +165,7 @@ class SignalBacktestEngine(BaseBacktestEngine):
             bar_signals=bar_signals,
             bar_targets=bar_targets,
             terminal_liquidation_bar=liquidation_bar,
+            terminal_liquidation_execution_id=liquidation_id,
         )
 
 
@@ -197,7 +200,7 @@ def _captured_bars(
 
 def _liquidate_at_last_close(
     portfolio: vbt.Portfolio, fees: float, slippage: float
-) -> tuple[vbt.Portfolio, int | None]:
+) -> tuple[vbt.Portfolio, int | None, int | None]:
     """Append a real closing fill after the final bar's ordinary executions.
 
     Preserve the original bar index and every signal/stop fill, including an
@@ -205,17 +208,18 @@ def _liquidate_at_last_close(
     matching cash, fee, debt, trade and execution-log accounting. An unfillable
     close fails the run instead of publishing a partly liquidated account.
 
-    Return the liquidation bar index, or ``None`` when nothing was appended, so
-    case evidence can label that fill from the engine rather than guess it from
-    a price or an order position.
+    Return the liquidation bar index and the exact execution ID of the appended
+    fill, or ``None`` when nothing was appended, so case evidence can label that
+    fill from the engine rather than guess it from a price, a bar or an order
+    position.
     """
     original_logs = portfolio.logs.records_arr
     if not len(original_logs):
-        return portfolio, None
+        return portfolio, None, None
     last = original_logs[-1]
     position = float(last["new_position"])
     if position == 0:
-        return portfolio, None
+        return portfolio, None, None
     original_orders = portfolio.orders.records_arr
     orders = np.empty(len(original_orders) + 1, dtype=original_orders.dtype)
     orders[:-1] = original_orders
@@ -253,4 +257,5 @@ def _liquidate_at_last_close(
             order_records=orders[: state.oidx], log_records=logs[: state.lidx]
         ),
         int(len(portfolio.close) - 1),
+        int(logs[state.lidx - 1]["id"]),
     )

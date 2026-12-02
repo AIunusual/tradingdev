@@ -47,6 +47,9 @@ class BacktestResult:
         bar_targets: The per-bar target direction the engine actually applied.
         terminal_liquidation_bar: Index of the appended final-close liquidation,
             or ``None`` when no position remained open at the end.
+        terminal_liquidation_execution_id: Execution ID of exactly that appended
+            fill, so case evidence can label it without relabelling other fills
+            that happened on the same bar.
     """
 
     metrics: dict[str, MetricScalar]
@@ -63,3 +66,4 @@ class BacktestResult:
     bar_signals: npt.NDArray[np.int64] | None = None
     bar_targets: npt.NDArray[np.int64] | None = None
     terminal_liquidation_bar: int | None = None
+    terminal_liquidation_execution_id: int | None = None

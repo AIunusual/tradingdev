@@ -480,7 +480,7 @@ def _select(candidates: Sequence[_Candidate]) -> list[_Candidate]:
 
 
 def _grouped_fills(
-    executions: Sequence[ExecutionRecord], terminal_bar: int | None
+    executions: Sequence[ExecutionRecord], terminal_execution_id: int | None
 ) -> dict[int, tuple[list[CaseFill], list[CaseRejection]]]:
     """Copy recorded fills; slippage cost is derived from saved prices and size."""
     grouped: dict[int, tuple[list[CaseFill], list[CaseRejection]]] = {}
@@ -505,7 +505,7 @@ def _grouped_fills(
                     slippage_cost=abs(record.filled_price - record.requested_price)
                     * record.filled_size,
                     reason="terminal_liquidation"
-                    if record.bar_index == terminal_bar
+                    if record.execution_id == terminal_execution_id
                     else "signal",
                 )
             )
@@ -575,7 +575,9 @@ def build_trade_cases(
         raise ValueError("Captured case observations have different lengths")
     if count == 0:
         return _empty_bundle(**common)
-    grouped = _grouped_fills(result.execution_records, result.terminal_liquidation_bar)
+    grouped = _grouped_fills(
+        result.execution_records, result.terminal_liquidation_execution_id
+    )
     candidates = [
         *_trade_candidates(result.trades, result.terminal_liquidation_bar, count - 1),
         *_rejection_candidates(result.execution_records),
