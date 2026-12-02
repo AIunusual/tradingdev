@@ -776,10 +776,15 @@ def _verify_case(
     if case.trade_id >= len(observations.trades):
         raise ValueError("Case references a trade outside the saved sequence")
     trade = observations.trades[case.trade_id]
-    if (
-        _bar_index(trade.get("entry_idx")) != case.entry_bar_index
-        or _bar_index(trade.get("exit_idx")) != case.exit_bar_index
-        or _direction(trade.get("direction")) != case.direction
+    if _bar_index(trade.get("entry_idx")) != case.entry_bar_index:
+        raise ValueError("Case trade reference differs from the saved trade")
+    if _direction(trade.get("direction")) != case.direction:
+        raise ValueError("Case trade reference differs from the saved trade")
+    # A position still open at the end has no exit bar in the case, while the
+    # saved trade may carry the last observed index. Compare the exit only when
+    # the case claims one.
+    if case.exit_bar_index is not None and (
+        _bar_index(trade.get("exit_idx")) != case.exit_bar_index
     ):
         raise ValueError("Case trade reference differs from the saved trade")
 

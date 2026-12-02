@@ -155,6 +155,8 @@ def test_open_trade_case_anchors_on_the_last_bar_and_has_no_exit() -> None:
     assert case.exit_in_window is False
     assert case.entry_in_window is False
     assert case.bars[-1].position_after > 0
+    _verified(bundle, fixture_result("open"))
+    _verified(bundle, fixture_result("open"))
 
 
 def test_rejected_attempt_is_evidence_but_never_a_fill() -> None:

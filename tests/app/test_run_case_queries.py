@@ -373,3 +373,32 @@ def test_report_refuses_semantically_tampered_cases_with_a_valid_digest(
     assert result["success"] is False
     assert result["code"] == "case_evidence_invalid"
     assert not (published.workspace.root / "reports").exists()
+
+
+def test_report_marks_a_rejected_attempt_without_a_fill(tmp_path: Path) -> None:
+    published = publish_case_run(tmp_path, kind="rejected")
+    result = _report(published, ["overview", "cases"])
+    assert result["success"] is True, result
+    html = _html(published, result)
+    assert "沒有交易引用（委託被拒絕）" in html
+    assert "拒絕（size_is_zero）" in html
+    assert "未成交，不是買入或賣出" in html
+    assert "依委託規則" not in html
+
+
+def test_report_marks_an_open_position_without_an_exit(tmp_path: Path) -> None:
+    published = publish_case_run(tmp_path, kind="open")
+    result = _report(published, ["overview", "cases"])
+    assert result["success"] is True, result
+    html = _html(published, result)
+    assert "期末未出場" in html
+    assert "（窗外）" in html
+
+
+def test_report_states_no_trades_for_an_empty_scope(tmp_path: Path) -> None:
+    published = publish_case_run(tmp_path, kind="flat")
+    result = _report(published, ["overview", "cases"])
+    assert result["success"] is True, result
+    html = _html(published, result)
+    assert "此執行沒有成交，因此沒有成交案例。" in html
+    assert "data-availability='empty'" in html
