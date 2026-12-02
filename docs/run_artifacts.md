@@ -949,8 +949,9 @@ refuses to publish instead of showing the mismatch.
 The cross-check is limited to fields that also exist in the observation artifact.
 `signal` and `target_position` have no independent saved source; `close` is
 checked on every bar while `open`/`high`/`low` are cross-checked only on bars that
-carry a fill; and `slippage_cost`, the fill `reason` and the rejection `reason` are
-not compared with the execution record.
+carry a fill, and only where the saved execution recorded a value for that field;
+and `slippage_cost`, the fill `reason` and the rejection `reason` are not compared
+with the execution record.
 Those values are bound by the registered digest, not re-derived. An artifact
 rewritten with a matching new digest is therefore caught only where a saved
 observation disagrees. Costs are the recorded fees; `slippage_cost` is the saved
