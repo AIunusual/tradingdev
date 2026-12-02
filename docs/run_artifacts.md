@@ -935,7 +935,8 @@ volume-mode scope still saves a bundle, which reports
 `missing_account_history`. Bars and signals are withheld together when the
 strategy's own signal is missing or outside `-1`/`0`/`1` on any bar; that also
 reports `missing_market_bars`, with a detail naming the signals, even when OHLC
-bars exist. A scope whose captured bars or records cannot form a consistent case,
+bars exist; a captured signal that still reaches case construction outside that
+vocabulary is rejected as `case_evidence_failed`. A scope whose captured bars or records cannot form a consistent case,
 such as an incoherent OHLC bar, reports `case_evidence_failed` with the reason;
 the completed backtest is still published with that scope marked unavailable. An
 empty signal-mode input captures no bars to select from and reports `no_trades`.
