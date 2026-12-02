@@ -14,9 +14,9 @@ Saved ML candidates can instead be selected with `ml_entry_ids`, either alone or
 alongside one of the run/comparison selectors. Select 1–50 distinct entry IDs from
 recorded evaluations or leaderboard results; never infer a model-to-run relationship.
 The ML block and its presentation are absent when no ML evidence is selected.
-Newly generated reports include interpretation and diagnostic fields under template
-version 24, so their identity differs from earlier templates even without ML.
-Previously saved reports are not rewritten.
+Newly generated reports include interpretation, diagnostic and saved-case fields
+under template version 25, so their identity differs from earlier templates even
+without ML. Previously saved reports are not rewritten.
 Alternatively, pass `comparison_job_id` with no `run_ids` (CLI:
 `--comparison-job-id`, exclusive with repeatable `--run-id`). The parent must be
 terminal with a complete ledger. This selector includes every approved candidate;
@@ -320,10 +320,11 @@ the selection rule, the case and window caps, the kinds actually observed, and
 that the excerpt is not a complete behaviour or performance sample. A run without
 saved cases states that the evidence is unavailable instead of drawing a
 reconstruction. A case artifact whose bytes no longer match its registered digest,
-or whose bars, fills, rejections or trade references disagree with the saved
-observations, fails generation like any other corrupt source; fields without an
-independent saved source, such as the raw signal and target position, are bound by
-the digest only.
+or whose bar timestamps, closes, positions, fill prices and fees, rejection
+identities or trade references disagree with the saved observations, fails
+generation like any other corrupt source. Fields without an independent saved
+source - the raw signal and target position, the derived slippage cost, and the
+fill or rejection reason text - are bound by the digest only.
 
 All saved scopes are validated, including sources of omitted sections. Scalar
 observations and aggregate fold statistics remain distinct. Missing or corrupt

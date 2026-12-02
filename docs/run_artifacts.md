@@ -944,12 +944,14 @@ an out-of-range bar or a disagreement in those fields is rejected, and a report
 refuses to publish instead of showing the mismatch.
 
 The cross-check is limited to fields that also exist in the observation artifact.
-`signal` and `target_position` have no independent saved source, and OHLC is
-cross-checked only on bars that carry a fill; those values are bound by the
-registered digest, not re-derived. An artifact rewritten with a matching new digest
-is therefore caught only where a saved observation disagrees. Costs are the
-recorded fees; `slippage_cost` is the saved filled-versus-requested price difference
-times the saved filled size, not a re-estimated execution.
+`signal` and `target_position` have no independent saved source; OHLC is
+cross-checked only on bars that carry a fill; and `slippage_cost`, the fill
+`reason` and the rejection `reason` are not compared with the execution record.
+Those values are bound by the registered digest, not re-derived. An artifact
+rewritten with a matching new digest is therefore caught only where a saved
+observation disagrees. Costs are the recorded fees; `slippage_cost` is the saved
+filled-versus-requested price difference times the saved filled size, not a
+re-estimated execution.
 
 **Reading.** `get_run_cases` and the report's `cases` section read this file
 only. They never download market data, load a strategy, open `pipeline_result.pkl`
