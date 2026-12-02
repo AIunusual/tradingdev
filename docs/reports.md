@@ -178,7 +178,8 @@ unchanged. Existing reports retain their original versions and remain untouched.
 Section selection determines the optional presentation without pruning the loaded
 or embedded data. Every HTML report embeds the complete loaded payload as JSON,
 including all scopes of the requested runs, saved metrics, trades, equity,
-execution configuration and selected ML evidence, even for `sections=[]`.
+bounded saved cases, execution configuration and selected ML evidence, even for
+`sections=[]`.
 Omitting a section does not remove its underlying data from the HTML; recipients
 of the file can still read that embedded data.
 
@@ -318,8 +319,8 @@ table of the same bars. Prices, fees and slippage come from the saved execution;
 the report never downloads market data or reruns the strategy. When cases are
 available the section states the selection rule, the case and window caps, the
 kinds actually observed, and that the excerpt is not a complete behaviour or
-performance sample; an unavailable scope shows its reason and an empty one its
-no-trades status instead. A run without
+performance sample; a scope whose selected cases are empty shows only the
+no-trades notice, and an unavailable scope shows its reason instead. A run without
 saved cases states that the evidence is unavailable instead of drawing a
 reconstruction. A case artifact whose bytes no longer match its registered digest,
 or whose bar timestamps, closes, positions, fill prices and fees, rejection

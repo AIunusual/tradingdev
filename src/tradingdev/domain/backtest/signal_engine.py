@@ -76,6 +76,9 @@ class SignalBacktestEngine(BaseBacktestEngine):
                 timestamps=None if timestamps is None else timestamps.to_numpy(),
                 execution_records=[],
                 account_history=[],
+                market_bars=np.zeros((0, 4), dtype=np.float64),
+                bar_signals=np.zeros(0, dtype=np.int64),
+                bar_targets=np.zeros(0, dtype=np.int64),
             )
         close = market["close"].astype(float)
         if not np.all(np.isfinite(close)) or (close <= 0).any():

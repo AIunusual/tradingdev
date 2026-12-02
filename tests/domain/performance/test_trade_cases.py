@@ -589,6 +589,31 @@ def test_missing_capture_is_reported_per_stream(attribute: str, reason: str) -> 
     assert bundle.reason == reason
 
 
+def test_empty_executed_input_is_available_without_cases() -> None:
+    """An empty frame executes nothing; that is no_trades, not missing evidence."""
+    import pandas as pd
+
+    from tradingdev.domain.backtest.engines import create_backtest_engine
+    from tradingdev.domain.backtest.schemas import BacktestConfig
+
+    timestamps = pd.date_range("2024-01-01", periods=2, freq="h", tz="UTC")
+    config = BacktestConfig(
+        symbol="BTCUSDT",
+        timeframe="1h",
+        start_date=timestamps[0].to_pydatetime(),
+        end_date=timestamps[-1].to_pydatetime(),
+        init_cash=1000.0,
+    )
+    empty = pd.DataFrame(
+        columns=["timestamp", "open", "high", "low", "close", "signal"]
+    )
+    result = create_backtest_engine(config).run(empty)
+    bundle = _bundle(result)
+    assert bundle.status == "available"
+    assert bundle.empty_reason == "no_trades"
+    assert bundle.cases == ()
+
+
 def test_empty_bar_sequence_is_available_without_cases() -> None:
     base = fixture_result("mixed")
     assert base.market_bars is not None
