@@ -404,7 +404,7 @@ def scope_from_backtest(
             "account_history": result.account_history,
         }
     )
-    metadata = normalize_json_object(result.metric_metadata)
+    metadata = _scope_metadata(result.metric_metadata)
     metadata["observations"] = {
         "bar_count": len(observations.equity_curve),
         "trade_count": len(observations.trades),
@@ -529,6 +529,25 @@ def validate_projection(
             raise ValueError("Fold projection differs from saved summary metrics")
     elif projection != values:
         raise ValueError("Result projection differs from saved performance metrics")
+
+
+def _scope_metadata(metadata: dict[str, Any]) -> dict[str, JsonValue]:
+    """Store a scope's metadata, omitting a rolling trace that cannot be saved.
+
+    The case artifact already reports such a scope as ``missing_model_evidence``.
+    Refusing to publish the completed backtest over a diagnostic field would lose
+    the ordinary result, so the trace is dropped and the omission is recorded.
+    """
+    trace = metadata.get("rolling_trace")
+    if trace is not None:
+        try:
+            normalize_json_object({"rolling_trace": trace})
+        except TypeError, ValueError:
+            metadata = {
+                key: value for key, value in metadata.items() if key != "rolling_trace"
+            }
+            metadata["rolling_trace_omitted"] = "unserializable"
+    return normalize_json_object(metadata)
 
 
 def _execution_scope(

@@ -641,3 +641,27 @@ def test_republishing_a_run_with_tampered_cases_fails(tmp_path: Path) -> None:
     )
     with pytest.raises(PerformanceArtifactError, match="missing or corrupt"):
         publisher.publish(binding, {"total_return": 0.1}, pipeline=pipeline)
+
+
+def test_an_unserializable_rolling_trace_does_not_block_publication(
+    tmp_path: Path,
+) -> None:
+    """A trace that cannot be stored is omitted, not fatal to the whole run."""
+    jobs, publisher, binding, source = _submitted(tmp_path)
+    pipeline = _pipeline(_manifest(source, 2))
+    assert pipeline.backtest_result is not None
+    pipeline.backtest_result.metric_metadata["rolling_trace"] = {
+        "rolls": [
+            {"trained": True, "retrain_bar": 3, "train_start": 1, "train_end": 2}
+        ],
+        1: "mixed keys cannot be written as JSON",
+    }
+    path = publisher.publish(binding, {"total_return": 0.1}, pipeline=pipeline)
+    assert path.exists()
+    cases = TradeCaseStore(jobs.workspace, jobs.store).load("candidate")
+    assert cases.scopes["full"].status == "unavailable"
+    assert cases.scopes["full"].reason == "missing_model_evidence"
+    scopes = PerformanceStore(jobs.workspace, jobs.store).load("candidate")
+    metadata = scopes.scopes["full"].metadata
+    assert "rolling_trace" not in metadata
+    assert metadata["rolling_trace_omitted"] == "unserializable"

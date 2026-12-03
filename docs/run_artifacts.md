@@ -976,9 +976,11 @@ order. First every recorded roll must be structurally valid: where present,
 `trained` must be boolean and `retrain_bar` a non-negative integer, and training or
 test windows must not start after they end. A window bound is a number or an
 ISO-8601 timestamp; an impossible date, a number beside a timestamp, or a naive
-beside an aware timestamp is rejected rather than compared, and a trace that cannot
-be digested is treated the same way, so a malformed record marks the scope
-unavailable instead of failing publication of the completed backtest. Second a model must be named: an
+beside an aware timestamp is rejected rather than compared. A trace that cannot be
+digested or stored marks the scope unavailable instead of failing publication: the
+saved scope metadata omits it and records `rolling_trace_omitted:
+"unserializable"`, so the ordinary backtest result survives without the
+provenance record. Second a model must be named: an
 available initial model (which also covers a run whose retrains were all skipped,
 because the engine keeps scoring with that model), a non-empty model/revision
 identifier string, or a roll marked `trained` that also carries its retrain bar and
