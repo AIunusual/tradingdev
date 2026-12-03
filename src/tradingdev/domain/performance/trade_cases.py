@@ -705,17 +705,17 @@ def build_trade_cases(
         "manifest_hash": manifest_hash,
         "identity": identity,
     }
-    if trace is not None and (trace_digest is None or not _usable_rolling_trace(trace)):
-        return _unavailable(
-            **common,
-            reason="missing_model_evidence",
-            detail="The rolling provenance recorded no usable model or revision entry",
-        )
     if result.mode != "signal":
         return _unavailable(
             **common,
             reason="unsupported_volume_accounting",
             detail="Volume-mode runs record no execution ledger to copy",
+        )
+    if trace is not None and (trace_digest is None or not _usable_rolling_trace(trace)):
+        return _unavailable(
+            **common,
+            reason="missing_model_evidence",
+            detail="The rolling provenance recorded no usable model or revision entry",
         )
     if result.market_bars is None:
         return _unavailable(
