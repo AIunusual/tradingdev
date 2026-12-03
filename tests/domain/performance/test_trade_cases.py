@@ -711,6 +711,45 @@ def test_verify_rejects_a_trade_whose_entry_differs() -> None:
         _verified(tampered, result)
 
 
+def test_verify_rejects_a_trade_whose_direction_differs() -> None:
+    result = fixture_result("mixed")
+    bundle = _bundle(result)
+    case = next(item for item in bundle.cases if item.trade_id is not None)
+    assert case.direction is not None
+    flipped = "short" if case.direction == "long" else "long"
+    tampered = bundle.model_copy(
+        update={
+            "cases": (
+                case.model_copy(update={"direction": flipped}),
+                *[item for item in bundle.cases if item is not case],
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="trade reference differs"):
+        _verified(tampered, result)
+
+
+def test_verify_rejects_a_trade_whose_exit_differs() -> None:
+    result = fixture_result("mixed")
+    bundle = _bundle(result)
+    case = next(
+        item
+        for item in bundle.cases
+        if item.trade_id is not None and item.exit_bar_index is not None
+    )
+    assert case.exit_bar_index is not None
+    tampered = bundle.model_copy(
+        update={
+            "cases": (
+                case.model_copy(update={"exit_bar_index": case.exit_bar_index + 1}),
+                *[item for item in bundle.cases if item is not case],
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="trade reference differs"):
+        _verified(tampered, result)
+
+
 def test_verify_requires_observations_with_timestamps_and_account_history() -> None:
     result = fixture_result("mixed")
     bundle = _bundle(result)
