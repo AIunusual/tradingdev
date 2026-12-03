@@ -655,8 +655,6 @@ def _window_bound(value: Any) -> float | datetime | None:
     if isinstance(value, (int, float)):
         number = float(value)
         return number if math.isfinite(number) else None
-    if isinstance(value, datetime):
-        return value
     if isinstance(value, str):
         text = value.strip()
         if not text:

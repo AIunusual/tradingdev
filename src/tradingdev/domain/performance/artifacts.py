@@ -533,23 +533,23 @@ def validate_projection(
 
 
 def _scope_metadata(metadata: dict[str, Any]) -> dict[str, JsonValue]:
-    """Store a scope's metadata, omitting a rolling trace that cannot be saved.
+    """Store a scope's metadata with the trace in the form the cases digest.
 
-    The case artifact already reports such a scope as ``missing_model_evidence``.
-    Refusing to publish the completed backtest over a diagnostic field would lose
-    the ordinary result, so the trace is dropped and the omission is recorded.
+    The trace is written with dates as ISO-8601 so `performance.json` holds the
+    same record the case digest names. A trace that still cannot be stored is
+    omitted with a reason, because refusing to publish the completed backtest
+    over a diagnostic field would lose the ordinary result.
     """
     trace = metadata.get("rolling_trace")
-    if trace is not None:
-        stored, _ = storable_trace(trace)
-        if stored is None:
-            metadata = {
-                key: value for key, value in metadata.items() if key != "rolling_trace"
-            }
-            metadata["rolling_trace_omitted"] = "unserializable"
-        else:
-            metadata["rolling_trace"] = stored
-    return normalize_json_object(metadata)
+    if trace is None:
+        return normalize_json_object(metadata)
+    stored, _ = storable_trace(trace)
+    if stored is None:
+        kept = {key: value for key, value in metadata.items() if key != "rolling_trace"}
+        kept["rolling_trace_omitted"] = "unserializable"
+        return normalize_json_object(kept)
+    # Never mutate the caller's metadata: the case builder reads the same result.
+    return normalize_json_object({**metadata, "rolling_trace": stored})
 
 
 def _execution_scope(
