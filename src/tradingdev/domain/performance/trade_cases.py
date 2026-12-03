@@ -561,33 +561,51 @@ def _rolling_trace_digest(trace: Any) -> str | None:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-_TRAINED_KEYS = ("trained", "fit", "fitted")
 _MODEL_KEYS = ("model", "model_id", "revision", "revision_id")
 
 
 def _usable_rolling_trace(trace: Any) -> bool:
-    """A declared rolling schedule must name a fitted model, not just a container.
+    """A declared rolling schedule must name a model that produced the signals.
 
-    The ML rolling producer records ``rolls`` entries with a ``trained`` flag and
-    the retrain geometry, so an empty ``rolls`` list or an entry without any
-    model/revision identifier is not evidence that a model produced the signals.
+    The ML rolling producer records ``initial_model_available`` and, per roll, a
+    ``trained`` flag with the retrain bar and training window. A retrain that is
+    starved keeps the initial model, so its availability alone is provenance.
+    Anything else must name a fitted model: a non-empty string identifier, or a
+    trained roll that records when and on what it trained.
     """
     if not isinstance(trace, dict):
         return False
+    if trace.get("initial_model_available") is True:
+        return True
     rolls = trace.get("rolls", trace.get("entries", trace.get("folds")))
-    if not isinstance(rolls, (list, tuple)) or not rolls:
-        return trace.get("initial_model_available") is True
+    if not isinstance(rolls, (list, tuple)):
+        return False
     for entry in rolls:
         if not isinstance(entry, dict):
             continue
-        if any(entry.get(key) is True for key in _TRAINED_KEYS):
-            return True
-        if any(
-            isinstance(entry.get(key), (str, int)) and entry.get(key) != ""
-            for key in _MODEL_KEYS
-        ):
+        if _names_a_model(entry) or _records_a_trained_roll(entry):
             return True
     return False
+
+
+def _names_a_model(entry: dict[str, Any]) -> bool:
+    """Accept a real identifier only; ``bool`` is an ``int`` but names nothing."""
+    return any(
+        isinstance(entry.get(key), str) and entry.get(key, "").strip()
+        for key in _MODEL_KEYS
+    )
+
+
+def _records_a_trained_roll(entry: dict[str, Any]) -> bool:
+    """A trained roll must say when it retrained and on which window."""
+    if entry.get("trained") is not True:
+        return False
+    retrain_bar = entry.get("retrain_bar")
+    if isinstance(retrain_bar, bool) or not isinstance(retrain_bar, int):
+        return False
+    if retrain_bar < 0:
+        return False
+    return all(entry.get(key) not in (None, "") for key in ("train_start", "train_end"))
 
 
 def build_trade_cases(

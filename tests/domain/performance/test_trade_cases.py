@@ -1071,6 +1071,12 @@ def test_a_declared_rolling_trace_is_bound_to_the_case_identity() -> None:
         {"rolls": []},
         {"rolls": [{"trained": False, "retrain_bar": 3}]},
         {"entries": [{}]},
+        # A trained flag alone does not say which model was fitted or on what.
+        {"rolls": [{"trained": True}]},
+        # A boolean is not a model identifier, even though bool is an int.
+        {"rolls": [{"model_id": False}]},
+        {"rolls": [{"model_id": 7}]},
+        {"entries": [{"model": ""}]},
     ],
 )
 def test_a_declared_but_unusable_rolling_trace_is_unavailable(trace: object) -> None:
@@ -1082,7 +1088,39 @@ def test_a_declared_but_unusable_rolling_trace_is_unavailable(trace: object) -> 
 
 def test_a_trained_roll_is_accepted_as_model_evidence() -> None:
     base = fixture_result("mixed")
-    trace = {"rolls": [{"trained": True, "retrain_bar": 3, "index": 0}]}
+    trace = {
+        "rolls": [
+            {
+                "index": 0,
+                "trained": True,
+                "retrain_bar": 3,
+                "train_start": "2024-01-01T00:00:00Z",
+                "train_end": "2024-01-02T00:00:00Z",
+            }
+        ]
+    }
+    bundle = _bundle(replace(base, metric_metadata={"rolling_trace": trace}))
+    assert bundle.status == "available"
+    assert bundle.identity.rolling_trace_sha256 is not None
+
+
+def test_a_starved_rolling_run_keeps_its_initial_model_evidence() -> None:
+    """Every retrain can be skipped while the initial model still scores."""
+    base = fixture_result("mixed")
+    trace = {
+        "initial_model_available": True,
+        "bars": 24,
+        "bars_scored": 24,
+        "rolls": [
+            {
+                "index": 0,
+                "trained": False,
+                "retrain_bar": 5,
+                "train_start": "2024-01-01T00:00:00Z",
+                "train_end": "2024-01-02T00:00:00Z",
+            }
+        ],
+    }
     bundle = _bundle(replace(base, metric_metadata={"rolling_trace": trace}))
     assert bundle.status == "available"
     assert bundle.identity.rolling_trace_sha256 is not None
