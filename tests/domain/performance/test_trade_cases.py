@@ -183,6 +183,22 @@ def test_a_reversal_on_the_last_bar_is_not_a_liquidation_for_the_old_trade() -> 
     assert (1, "terminal_liquidation") in kinds
 
 
+def test_a_fractional_captured_signal_is_rejected_not_truncated() -> None:
+    base = fixture_result("mixed")
+    assert base.bar_signals is not None
+    fractional = base.bar_signals.astype(float)
+    fractional[3] = 0.5
+    with pytest.raises(ValueError, match="outside -1/0/1"):
+        _bundle(replace(base, bar_signals=fractional))
+
+
+def test_a_boolean_captured_signal_is_rejected() -> None:
+    base = fixture_result("mixed")
+    assert base.bar_signals is not None
+    with pytest.raises(ValueError, match="not an integer direction"):
+        _bundle(replace(base, bar_signals=base.bar_signals.astype(bool)))
+
+
 def test_verify_rejects_a_closed_trade_whose_case_drops_the_exit() -> None:
     result = fixture_result("mixed")
     bundle = _bundle(result)

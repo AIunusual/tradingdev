@@ -14,6 +14,7 @@ import json
 import math
 from dataclasses import dataclass
 from datetime import datetime
+from numbers import Real
 from typing import TYPE_CHECKING, Any, Literal, Self
 
 import numpy as np
@@ -362,6 +363,24 @@ def _signal(value: Any) -> Literal[-1, 0, 1]:
     if value == 0:
         return 0
     raise ValueError("Captured signal is outside -1/0/1")
+
+
+def _captured_signals(values: Any) -> npt.NDArray[np.int64]:
+    """Read captured directions without letting a cast invent a valid one.
+
+    A legacy or hand-built result can hold floats or booleans. Casting first
+    would turn ``0.5`` into ``1`` and ``True`` into ``1``, so the recorded values
+    are checked before conversion and an invalid one fails the scope instead.
+    """
+    array = np.asarray(values)
+    if array.dtype.kind not in {"i", "u"}:
+        for value in array:
+            if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
+                raise ValueError("Captured signal is not an integer direction")
+            number = float(value)
+            if not math.isfinite(number) or number not in (-1.0, 0.0, 1.0):
+                raise ValueError("Captured signal is outside -1/0/1")
+    return array.astype(np.int64)
 
 
 def _bar_index(value: Any) -> int | None:
@@ -732,8 +751,8 @@ def build_trade_cases(
             **common, reason="missing_market_bars", detail="Signals were not captured"
         )
     bars = np.asarray(result.market_bars, dtype=np.float64)
-    signals = np.asarray(result.bar_signals, dtype=np.int64)
-    targets = np.asarray(result.bar_targets, dtype=np.int64)
+    signals = _captured_signals(result.bar_signals)
+    targets = _captured_signals(result.bar_targets)
     timestamps = _iso_timestamps(result.timestamps)
     count = len(bars)
     if not (
