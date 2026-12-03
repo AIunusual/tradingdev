@@ -867,8 +867,12 @@ saved JSON only: no replay, current strategy loading, pickle, or data download.
 the fixed-rule excerpt with its selection limits, and with `trade_id` or `case_id`
 it returns that case's bars, signals, positions and recorded fills. `case_id`
 reaches a rejected attempt, which has no trade. The two selectors cannot be
-combined; supplying both returns `invalid_history_query`. A selector outside the
-excerpt is `not_selected`, not absent evidence. See [Saved Trade Cases](#saved-trade-cases).
+combined; supplying both returns `invalid_history_query`. `not_selected` has two
+causes: a `trade_id` beyond the saved sequence returns `trade_not_found` and says
+that scope has no such trade, while a trade that exists but was not kept by the
+fixed-rule excerpt returns `trade_outside_saved_cases` and does not mean it never
+filled. An unknown `case_id` returns `case_not_found` and proves nothing about
+trades. See [Saved Trade Cases](#saved-trade-cases).
 
 `get_run_executions` reads `records` with optional filled/ignored/rejected status,
 buy/sell side and timestamp filters. Side refers to filled order direction;
@@ -902,7 +906,7 @@ Each scope bundle records `algorithm_version`, `split`, `fold_index`, `mode`,
 revision, source hash, effective parameters, dataset ID, symbol, timeframe and
 `rolling_trace_sha256`), the `selection` record, and `cases`. `rolling_trace_sha256`
 records the digest of the `rolling_trace` the executed signals came from, or is
-absent when the strategy declared no rolling schedule. It lets a reader tell which
+`null` when the strategy declared no rolling schedule. It lets a reader tell which
 declared provenance record these cases came from; the case reader does not
 re-verify that digest against `performance.json`. An unavailable scope instead carries `status:
 "unavailable"` with an explicit `reason` and no cases; an available scope with
