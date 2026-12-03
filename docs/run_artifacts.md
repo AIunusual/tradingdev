@@ -940,33 +940,39 @@ end; an entry from flat stays `long_entry` or `short_entry`. The excerpt is not 
 
 **Availability.** Cases are captured only for signal-mode scopes that recorded
 `open`, `high`, `low` and `close`, timestamps, an execution ledger, per-bar
-account states and the captured strategy signal and target position arrays. A run can complete from `close` alone, with a missing `open`
-defaulted to it, but such a scope has no case evidence and reports
-`missing_market_bars`. A
-volume-mode scope still saves a bundle, which reports
-`unsupported_volume_accounting`. A scope missing a captured observation reports
-`missing_market_bars`, `missing_timestamps`, `missing_execution_records` or
-`missing_account_history`. Bars and signals are withheld together when the
-strategy's own signal is missing, boolean, non-integral, or outside `-1`/`0`/`1` on
-any bar. An `object` column holding integral values is accepted, because the
-signal contract allows finite real values; that also
-reports `missing_market_bars`, with a detail naming the signals, even when OHLC
-bars exist; the check runs on the recorded values, so a fractional signal is not
-truncated into a valid one. A captured signal that still reaches case construction
-outside that vocabulary is rejected as `case_evidence_failed`. A scope whose captured bars or records cannot form a consistent case,
-such as an incoherent OHLC bar, reports `case_evidence_failed` with the reason;
-the completed backtest is still published with that scope marked unavailable. A
-scope whose executed result declares a `rolling_trace` that names no fitted model
-reports `missing_model_evidence`: the trace must record a roll with `trained` set,
-a model/revision identifier, or an available initial model. An empty container or
-an entry without any of those is not evidence that a model produced the signals. A scope that declares no rolling schedule
-records no such digest, and the engine has no other signal for a strategy that
-retrains without exposing one. An empty signal-mode input that still recorded its timestamps captures no bars to
+account states and the captured strategy signal and target position arrays. A run
+can complete from `close` alone, with a missing `open` defaulted to it, but such a
+scope has no case evidence and reports `missing_market_bars`. A volume-mode scope
+still saves a bundle, which reports `unsupported_volume_accounting`. A scope
+missing a captured observation reports `missing_market_bars`,
+`missing_timestamps`, `missing_execution_records` or `missing_account_history`.
+
+Bars and signals are withheld together when the strategy's own signal is missing,
+boolean, non-integral, or outside `-1`/`0`/`1` on any bar; that reports
+`missing_market_bars` with a detail naming the signals, even when OHLC bars exist.
+The check runs on the recorded values, so a fractional signal is not truncated
+into a valid one. An `object` column holding integral values is accepted, because
+the signal contract allows finite real values. A captured signal that still
+reaches case construction outside that vocabulary is rejected as
+`case_evidence_failed`.
+
+A scope whose captured bars or records cannot form a consistent case, such as an
+incoherent OHLC bar, reports `case_evidence_failed` with the reason; the completed
+backtest is still published with that scope marked unavailable.
+
+A scope whose executed result declares a `rolling_trace` that names no fitted
+model reports `missing_model_evidence`. The trace must record a roll with
+`trained` set or a model/revision identifier; an absent or empty roll list is
+accepted only when the trace records an available initial model. An empty
+container or an entry without any of those is not evidence that a model produced
+the signals. A scope that declares no rolling schedule records no such digest, and
+the engine has no other signal for a strategy that retrains without exposing one.
+
+An empty signal-mode input that still recorded its timestamps captures no bars to
 select from and reports `no_trades`; without them the scope reports
-`missing_timestamps`.
-A query for a run with no artifact returns `case_artifact_missing`; a trade or
-case outside the excerpt returns `not_selected` with the selection record, never
-an empty success.
+`missing_timestamps`. A query for a run with no artifact returns
+`case_artifact_missing`; a trade or case outside the excerpt returns
+`not_selected` with the selection record, never an empty success.
 
 **Integrity.** The artifact is registered with its SHA-256 and read back only
 from those bytes, so any changed byte is rejected before the file is parsed.

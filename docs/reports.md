@@ -273,6 +273,12 @@ embedded scope payload retains the complete benchmark evidence, including
 costs, metric values, timestamps, returns and equity series, even when the
 benchmark section is not selected.
 
+The schema 4 manifest also carries a `cases` mapping keyed first by run ID and
+then by scope ID, with `status`, `reason`, `empty_reason`, `case_count` and the
+saved `kinds`. It records case availability for every loaded scope independently
+of section selection: omitting the `cases` section hides the charts and tables but
+does not remove this manifest entry or the embedded evidence.
+
 Reports generated from results saved before benchmark evidence existed say so
 explicitly; they are not recomputed from current market data. Walk-forward
 `test_summary` scopes have no single equity path and therefore no baseline;
