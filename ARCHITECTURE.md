@@ -264,9 +264,9 @@ RunService 查詢 run 與指標，ArtifactService 探索與讀取檔案。Dashbo
 PipelineResult；最佳化沒有此 pickle。讀取依保存路徑，不用目前 YAML 重建查找鍵，
 也不自動重用以前的回測。有 pipeline 的 signal 模式執行（回測、walk-forward 與比較子結果、
 CLI 儲存）另由 `domain/performance/trade_cases.py` 擷取有限案例；最佳化發布只有績效產物，
-不產生案例。`adapters/storage/trade_cases.py` 在 run 的 publication guard 內發布；
-案例檔與 SQLite 登錄仍是分開寫入，失敗由該 guard 嘗試回復；回復成功時不留宣稱完整的引用，若清理本身失敗，該次發布會以錯誤結束並可能留下未完成的紀錄（見儲存契約）。
-歷史查詢與報告讀該檔案並與保存的觀察值交叉核對，不重跑策略。格式與查詢入口見
+不產生案例。`adapters/storage/trade_cases.py` 負責在 run 的 publication guard 內發布，
+發布與完整性語意由儲存契約維護。歷史查詢與報告讀該檔案並與保存的觀察值交叉核對，
+不重跑策略。格式與查詢入口見
 [執行產物契約](docs/run_artifacts.md)、[保存案例](docs/run_artifacts.md#saved-trade-cases)。
 
 `ArtifactService.read_download` 透過 storage adapter 核對已登錄確認單、報告、
@@ -338,7 +338,7 @@ Leaderboard 保存候選參數、訊號指紋與評估條件，依 domain 指標
 report CLI 共用此路徑。
 HTML 的 ML 章節與回測證據分開呈現，不推定模型與 run 的來源關聯。排行榜後續替換不改變
 已發布報告；未選取 ML 時不加入 ML 區塊。新產生報告採用包含研究解讀與診斷的
-模板 25（新增歷史成交案例章節），報告身分會隨內容與模板更新；已保存報告不改寫。
+現行模板，報告身分會隨內容與模板更新；已保存報告不改寫。
 這些報告另行登錄為 SQLite artifacts；選取、呈現與保存契約見[報告文件](docs/reports.md)。
 
 ## 績效計算與對話摘要
