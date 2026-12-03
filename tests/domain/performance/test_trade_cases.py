@@ -912,3 +912,42 @@ def test_a_scope_that_cannot_be_captured_keeps_the_run_publishable() -> None:
     assert bundle.status == "unavailable"
     assert bundle.reason == "case_evidence_failed"
     assert bundle.cases == ()
+
+
+def test_timestamps_without_a_value_are_rejected() -> None:
+    import numpy as np
+
+    base = fixture_result("mixed")
+    assert base.timestamps is not None
+    missing = np.full(
+        len(base.timestamps), np.datetime64("NaT", "ns"), dtype="datetime64[ns]"
+    )
+    with pytest.raises(ValueError, match="Missing observation timestamp"):
+        _bundle(replace(base, timestamps=missing))
+
+
+def test_trades_without_a_usable_direction_or_entry_are_skipped() -> None:
+    base = fixture_result("rejected")
+    bundle = _bundle(
+        replace(
+            base,
+            trades=[
+                {"direction": True, "entry_idx": 3, "exit_idx": 3, "status": "closed"},
+                {"direction": 1, "entry_idx": -1, "exit_idx": 3, "status": "closed"},
+                {"direction": 1, "entry_idx": 3, "exit_idx": 3, "status": "closed"},
+            ],
+        )
+    )
+    # The two malformed trades are skipped; the valid one and the recorded
+    # rejected attempt remain as evidence.
+    assert [case.trade_id for case in bundle.cases] == [2, None]
+
+
+def test_a_captured_signal_outside_the_vocabulary_is_rejected() -> None:
+
+    base = fixture_result("mixed")
+    assert base.bar_signals is not None
+    signals = base.bar_signals.copy()
+    signals[3] = 2
+    with pytest.raises(ValueError, match="outside -1/0/1"):
+        _bundle(replace(base, bar_signals=signals))

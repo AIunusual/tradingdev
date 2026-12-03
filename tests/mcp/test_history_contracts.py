@@ -771,5 +771,11 @@ def test_run_cases_tool_states_its_source_and_unavailable_reason(
         assert payload["reason"] == "case_artifact_missing"
         assert payload["source"] == "saved_execution"
         assert payload["cases"] == []
+        missing = await _call(server, "get_run_cases", {"run_id": "missing"})
+        assert missing["success"] is False
+        assert missing["code"] == "run_not_found"
+        missing = await _call(server, "get_run_cases", {"run_id": "missing"})
+        assert missing["success"] is False
+        assert missing["code"] == "run_not_found"
 
     asyncio.run(check())
