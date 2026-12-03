@@ -334,8 +334,10 @@ no-trades notice, and an unavailable scope shows its reason instead. A run witho
 saved cases states that the evidence is unavailable instead of drawing a
 reconstruction. A case artifact whose bytes no longer match its registered digest,
 or whose bar timestamps, closes, positions, fill prices and fees, rejection
-identities or trade references disagree with the saved observations, fails
-generation like any other corrupt source. Fields without an independent saved
+records inside a bar, or trade references disagree with the saved observations,
+fails generation like any other corrupt source. A rejected case is not required to
+carry the rejection that selected it; only the rejections it does record are
+matched. Fields without an independent saved
 source - the raw signal and target position, the derived slippage cost, and the
 fill or rejection reason text - are bound by the digest only.
 

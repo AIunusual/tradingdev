@@ -994,7 +994,9 @@ Before a case is returned or rendered, the reader also cross-checks it against t
 saved observations: every bar's timestamp, close and position must match the
 recorded observation at that bar index; every fill must match its recorded
 execution (bar, order, side, price and fees) and that execution's market close and
-recorded OHLC; every rejection must match a rejected execution on that bar; and
+recorded OHLC; every rejection recorded in a case bar must match a rejected
+execution on that bar, though a rejected case is not required to carry its own
+rejection; and
 every `trade_id` must match the saved entry, exit and direction; a closed trade
 must keep its exit bar, and only a position still open at the end may omit it. A foreign scope,
 an out-of-range bar or a disagreement in those fields is rejected, and a report

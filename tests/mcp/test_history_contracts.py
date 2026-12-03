@@ -761,7 +761,9 @@ def test_run_cases_tool_states_its_source_and_unavailable_reason(
             "saved by the original backtest execution",
             "never re-downloaded or re-simulated",
             "reaches a rejected attempt that has no trade",
-            "not_selected and proves nothing about trades",
+            "trade_outside_saved_cases",
+            "trade_not_found",
+            "case_not_found and proves nothing about trades",
             "case_artifact_missing",
             "Viewing never reruns a strategy",
         ):

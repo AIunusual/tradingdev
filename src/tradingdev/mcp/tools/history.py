@@ -212,12 +212,14 @@ def register(
         performance sample. Without a selector, lists the excerpt and its
         selection. With trade_id or case_id, returns that case's bars; case_id
         reaches a rejected attempt that has no trade. The two selectors are
-        mutually exclusive; supplying both is invalid_history_query. A supplied
-        selector outside the excerpt is not_selected, not proof the trade is
-        absent; an unknown case_id is not_selected and proves nothing about
-        trades. Runs published before case
-        evidence existed report case_artifact_missing. Viewing never reruns a
-        strategy.
+        mutually exclusive; supplying both is invalid_history_query. A trade that
+        exists but was not kept by the excerpt is not_selected with
+        trade_outside_saved_cases, which does not mean it never filled; a
+        trade_id beyond the saved sequence is not_selected with trade_not_found
+        and says that scope has no such trade; an unknown case_id is
+        not_selected with case_not_found and proves nothing about trades. Runs
+        published before case evidence existed report case_artifact_missing.
+        Viewing never reruns a strategy.
         """
         result = history.get_run_cases(
             run_id, scope=scope, trade_id=trade_id, case_id=case_id
