@@ -905,8 +905,11 @@ Each scope bundle records `algorithm_version`, `split`, `fold_index`, `mode`,
 `calendar_timezone` (`UTC`), the `identity` copied from the run (strategy ID,
 revision, source hash, effective parameters, dataset ID, symbol, timeframe and
 `rolling_trace_sha256`), the `selection` record, and `cases`. `rolling_trace_sha256`
-records the digest of the `rolling_trace` the executed signals came from, or is
-`null` when the strategy declared no rolling schedule. The digest is taken over
+records the digest of the `rolling_trace` the executed signals came from. It is
+`null` when the strategy declared no rolling schedule, and also when a declared
+trace could not be stored or digested; that scope is then unavailable with
+`missing_model_evidence`, so a null digest alone does not prove that no schedule
+was declared. The digest is taken over
 the same storable form that is saved in `performance.json`, where dates are
 written as ISO-8601, so the trace a reader finds there is the record the digest
 names. The case reader does not re-verify that digest against `performance.json`. An unavailable scope instead carries `status:
