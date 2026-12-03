@@ -957,8 +957,12 @@ reaches case construction outside that vocabulary is rejected as
 `case_evidence_failed`.
 
 A scope whose captured bars or records cannot form a consistent case, such as an
-incoherent OHLC bar, reports `case_evidence_failed` with the reason; the completed
-backtest is still published with that scope marked unavailable.
+incoherent OHLC bar, reports `case_evidence_failed` with the reason, and the
+completed backtest is still published with that scope marked unavailable. That
+handler covers capture and construction. A cross-check that fails after a bundle
+was built - the artifact and the saved observations disagree - is an internal
+inconsistency, so publication fails instead of publishing evidence it cannot
+verify.
 
 A scope whose executed result declares a `rolling_trace` that records no
 coherent model provenance reports `missing_model_evidence`. Two checks apply in
