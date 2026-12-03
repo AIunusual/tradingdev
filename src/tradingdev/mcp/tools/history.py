@@ -212,9 +212,10 @@ def register(
         performance sample. Without a selector, lists the excerpt and its
         selection. With trade_id or case_id, returns that case's bars; case_id
         reaches a rejected attempt that has no trade. The two selectors are
-        mutually exclusive; supplying both is invalid_history_query. An omitted
-        trade_id is not_selected, not proof the trade is absent. An unknown case_id is
-        not_selected and proves nothing about trades. Runs published before case
+        mutually exclusive; supplying both is invalid_history_query. A supplied
+        selector outside the excerpt is not_selected, not proof the trade is
+        absent; an unknown case_id is not_selected and proves nothing about
+        trades. Runs published before case
         evidence existed report case_artifact_missing. Viewing never reruns a
         strategy.
         """
