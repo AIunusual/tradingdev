@@ -728,7 +728,7 @@ the following files are independently registered under `runs/<run_id>/`:
 | `strategy.py` | Source snapshot when a source path is available; generated source is from the selected immutable revision. |
 | `dataset_fingerprint.json` | Dataset identity and fingerprint, not a complete archive of inputs. |
 | `pipeline_result.pkl` | Dashboard cache for completed backtest/walk-forward runs, including successful backtest comparison children. It keeps the executed result without the case-capture arrays (`market_bars`, `bar_signals`, `bar_targets`); case evidence is persisted once, bounded, in `trade_cases.json`. |
-| `trade_cases.json` | Bounded saved execution cases for the scopes of a run published from an executed pipeline (backtest, walk-forward fold, comparison child, CLI save). Signal-mode scopes carry cases; volume-mode scopes carry an entry that reports why they have none. Optimization runs publish performance scopes without a pipeline, and runs published before this artifact existed have none. See [Saved Trade Cases](#saved-trade-cases). |
+| `trade_cases.json` | Bounded saved execution cases for the scopes of a run published from an executed pipeline (backtest, walk-forward fold, comparison child, CLI save). A signal-mode scope carries selected cases, an available empty result, or an explicit unavailable reason; a volume-mode scope carries an entry that reports why it has none. Optimization runs publish performance scopes without a pipeline, and runs published before this artifact existed have none. See [Saved Trade Cases](#saved-trade-cases). |
 | `research_evidence.json` | Independently readable approved explanation when recorded; see [Research Evidence Records](#research-evidence-records). |
 
 For both background runs and direct CLI backtests, saving a [statistics analysis](statistics_analysis.md)
@@ -953,7 +953,9 @@ missing a captured observation reports `missing_market_bars`,
 
 Bars and signals are withheld together when the strategy's own signal is missing,
 boolean, non-integral, or outside `-1`/`0`/`1` on any bar; that reports
-`missing_market_bars` with a detail naming the signals, even when OHLC bars exist.
+`missing_market_bars` even when OHLC bars exist. Because the arrays are withheld
+as one unit, the detail names the bars rather than the signal, so it does not by
+itself say which input was unusable.
 The check runs on the recorded values, so a fractional signal is not truncated
 into a valid one. An `object` column holding integral values is accepted, because
 the signal contract allows finite real values. A captured signal that still
