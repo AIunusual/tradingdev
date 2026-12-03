@@ -945,7 +945,7 @@ volume-mode scope still saves a bundle, which reports
 `unsupported_volume_accounting`. A scope missing a captured observation reports
 `missing_market_bars`, `missing_timestamps`, `missing_execution_records` or
 `missing_account_history`. Bars and signals are withheld together when the
-strategy's own signal is missing or outside `-1`/`0`/`1` on any bar; that also
+strategy's own signal is missing, boolean, or outside `-1`/`0`/`1` on any bar; that also
 reports `missing_market_bars`, with a detail naming the signals, even when OHLC
 bars exist; the check runs on the recorded values, so a fractional signal is not
 truncated into a valid one. A captured signal that still reaches case construction
@@ -956,8 +956,9 @@ scope whose executed result declares a `rolling_trace` that is empty or not a
 record reports `missing_model_evidence`, because the declared trace carries no
 entry to attribute its signals to. A scope that declares no rolling schedule
 records no such digest, and the engine has no other signal for a strategy that
-retrains without exposing one. An empty signal-mode input captures no bars to select from
-and reports `no_trades`.
+retrains without exposing one. An empty signal-mode input that still recorded its timestamps captures no bars to
+select from and reports `no_trades`; without them the scope reports
+`missing_timestamps`.
 A query for a run with no artifact returns `case_artifact_missing`; a trade or
 case outside the excerpt returns `not_selected` with the selection record, never
 an empty success.
@@ -986,9 +987,10 @@ observation disagrees. Costs are the recorded fees; `slippage_cost` is the saved
 filled-versus-requested price difference times the saved filled size, not a
 re-estimated execution.
 
-**Reading.** `get_run_cases` and the report's `cases` section read this file
-only. They never download market data, load a strategy, open `pipeline_result.pkl`
-or rerun a backtest, and they do not write to the run. Removing the mutable market
+**Reading.** `get_run_cases` and the report's `cases` section take their content
+from this file and cross-check it against the saved observations. They never
+download market data, load a strategy, open `pipeline_result.pkl` or rerun a
+backtest, and they do not write to the run. Removing the mutable market
 cache, the pipeline pickle or the strategy snapshot leaves the cases readable.
 
 ## Ranking Saved Run Scopes
