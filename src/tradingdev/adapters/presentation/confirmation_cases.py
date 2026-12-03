@@ -236,6 +236,79 @@ def _bar_row(offset: int, bar: CaseBar) -> str:
     )
 
 
+def _case_chart(case: SyntheticCase) -> str:
+    """Draw the saved OHLC and execution markers as one inline offline SVG."""
+    bars = case.bars
+    if not bars:
+        return ""
+    width, height = 640, 220
+    left, right, top, bottom = 8, 8, 28, 36
+    plot_height = height - top - bottom
+    values = [float(bar.high) for bar in bars] + [float(bar.low) for bar in bars]
+    values += [
+        float(fill.price) for bar in bars for fill in bar.fills if fill.price > 0
+    ]
+    low, high = min(values), max(values)
+    span = high - low or 1.0
+    step = (width - left - right) / len(bars)
+    body_width = max(2.0, min(8.0, step * 0.5))
+
+    def y(value: float) -> float:
+        return top + (high - value) / span * plot_height
+
+    parts = [
+        f"<svg viewBox='0 0 {width} {height}' class='case-chart' "
+        f"role='img' aria-label='{escape(case.case_id)} K 棒示意圖'>",
+        f"<line x1='{left}' y1='{top:.1f}' x2='{width - right}' "
+        f"y2='{top:.1f}' stroke='#888' stroke-width='0.5'/>",
+        f"<line x1='{left}' y1='{top + plot_height / 2:.1f}' "
+        f"x2='{width - right}' y2='{top + plot_height / 2:.1f}' "
+        "stroke='#888' stroke-width='0.5'/>",
+        f"<line x1='{left}' y1='{top + plot_height:.1f}' "
+        f"x2='{width - right}' y2='{top + plot_height:.1f}' "
+        "stroke='#888' stroke-width='0.5'/>",
+    ]
+    for index, bar in enumerate(bars):
+        x = left + index * step + step / 2
+        color = "#c0392b" if bar.close >= bar.open else "#1e8449"
+        bar_number = case.window_start_index + index + 1
+        parts.append(
+            f"<line x1='{x:.1f}' y1='{y(bar.high):.1f}' "
+            f"x2='{x:.1f}' y2='{y(bar.low):.1f}' "
+            f"stroke='{color}' stroke-width='1'/>"
+        )
+        candle_top = y(max(bar.open, bar.close))
+        candle_height = max(1.0, abs(y(bar.open) - y(bar.close)))
+        parts.append(
+            f"<rect x='{x - body_width / 2:.1f}' y='{candle_top:.1f}' "
+            f"width='{body_width:.1f}' height='{candle_height:.1f}' "
+            f"fill='{color}' stroke='{color}' stroke-width='0.5'/>"
+        )
+        if bar.signal != 0:
+            parts.append(
+                f"<g data-kind='signal' data-bar='{bar_number}'>"
+                f"<text x='{x:.1f}' y='{top - 6}' fill='#2c3e50' "
+                f"font-size='10' text-anchor='middle'>訊號</text></g>"
+            )
+        if bar.fills or bar.rejection is not None:
+            marker = "拒絕" if bar.rejection is not None else "成交"
+            fill_color = "#6c3483" if bar.rejection is not None else "#1a5276"
+            parts.append(
+                f"<g data-kind='fill' data-bar='{bar_number}'>"
+                f"<text x='{x:.1f}' y='{height - bottom + 16}' "
+                f"fill='{fill_color}' font-size='10' "
+                f"text-anchor='middle'>{marker}</text></g>"
+            )
+    parts.append(
+        f"<text x='{left}' y='{height - 4}' fill='#444' font-size='10'>"
+        f"第 {case.window_start_index + 1}–"
+        f"{case.window_start_index + len(bars)} 根；紅漲綠跌；"
+        "訊號在該根收盤判定，成交在同一套引擎的實際價格與時機。</text>"
+    )
+    parts.append("</svg>")
+    return "".join(parts)
+
+
 def _case_section(case: SyntheticCase) -> str:
     rows = "".join(
         _bar_row(case.window_start_index + offset + 1, bar)
@@ -247,7 +320,8 @@ def _case_section(case: SyntheticCase) -> str:
     )
     return (
         f"<section><h2>{escape(case.case_id)}：{escape(case.label)}</h2>"
-        "<table><thead><tr><th>#</th><th>時間 (UTC)</th><th>開</th><th>高</th>"
+        + _case_chart(case)
+        + "<table><thead><tr><th>#</th><th>時間 (UTC)</th><th>開</th><th>高</th>"
         "<th>低</th><th>收</th><th>指標</th><th>訊號</th><th>目標持倉</th>"
         "<th>收盤後持倉</th>"
         f"<th>成交或拒絕</th></tr></thead><tbody>{rows}</tbody></table>"

@@ -295,6 +295,13 @@ def test_late_first_signal_still_produces_a_minimum_case_window() -> None:
     assert len(window.bars) >= MIN_CASE_BARS
     assert window.window_start_index <= 238
     assert window.window_start_index + len(window.bars) > 238
+    # The engine fills at bar 239's open and liquidates at its close, so the
+    # same bar shows both a long entry and an exit-to-flat.
+    assert "long_entry" in window.behaviors
+    assert "exit_to_flat" in window.behaviors
+    assert "terminal_liquidation" in window.behaviors
+    assert "long_entry" not in window.untriggered
+    assert "exit_to_flat" not in window.untriggered
 
 
 def test_volume_reversal_keeps_both_same_bar_fills() -> None:
@@ -319,6 +326,45 @@ def test_volume_reversal_keeps_both_same_bar_fills() -> None:
     assert bars[-1].position_after == 0
 
 
+def test_volume_stop_reentry_keeps_engine_reason() -> None:
+    # A small stop on a persistent long signal triggers an intra-bar stop and
+    # the shared engine re-enters at that bar's close (re_entry_after_sl=True).
+    close = [100.0, 100.0, 100.0, 90.0] + [90.0] * 8
+    frame = pd.DataFrame(
+        {
+            "timestamp": pd.date_range(
+                "2024-01-01T00:00:00Z", periods=len(close), freq="h"
+            ),
+            "open": [value - 0.5 for value in close],
+            "high": [value + 1.0 for value in close],
+            "low": [value - 1.0 for value in close],
+            "close": close,
+            "volume": [1000.0] * len(close),
+            "signal": [0, 1] + [1] * 10,
+        }
+    )
+    manifest = _manifest(
+        backtest={
+            "mode": "volume",
+            "position_size": 200.0,
+            "stop_loss": 0.01,
+            "re_entry_after_sl": True,
+            "monthly_max_loss": 100000.0,
+        }
+    )
+    evidence = build_case_evidence(manifest, frame)
+    assert evidence.available, evidence.unavailable
+    fills = [fill for bar in evidence.cases[0].bars for fill in bar.fills]
+    reentry = [
+        fill
+        for fill in fills
+        if fill.side == "buy" and fill.price == pytest.approx(90.0)
+    ]
+    assert reentry, "The engine must re-enter at the stop bar's close"
+    assert reentry[0].reason == "engine"
+    assert reentry[0].signal_bar_index is None
+
+
 def test_html_and_text_are_offline_and_bounded() -> None:
     from tradingdev.adapters.presentation.confirmation_cases import (
         MAX_CASE_HTML_BYTES,
@@ -335,6 +381,18 @@ def test_html_and_text_are_offline_and_bounded() -> None:
     assert len(documents.text.encode()) <= MAX_CASE_TEXT_BYTES
     assert CASE_DISCLAIMER in documents.html
     assert CASE_DISCLAIMER in documents.text
+
+
+def test_html_draws_k_bars_with_signal_and_fill_markers() -> None:
+    # Signal at bar 2, fill at bar 3: both must be visible on the offline chart.
+    evidence = _evidence([0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0])
+    html = render_case_html(evidence)
+    assert "<svg" in html
+    assert "data-kind='signal'" in html
+    assert "data-kind='fill'" in html
+    assert "data-bar='3'" in html
+    assert "data-bar='4'" in html
+    assert "訊號" in html and "成交" in html
 
 
 def test_volume_signal_as_position_exit_clears_the_position() -> None:

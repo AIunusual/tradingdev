@@ -712,21 +712,33 @@ def _volume_outcomes(
 ) -> tuple[dict[int, list[CaseFill]], dict[int, CaseRejection]]:
     fills: dict[int, list[CaseFill]] = {}
     last = len(frame) - 1
-    last_close = float(frame["close"].iloc[last])
+    closes = [float(value) for value in frame["close"]]
+    last_close = closes[last]
     shifted = frame["signal"].shift(1).fillna(0).astype(int).tolist()
+    exit_directions = {
+        int(trade["exit_idx"]): int(trade["direction"]) for trade in result.trades or []
+    }
     for trade in result.trades or []:
         direction = int(trade["direction"])
         entry = int(trade["entry_idx"])
         exit_index = int(trade["exit_idx"])
+        entry_price = float(trade["entry_price"])
+        # The shared volume engine re-enters after a stop at that bar's close,
+        # not at the next open after a signal. A same-bar reversal enters at
+        # the open, so the close price and unchanged direction identify it.
+        re_entry = exit_directions.get(entry) == direction and math.isclose(
+            entry_price, closes[entry], rel_tol=0.0, abs_tol=1e-9
+        )
+        signal_entry = not re_entry and shifted[entry] != 0
         fills.setdefault(entry, []).append(
             CaseFill(
                 side="buy" if direction > 0 else "sell",
-                price=float(trade["entry_price"]),
+                price=entry_price,
                 size=float(trade["size"]),
                 fees=float(trade["entry_fees"]),
                 slippage_cost=float(trade["entry_slippage"]),
-                reason=("signal" if shifted[entry] != 0 else "engine"),
-                signal_bar_index=entry - 1 if shifted[entry] != 0 else None,
+                reason="signal" if signal_entry else "engine",
+                signal_bar_index=entry - 1 if signal_entry else None,
             )
         )
         signal_exit = shifted[exit_index] != 0 and shifted[exit_index] != direction
@@ -825,6 +837,18 @@ def _behaviors(bars: tuple[CaseBar, ...], initial_position: int) -> set[CaseBeha
     for bar in bars:
         after = bar.position_after
         if bar.fills:
+            # A terminal liquidation can close a position opened earlier in the
+            # same bar, so pre/post bar positions alone miss both events.
+            if (
+                previous == 0
+                and after == 0
+                and bar.fills[-1].reason == "terminal_liquidation"
+            ):
+                if bar.fills[-1].side == "sell":
+                    behaviors.add("long_entry")
+                elif bar.fills[-1].side == "buy":
+                    behaviors.add("short_entry")
+                behaviors.add("exit_to_flat")
             if (
                 previous <= 0
                 and after > 0

@@ -202,7 +202,9 @@ the timestamp column and OHLCV), effective execution settings, the execution-pol
 version and the case-algorithm version in a binding hash. Unavailable-case evidence
 binds the execution settings and algorithm version but may have no fixture identity. It is not part of `plan_hash`; `cases.json`, `cases.html` and
 `cases.txt` are registered as `confirmation_cases`, `confirmation_cases_html` and
-`confirmation_cases_text`. Reads verify the canonical path, registered SHA-256,
+`confirmation_cases_text`. `cases.html` embeds an offline SVG K-bar chart with
+signal and fill markers above the per-bar table; `cases.txt` keeps the table.
+Reads verify the canonical path, registered SHA-256,
 parsed binding and the current plan's manifest hash. Reads report no saved cases
 only when all three registrations are absent; any partial set is rejected, as are
 a changed byte, a noncanonical path, evidence bound to a different manifest or a
