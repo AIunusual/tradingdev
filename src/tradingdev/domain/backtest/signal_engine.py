@@ -173,7 +173,7 @@ class SignalBacktestEngine(BaseBacktestEngine):
 
 
 def _captured_bars(
-    market: pd.DataFrame, target: pd.Series
+    market: pd.DataFrame, applied_target: pd.Series
 ) -> tuple[
     npt.NDArray[np.float64] | None,
     npt.NDArray[np.int64] | None,
@@ -181,9 +181,12 @@ def _captured_bars(
 ]:
     """Copy the executed OHLC and signals for bounded case evidence.
 
-    Nothing is re-read or re-simulated later. A frame without OHLC, or a signal
-    outside the documented ``-1``/``0``/``1`` vocabulary, captures no case
-    evidence instead of publishing a guessed bar shape.
+    ``market["signal"]`` is the strategy's decision at that bar's close, before
+    the one-bar execution delay; ``applied_target`` is the shifted direction the
+    engine applied on that same bar. Nothing is re-read or re-simulated later. A
+    frame without OHLC, or a signal outside the documented ``-1``/``0``/``1``
+    vocabulary, captures no case evidence instead of publishing a guessed bar
+    shape.
     """
     if not {"open", "high", "low", "close"} <= set(market.columns):
         return None, None, None
@@ -194,14 +197,17 @@ def _captured_bars(
     # Check the recorded values before casting: ``astype(int)`` would turn 1.5
     # into a valid-looking 1 and publish evidence for a signal the strategy
     # never emitted.
-    if values.dtype == np.bool_ or not np.isin(values, (-1, 0, 1)).all():
+    if (
+        values.dtype.kind not in {"i", "u", "f"}
+        or not np.isin(values, (-1, 0, 1)).all()
+    ):
         return None, None, None
     signals = np.asarray(values, dtype=np.int64)
     bars = market[["open", "high", "low", "close"]].to_numpy(dtype=np.float64)
     return (
         cast("npt.NDArray[np.float64]", bars),
         cast("npt.NDArray[np.int64]", signals),
-        cast("npt.NDArray[np.int64]", target.to_numpy()),
+        cast("npt.NDArray[np.int64]", applied_target.to_numpy()),
     )
 
 

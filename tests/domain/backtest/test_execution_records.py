@@ -511,6 +511,18 @@ def test_a_missing_signal_value_captures_no_case_bars() -> None:
     assert result.bar_signals is None
 
 
+def test_boolean_signals_in_an_object_column_capture_no_case_bars() -> None:
+    """An object column of booleans must not pass the -1/0/1 check as 1/0."""
+    engine = SignalBacktestEngine(init_cash=1000.0, fees=0.0, slippage=0.0, freq="1h")
+    market = _market([0, 1, 1, 0, 0])
+    market["signal"] = pd.Series(
+        [False, True, True, False, False], index=market.index, dtype=object
+    )
+    result = engine.run(market)
+    assert result.market_bars is None
+    assert result.bar_signals is None
+
+
 def test_a_frame_without_ohlc_captures_no_case_bars() -> None:
     engine = SignalBacktestEngine(init_cash=1000.0, fees=0.0, slippage=0.0, freq="1h")
     market = _market([0, 1, 1, 0, 0]).drop(columns=["high", "low"])
