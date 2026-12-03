@@ -21,6 +21,7 @@ from tradingdev.domain.benchmark import (
     buy_and_hold,
 )
 from tradingdev.domain.performance.catalog import METRIC_CATALOG, MetricScalar
+from tradingdev.domain.performance.rolling_trace import storable_trace
 from tradingdev.domain.research_policy import DEFAULT_FEES, DEFAULT_SLIPPAGE
 from tradingdev.shared.utils.json_values import (
     normalize_json_object,
@@ -540,13 +541,14 @@ def _scope_metadata(metadata: dict[str, Any]) -> dict[str, JsonValue]:
     """
     trace = metadata.get("rolling_trace")
     if trace is not None:
-        try:
-            normalize_json_object({"rolling_trace": trace})
-        except TypeError, ValueError:
+        stored, _ = storable_trace(trace)
+        if stored is None:
             metadata = {
                 key: value for key, value in metadata.items() if key != "rolling_trace"
             }
             metadata["rolling_trace_omitted"] = "unserializable"
+        else:
+            metadata["rolling_trace"] = stored
     return normalize_json_object(metadata)
 
 

@@ -35,6 +35,7 @@ from tradingdev.domain.performance.artifacts import (
     PerformanceArtifacts,
     bundles_from_pipeline,
 )
+from tradingdev.domain.performance.rolling_trace import storable_trace
 from tradingdev.domain.strategies.execution import StrategyExecution
 
 if TYPE_CHECKING:
@@ -665,3 +666,40 @@ def test_an_unserializable_rolling_trace_does_not_block_publication(
     metadata = scopes.scopes["full"].metadata
     assert "rolling_trace" not in metadata
     assert metadata["rolling_trace_omitted"] == "unserializable"
+
+
+def test_a_datetime_trace_is_saved_once_and_cases_stay_available(
+    tmp_path: Path,
+) -> None:
+    """The saved trace and the case digest must describe the same record."""
+    from datetime import UTC, datetime
+
+    jobs, publisher, binding, source = _submitted(tmp_path)
+    pipeline = _pipeline(_manifest(source, 2))
+    assert pipeline.backtest_result is not None
+    pipeline.backtest_result.metric_metadata["rolling_trace"] = {
+        "initial_model_available": True,
+        "rolls": [
+            {
+                "trained": True,
+                "retrain_bar": 3,
+                "train_start": datetime(2024, 1, 1, tzinfo=UTC),
+                "train_end": datetime(2024, 1, 2, tzinfo=UTC),
+            }
+        ],
+    }
+    publisher.publish(binding, {"total_return": 0.1}, pipeline=pipeline)
+    scopes = PerformanceStore(jobs.workspace, jobs.store).load("candidate")
+    saved = scopes.scopes["full"].metadata["rolling_trace"]
+    assert isinstance(saved, dict)
+    rolls = saved["rolls"]
+    assert isinstance(rolls, list)
+    first = rolls[0]
+    assert isinstance(first, dict)
+    assert first["train_start"] == "2024-01-01T00:00:00+00:00"
+    assert "rolling_trace_omitted" not in scopes.scopes["full"].metadata
+    cases = TradeCaseStore(jobs.workspace, jobs.store).load("candidate")
+    # The case digest must name the trace that was actually saved, so a reader
+    # can still recover the training windows after the pickle is gone.
+    _, digest = storable_trace(saved)
+    assert cases.scopes["full"].identity.rolling_trace_sha256 == digest

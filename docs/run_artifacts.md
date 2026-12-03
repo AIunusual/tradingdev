@@ -906,9 +906,10 @@ Each scope bundle records `algorithm_version`, `split`, `fold_index`, `mode`,
 revision, source hash, effective parameters, dataset ID, symbol, timeframe and
 `rolling_trace_sha256`), the `selection` record, and `cases`. `rolling_trace_sha256`
 records the digest of the `rolling_trace` the executed signals came from, or is
-`null` when the strategy declared no rolling schedule. It lets a reader tell which
-declared provenance record these cases came from; the case reader does not
-re-verify that digest against `performance.json`. An unavailable scope instead carries `status:
+`null` when the strategy declared no rolling schedule. The digest is taken over
+the same storable form that is saved in `performance.json`, where dates are
+written as ISO-8601, so the trace a reader finds there is the record the digest
+names. The case reader does not re-verify that digest against `performance.json`. An unavailable scope instead carries `status:
 "unavailable"` with an explicit `reason` and no cases; an available scope with
 no events carries `empty_reason: "no_trades"`. Availability is a value, never an
 omitted key.

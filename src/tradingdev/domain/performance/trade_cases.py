@@ -9,8 +9,6 @@ mutable cache, or inferred from a later strategy version.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import math
 from dataclasses import dataclass
 from datetime import datetime
@@ -35,6 +33,7 @@ if TYPE_CHECKING:
     )
 
 from tradingdev.domain.performance.artifacts import executed_scopes
+from tradingdev.domain.performance.rolling_trace import storable_trace
 
 CASE_SCHEMA_VERSION: Literal[1] = 1
 CASE_ALGORITHM_VERSION = "saved-trade-case-v1"
@@ -573,21 +572,6 @@ def _grouped_fills(
     return grouped
 
 
-def _rolling_trace_digest(trace: Any) -> str | None:
-    """Bind the declared rolling provenance to the cases built from its signals.
-
-    A trace that cannot be written canonically is not evidence, so ``None`` here
-    makes the scope unavailable instead of raising while a run is published.
-    """
-    if trace is None:
-        return None
-    try:
-        payload = json.dumps(trace, sort_keys=True, ensure_ascii=False, default=str)
-    except TypeError, ValueError:
-        return None
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-
 _MODEL_KEYS = ("model", "model_id", "revision", "revision_id")
 
 
@@ -713,7 +697,7 @@ def build_trade_cases(
 ) -> TradeCaseBundle:
     """Copy bounded evidence from one executed scope; never re-simulate it."""
     trace = result.metric_metadata.get("rolling_trace")
-    trace_digest = _rolling_trace_digest(trace)
+    stored_trace, trace_digest = storable_trace(trace)
     identity = identity.model_copy(update={"rolling_trace_sha256": trace_digest})
     common: dict[str, Any] = {
         "run_id": run_id,
@@ -730,7 +714,9 @@ def build_trade_cases(
             reason="unsupported_volume_accounting",
             detail="Volume-mode runs record no execution ledger to copy",
         )
-    if trace is not None and (trace_digest is None or not _usable_rolling_trace(trace)):
+    if trace is not None and (
+        stored_trace is None or not _usable_rolling_trace(stored_trace)
+    ):
         return _unavailable(
             **common,
             reason="missing_model_evidence",

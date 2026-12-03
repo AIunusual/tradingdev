@@ -17,6 +17,7 @@ from tests.trade_case_fixtures import (
 
 from tradingdev.domain.backtest.pipeline_result import PipelineResult
 from tradingdev.domain.performance.artifacts import scope_from_backtest
+from tradingdev.domain.performance.rolling_trace import storable_trace
 from tradingdev.domain.performance.trade_cases import (
     CASE_KIND_ORDER,
     MAX_CASE_BARS,
@@ -1243,6 +1244,14 @@ def test_a_window_of_datetime_objects_is_accepted() -> None:
     }
     bundle = _bundle(replace(base, metric_metadata={"rolling_trace": trace}))
     assert bundle.status == "available"
+    stored, digest = storable_trace(trace)
+    assert stored is not None
+    rolls = stored["rolls"]
+    assert isinstance(rolls, list)
+    first = rolls[0]
+    assert isinstance(first, dict)
+    assert first["train_start"] == "2024-01-01T00:00:00+00:00"
+    assert bundle.identity.rolling_trace_sha256 == digest
 
 
 def test_a_starved_rolling_run_keeps_its_initial_model_evidence() -> None:
