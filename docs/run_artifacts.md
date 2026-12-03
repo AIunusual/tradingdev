@@ -921,7 +921,9 @@ trade cases (`null` for a rejected attempt), `anchor_bar_index`,
 `target_position`, `position_after`, and the `fills` and `rejections` recorded on
 that bar. `signal` is the strategy's decision at that bar's close, before the
 one-bar execution delay; `target_position` is the direction the engine applied on
-that bar, so an ordinary fill appears on the bar after the signal that caused it. A fill keeps `execution_id`, `order_id`, `side`, `price`, `fees`,
+that bar, so a signal-driven fill appears on the bar after the signal that caused
+it. A stop-loss or take-profit fill is also labelled `order` but follows its own
+execution rule and can land on the signal bar itself. A fill keeps `execution_id`, `order_id`, `side`, `price`, `fees`,
 `slippage_cost` and `reason`: `order` for any fill the engine produced from an
 order, or `terminal_liquidation` for the appended final-close fill. The case does
 not attribute a stop-loss or take-profit trigger; the execution ledger carries

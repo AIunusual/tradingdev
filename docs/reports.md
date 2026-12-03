@@ -324,7 +324,8 @@ offline SVG candlestick chart with signal and fill marks kept apart, plus a text
 table of the same bars. The chart's price axis spans the saved highs, lows and
 fill prices, so a fill that slipped outside the bar range stays visible. Each
 mark sits on the bar that recorded it: the strategy decision on the bar whose
-close produced it, and an ordinary fill on the following bar. Prices,
+close produced it, and a signal-driven fill on the following bar. Stop and
+take-profit fills follow their own rules and may land on the signal bar. Prices,
 fees and slippage come from the saved execution; the report never downloads market
 data or reruns the strategy. When cases are
 available the section states the selection rule, the case and window caps, the
