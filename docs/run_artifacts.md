@@ -960,14 +960,17 @@ A scope whose captured bars or records cannot form a consistent case, such as an
 incoherent OHLC bar, reports `case_evidence_failed` with the reason; the completed
 backtest is still published with that scope marked unavailable.
 
-A scope whose executed result declares a `rolling_trace` that names no fitted
-model reports `missing_model_evidence`. The trace is accepted when it records an
-available initial model, which also covers a run whose retrains were all skipped
-because the engine keeps scoring with that model; otherwise it must name a
-non-empty model/revision identifier string, or a roll marked `trained` that
-records its retrain bar and training window. An empty container, a bare `trained`
-flag, a boolean or numeric identifier, or an entry without any of those is not
-evidence that a model produced the signals. A scope that declares no rolling schedule records no such digest, and
+A scope whose executed result declares a `rolling_trace` that records no
+coherent model provenance reports `missing_model_evidence`. Two checks apply in
+order. First every recorded roll must be structurally valid: a boolean `trained`
+flag, a non-negative integer `retrain_bar`, and training or test windows whose
+start is not after their end. Second a model must be named: an available initial
+model (which also covers a run whose retrains were all skipped, because the engine
+keeps scoring with that model), a non-empty model/revision identifier string, or a
+roll marked `trained` with its retrain bar and training window. An empty
+container, a malformed or backwards window, a bare `trained` flag, or a boolean or
+numeric identifier is not evidence that a model produced the signals, and an
+available initial model does not excuse a malformed roll. A scope that declares no rolling schedule records no such digest, and
 the engine has no other signal for a strategy that retrains without exposing one.
 
 An empty signal-mode input that still recorded its timestamps captures no bars to

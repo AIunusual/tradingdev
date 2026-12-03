@@ -13,6 +13,7 @@ import hashlib
 import json
 import math
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, Self
 
 import numpy as np
@@ -565,26 +566,71 @@ _MODEL_KEYS = ("model", "model_id", "revision", "revision_id")
 
 
 def _usable_rolling_trace(trace: Any) -> bool:
-    """A declared rolling schedule must name a model that produced the signals.
+    """A declared rolling schedule must record coherent provenance for a model.
 
-    The ML rolling producer records ``initial_model_available`` and, per roll, a
-    ``trained`` flag with the retrain bar and training window. A retrain that is
-    starved keeps the initial model, so its availability alone is provenance.
-    Anything else must name a fitted model: a non-empty string identifier, or a
-    trained roll that records when and on what it trained.
+    Two questions, in order: is every recorded roll structurally valid, and does
+    any valid record name a model the signals could come from? An available
+    initial model answers the second question, because the engine keeps scoring
+    with it when a retrain is starved, but it never excuses a malformed roll.
     """
     if not isinstance(trace, dict):
         return False
-    if trace.get("initial_model_available") is True:
-        return True
     rolls = trace.get("rolls", trace.get("entries", trace.get("folds")))
+    if rolls is None:
+        rolls = ()
     if not isinstance(rolls, (list, tuple)):
         return False
-    for entry in rolls:
-        if not isinstance(entry, dict):
+    if not all(_valid_roll_entry(entry) for entry in rolls):
+        return False
+    if trace.get("initial_model_available") is True:
+        return True
+    return any(
+        _names_a_model(entry) or _records_a_trained_roll(entry) for entry in rolls
+    )
+
+
+def _valid_roll_entry(entry: Any) -> bool:
+    """Reject a roll whose flags or windows cannot describe a real retrain."""
+    if not isinstance(entry, dict):
+        return False
+    trained = entry.get("trained")
+    if trained is not None and not isinstance(trained, bool):
+        return False
+    retrain_bar = entry.get("retrain_bar")
+    if retrain_bar is not None and (
+        isinstance(retrain_bar, bool)
+        or not isinstance(retrain_bar, int)
+        or retrain_bar < 0
+    ):
+        return False
+    for start_key, end_key in (
+        ("train_start", "train_end"),
+        ("test_start", "test_end"),
+    ):
+        start, end = entry.get(start_key), entry.get(end_key)
+        if start is None and end is None:
             continue
-        if _names_a_model(entry) or _records_a_trained_roll(entry):
-            return True
+        if not _window_ordered(start, end):
+            return False
+    return True
+
+
+def _window_ordered(start: Any, end: Any) -> bool:
+    """A window is usable only when both bounds exist and start is not after end."""
+    if isinstance(start, bool) or isinstance(end, bool):
+        return False
+    if isinstance(start, (int, float)) and isinstance(end, (int, float)):
+        return start <= end
+    if isinstance(start, str) and isinstance(end, str):
+        left, right = start.strip(), end.strip()
+        if not left or not right:
+            return False
+        try:
+            return datetime.fromisoformat(
+                left.replace("Z", "+00:00")
+            ) <= datetime.fromisoformat(right.replace("Z", "+00:00"))
+        except ValueError:
+            return left <= right
     return False
 
 
@@ -600,10 +646,7 @@ def _records_a_trained_roll(entry: dict[str, Any]) -> bool:
     """A trained roll must say when it retrained and on which window."""
     if entry.get("trained") is not True:
         return False
-    retrain_bar = entry.get("retrain_bar")
-    if isinstance(retrain_bar, bool) or not isinstance(retrain_bar, int):
-        return False
-    if retrain_bar < 0:
+    if entry.get("retrain_bar") is None:
         return False
     return all(entry.get(key) not in (None, "") for key in ("train_start", "train_end"))
 

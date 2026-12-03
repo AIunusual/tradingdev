@@ -1077,6 +1077,31 @@ def test_a_declared_rolling_trace_is_bound_to_the_case_identity() -> None:
         {"rolls": [{"model_id": False}]},
         {"rolls": [{"model_id": 7}]},
         {"entries": [{"model": ""}]},
+        # A trained roll whose window runs backwards is not a valid record.
+        {
+            "rolls": [
+                {"trained": True, "retrain_bar": 3, "train_start": 10, "train_end": 5}
+            ]
+        },
+        {
+            "rolls": [
+                {
+                    "trained": True,
+                    "retrain_bar": 3,
+                    "train_start": "2024-01-02T00:00:00Z",
+                    "train_end": "2024-01-01T00:00:00Z",
+                }
+            ]
+        },
+        # A non-boolean trained flag is a malformed record, not evidence.
+        {"rolls": [{"trained": "yes", "retrain_bar": 3}]},
+        # An available initial model does not excuse an incoherent roll.
+        {
+            "initial_model_available": True,
+            "rolls": [
+                {"trained": True, "retrain_bar": 3, "train_start": 10, "train_end": 5}
+            ],
+        },
     ],
 )
 def test_a_declared_but_unusable_rolling_trace_is_unavailable(trace: object) -> None:
