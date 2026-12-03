@@ -901,9 +901,10 @@ Each scope bundle records `algorithm_version`, `split`, `fold_index`, `mode`,
 `calendar_timezone` (`UTC`), the `identity` copied from the run (strategy ID,
 revision, source hash, effective parameters, dataset ID, symbol, timeframe and
 `rolling_trace_sha256`), the `selection` record, and `cases`. `rolling_trace_sha256`
-is the digest of the `rolling_trace` the executed signals came from, or absent
-when the strategy declared no rolling schedule; it binds the declared
-model/retraining provenance to these cases. An unavailable scope instead carries `status:
+records the digest of the `rolling_trace` the executed signals came from, or is
+absent when the strategy declared no rolling schedule. It lets a reader tell which
+declared provenance record these cases came from; the case reader does not
+re-verify that digest against `performance.json`. An unavailable scope instead carries `status:
 "unavailable"` with an explicit `reason` and no cases; an available scope with
 no events carries `empty_reason: "no_trades"`. Availability is a value, never an
 omitted key.
@@ -951,11 +952,11 @@ truncated into a valid one. A captured signal that still reaches case constructi
 outside that vocabulary is rejected as `case_evidence_failed`. A scope whose captured bars or records cannot form a consistent case,
 such as an incoherent OHLC bar, reports `case_evidence_failed` with the reason;
 the completed backtest is still published with that scope marked unavailable. A
-scope whose executed result declares a `rolling_trace` but records no entry at all
-reports `missing_model_evidence`, because nothing attributes its signals to a
-fitted model; a scope that declares no rolling schedule carries no
-such binding, and the engine has no other signal for a strategy that retrains
-without exposing one. An empty signal-mode input captures no bars to select from
+scope whose executed result declares a `rolling_trace` that is empty or not a
+record reports `missing_model_evidence`, because the declared trace carries no
+entry to attribute its signals to. A scope that declares no rolling schedule
+records no such digest, and the engine has no other signal for a strategy that
+retrains without exposing one. An empty signal-mode input captures no bars to select from
 and reports `no_trades`.
 A query for a run with no artifact returns `case_artifact_missing`; a trade or
 case outside the excerpt returns `not_selected` with the selection record, never
