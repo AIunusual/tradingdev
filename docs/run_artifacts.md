@@ -968,7 +968,9 @@ reaches case construction outside that vocabulary is rejected as
 A scope whose captured bars or records cannot form a consistent case, such as an
 incoherent OHLC bar, reports `case_evidence_failed` with the reason, and the
 completed backtest is still published with that scope marked unavailable. That
-handler covers capture and construction. A cross-check that fails after a bundle
+handler covers construction from the arrays the engine already captured; a failure
+while the engine itself captures them, such as an OHLC column that is not numeric,
+fails the backtest before any case evidence exists. A cross-check that fails after a bundle
 was built - the artifact and the saved observations disagree - is an internal
 inconsistency, so publication fails instead of publishing evidence it cannot
 verify.
