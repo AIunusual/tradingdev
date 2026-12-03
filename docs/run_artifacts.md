@@ -914,7 +914,7 @@ no events carries `empty_reason: "no_trades"`. Availability is a value, never an
 omitted key.
 
 **Case fields.** Each case has `case_id`, `kind`, `trade_id` and `direction` for
-trade cases (both absent for a rejected attempt), `anchor_bar_index`,
+trade cases (`null` for a rejected attempt), `anchor_bar_index`,
 `entry_bar_index`, `exit_bar_index`, `entry_in_window`, `exit_in_window`,
 `window_start_index`, and `bars`. Every bar keeps its original `bar_index`, UTC
 `timestamp`, `open`/`high`/`low`/`close`, the strategy `signal`, the applied
