@@ -401,7 +401,9 @@ def _trade_candidates(
             continue
         status = trade.get("status")
         closed = status == "closed"
-        if closed and entry in closed_at:
+        # The flip is a reversal when another position closed on that bar; the
+        # new position may still be open at the end of the data.
+        if entry in closed_at:
             entry_kind: CaseKind = "reversal"
         elif direction == "long":
             entry_kind = "long_entry"
@@ -559,13 +561,32 @@ def _rolling_trace_digest(trace: Any) -> str | None:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+_TRAINED_KEYS = ("trained", "fit", "fitted")
+_MODEL_KEYS = ("model", "model_id", "revision", "revision_id")
+
+
 def _usable_rolling_trace(trace: Any) -> bool:
-    """A declared rolling schedule must name at least one fitted model entry."""
-    if isinstance(trace, dict):
-        entries = trace.get("entries", trace.get("folds", trace))
-        return bool(entries)
-    if isinstance(trace, (list, tuple)):
-        return bool(trace)
+    """A declared rolling schedule must name a fitted model, not just a container.
+
+    The ML rolling producer records ``rolls`` entries with a ``trained`` flag and
+    the retrain geometry, so an empty ``rolls`` list or an entry without any
+    model/revision identifier is not evidence that a model produced the signals.
+    """
+    if not isinstance(trace, dict):
+        return False
+    rolls = trace.get("rolls", trace.get("entries", trace.get("folds")))
+    if not isinstance(rolls, (list, tuple)) or not rolls:
+        return trace.get("initial_model_available") is True
+    for entry in rolls:
+        if not isinstance(entry, dict):
+            continue
+        if any(entry.get(key) is True for key in _TRAINED_KEYS):
+            return True
+        if any(
+            isinstance(entry.get(key), (str, int)) and entry.get(key) != ""
+            for key in _MODEL_KEYS
+        ):
+            return True
     return False
 
 

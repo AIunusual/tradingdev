@@ -511,6 +511,16 @@ def test_a_missing_signal_value_captures_no_case_bars() -> None:
     assert result.bar_signals is None
 
 
+def test_object_dtype_integer_signals_are_captured() -> None:
+    """The signal contract accepts finite real values; object integers are legal."""
+    engine = SignalBacktestEngine(init_cash=1000.0, fees=0.0, slippage=0.0, freq="1h")
+    market = _market([0, 1, 1, 0, 0])
+    market["signal"] = pd.Series([0, 1, 1, 0, 0], index=market.index, dtype=object)
+    result = engine.run(market)
+    assert result.bar_signals is not None
+    assert list(result.bar_signals) == [0, 1, 1, 0, 0]
+
+
 def test_boolean_signals_in_an_object_column_capture_no_case_bars() -> None:
     """An object column of booleans must not pass the -1/0/1 check as 1/0."""
     engine = SignalBacktestEngine(init_cash=1000.0, fees=0.0, slippage=0.0, freq="1h")

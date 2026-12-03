@@ -934,9 +934,9 @@ loss. `max_cases` (8), `max_case_bars` (13), `window_before` (6) and
 state how much evidence the excerpt left out. Entries are anchored on their fill
 bar; a still-open position and a final-close liquidation are anchored on the last
 observed bar. A trade is `terminal_liquidation` only when the appended final-close
-fill closed it, and an entry on that same bar is a `reversal` only when an
-ordinary order closed another position there, so an entry from flat on the last
-bar stays `long_entry` or `short_entry`. The excerpt is not a complete behaviour or performance sample.
+fill closed it, and an entry on a bar where an ordinary order closed another
+position is a `reversal`, whether or not the new position is still open at the
+end; an entry from flat stays `long_entry` or `short_entry`. The excerpt is not a complete behaviour or performance sample.
 
 **Availability.** Cases are captured only for signal-mode scopes that recorded
 `open`, `high`, `low` and `close`, timestamps, an execution ledger, per-bar
@@ -947,16 +947,19 @@ volume-mode scope still saves a bundle, which reports
 `unsupported_volume_accounting`. A scope missing a captured observation reports
 `missing_market_bars`, `missing_timestamps`, `missing_execution_records` or
 `missing_account_history`. Bars and signals are withheld together when the
-strategy's own signal is missing, boolean, or outside `-1`/`0`/`1` on any bar; that also
+strategy's own signal is missing, boolean, non-integral, or outside `-1`/`0`/`1` on
+any bar. An `object` column holding integral values is accepted, because the
+signal contract allows finite real values; that also
 reports `missing_market_bars`, with a detail naming the signals, even when OHLC
 bars exist; the check runs on the recorded values, so a fractional signal is not
 truncated into a valid one. A captured signal that still reaches case construction
 outside that vocabulary is rejected as `case_evidence_failed`. A scope whose captured bars or records cannot form a consistent case,
 such as an incoherent OHLC bar, reports `case_evidence_failed` with the reason;
 the completed backtest is still published with that scope marked unavailable. A
-scope whose executed result declares a `rolling_trace` that is empty or not a
-record reports `missing_model_evidence`, because the declared trace carries no
-entry to attribute its signals to. A scope that declares no rolling schedule
+scope whose executed result declares a `rolling_trace` that names no fitted model
+reports `missing_model_evidence`: the trace must record a roll with `trained` set,
+a model/revision identifier, or an available initial model. An empty container or
+an entry without any of those is not evidence that a model produced the signals. A scope that declares no rolling schedule
 records no such digest, and the engine has no other signal for a strategy that
 retrains without exposing one. An empty signal-mode input that still recorded its timestamps captures no bars to
 select from and reports `no_trades`; without them the scope reports

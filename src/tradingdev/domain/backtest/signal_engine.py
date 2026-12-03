@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+from numbers import Real
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
@@ -172,6 +174,29 @@ class SignalBacktestEngine(BaseBacktestEngine):
         )
 
 
+def _signal_values(values: npt.NDArray[np.object_]) -> npt.NDArray[np.int64] | None:
+    """Read ``-1``/``0``/``1`` without truncating, whatever the container dtype.
+
+    The shared signal contract accepts finite real values, so an ``object`` column
+    of integers is legal input and must still produce case evidence. Booleans and
+    non-integral numbers are refused: casting first would publish a ``1`` for a
+    signal the strategy never emitted.
+    """
+    if values.dtype.kind in {"i", "u", "f"}:
+        if not np.isin(values, (-1, 0, 1)).all():
+            return None
+        return values.astype(np.int64)
+    converted: list[int] = []
+    for value in values:
+        if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
+            return None
+        number = float(value)
+        if not math.isfinite(number) or number not in (-1.0, 0.0, 1.0):
+            return None
+        converted.append(int(number))
+    return np.asarray(converted, dtype=np.int64)
+
+
 def _captured_bars(
     market: pd.DataFrame, applied_target: pd.Series
 ) -> tuple[
@@ -193,20 +218,13 @@ def _captured_bars(
     raw = market["signal"]
     if raw.isna().any():
         return None, None, None
-    values = raw.to_numpy()
-    # Check the recorded values before casting: ``astype(int)`` would turn 1.5
-    # into a valid-looking 1 and publish evidence for a signal the strategy
-    # never emitted.
-    if (
-        values.dtype.kind not in {"i", "u", "f"}
-        or not np.isin(values, (-1, 0, 1)).all()
-    ):
+    signals = _signal_values(raw.to_numpy())
+    if signals is None:
         return None, None, None
-    signals = np.asarray(values, dtype=np.int64)
     bars = market[["open", "high", "low", "close"]].to_numpy(dtype=np.float64)
     return (
         cast("npt.NDArray[np.float64]", bars),
-        cast("npt.NDArray[np.int64]", signals),
+        signals,
         cast("npt.NDArray[np.int64]", applied_target.to_numpy()),
     )
 

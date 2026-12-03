@@ -158,6 +158,20 @@ def test_an_entry_from_flat_on_the_last_bar_is_not_a_reversal() -> None:
     assert (0, "reversal") not in kinds
 
 
+def test_a_reversal_into_a_position_that_stays_open_is_a_reversal() -> None:
+    """The flip is a reversal even when the new position never closes."""
+    base = fixture_result("open")
+    trades = [
+        {"direction": 1, "entry_idx": 0, "exit_idx": 5, "status": "closed"},
+        {"direction": -1, "entry_idx": 5, "exit_idx": 5, "status": "open"},
+    ]
+    bundle = _bundle(replace(base, trades=trades, terminal_liquidation_bar=None))
+    kinds = {(case.trade_id, case.kind) for case in bundle.cases}
+    assert (1, "reversal") in kinds
+    assert (1, "open_position") in kinds
+    assert (1, "short_entry") not in kinds
+
+
 def test_a_reversal_on_the_last_bar_is_not_a_liquidation_for_the_old_trade() -> None:
     """Only the appended fill closes the final position; the flip is an order."""
     bundle = _bundle(fixture_result("flip_at_end"))
@@ -1049,11 +1063,29 @@ def test_a_declared_rolling_trace_is_bound_to_the_case_identity() -> None:
     assert bundle.status == "available"
 
 
-def test_a_declared_but_unusable_rolling_trace_is_unavailable() -> None:
+@pytest.mark.parametrize(
+    "trace",
+    [
+        [],
+        {},
+        {"rolls": []},
+        {"rolls": [{"trained": False, "retrain_bar": 3}]},
+        {"entries": [{}]},
+    ],
+)
+def test_a_declared_but_unusable_rolling_trace_is_unavailable(trace: object) -> None:
     base = fixture_result("mixed")
-    bundle = _bundle(replace(base, metric_metadata={"rolling_trace": []}))
+    bundle = _bundle(replace(base, metric_metadata={"rolling_trace": trace}))
     assert bundle.status == "unavailable"
     assert bundle.reason == "missing_model_evidence"
+
+
+def test_a_trained_roll_is_accepted_as_model_evidence() -> None:
+    base = fixture_result("mixed")
+    trace = {"rolls": [{"trained": True, "retrain_bar": 3, "index": 0}]}
+    bundle = _bundle(replace(base, metric_metadata={"rolling_trace": trace}))
+    assert bundle.status == "available"
+    assert bundle.identity.rolling_trace_sha256 is not None
 
 
 def test_pickling_a_result_drops_the_case_scratch_arrays() -> None:
