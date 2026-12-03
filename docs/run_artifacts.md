@@ -951,9 +951,9 @@ truncated into a valid one. A captured signal that still reaches case constructi
 outside that vocabulary is rejected as `case_evidence_failed`. A scope whose captured bars or records cannot form a consistent case,
 such as an incoherent OHLC bar, reports `case_evidence_failed` with the reason;
 the completed backtest is still published with that scope marked unavailable. A
-scope whose executed result declares a `rolling_trace` but records no usable model
-or revision entry reports `missing_model_evidence`, because its signals cannot be
-attributed to a fitted model; a scope that declares no rolling schedule carries no
+scope whose executed result declares a `rolling_trace` but records no entry at all
+reports `missing_model_evidence`, because nothing attributes its signals to a
+fitted model; a scope that declares no rolling schedule carries no
 such binding, and the engine has no other signal for a strategy that retrains
 without exposing one. An empty signal-mode input captures no bars to select from
 and reports `no_trades`.

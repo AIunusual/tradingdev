@@ -40,11 +40,14 @@ class BacktestResult:
         account_history: Per-bar generic VectorBT cash, assets and equity; these
             are not exchange wallet balances or perpetual margin snapshots.
         market_bars: Per-bar ``open``/``high``/``low``/``close`` copied from the
-            executed frame, or ``None`` when the frame lacked them. Captured for
-            bounded case evidence only; it is not a market-data cache.
+            executed frame. ``None`` when the frame lacked any of those columns or
+            when the signal column was missing, null, boolean, or outside
+            ``-1``/``0``/``1``, because bars and signals are captured together.
+            Captured for bounded case evidence only; it is not a market-data cache.
         bar_signals: The strategy's own per-bar signal before the one-bar
-            execution delay, or ``None`` when it was not captured.
-        bar_targets: The per-bar target direction the engine actually applied.
+            execution delay, or ``None`` when the capture was withheld.
+        bar_targets: The per-bar target direction the engine actually applied, or
+            ``None`` when the capture was withheld.
         terminal_liquidation_bar: Index of the appended final-close liquidation,
             or ``None`` when no position remained open at the end.
         terminal_liquidation_execution_id: Execution ID of exactly that appended

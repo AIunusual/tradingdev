@@ -760,7 +760,7 @@ _CASE_REASONS = {
     "missing_account_history": "執行時沒有保存逐根帳戶狀態，因此不提供成交案例。",
     "case_evidence_failed": "執行資料無法組成一致的 K 棒案例，因此不提供案例。",
     "missing_model_evidence": (
-        "此 scope 宣告了重訓排程，但沒有可用的模型或版本紀錄，因此不提供案例。"
+        "此 scope 宣告了重訓排程，但沒有記錄任何重訓資訊，因此不提供案例。"
     ),
     "no_trades": "此執行沒有成交，因此沒有成交案例。",
 }
