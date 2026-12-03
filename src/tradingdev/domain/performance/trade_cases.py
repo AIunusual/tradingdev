@@ -555,10 +555,17 @@ def _grouped_fills(
 
 
 def _rolling_trace_digest(trace: Any) -> str | None:
-    """Bind the declared rolling provenance to the cases built from its signals."""
+    """Bind the declared rolling provenance to the cases built from its signals.
+
+    A trace that cannot be written canonically is not evidence, so ``None`` here
+    makes the scope unavailable instead of raising while a run is published.
+    """
     if trace is None:
         return None
-    payload = json.dumps(trace, sort_keys=True, ensure_ascii=False, default=str)
+    try:
+        payload = json.dumps(trace, sort_keys=True, ensure_ascii=False, default=str)
+    except TypeError, ValueError:
+        return None
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -616,22 +623,46 @@ def _valid_roll_entry(entry: Any) -> bool:
 
 
 def _window_ordered(start: Any, end: Any) -> bool:
-    """A window is usable only when both bounds exist and start is not after end."""
-    if isinstance(start, bool) or isinstance(end, bool):
+    """Order two window bounds, refusing anything that is not clearly comparable.
+
+    A recorded window is a number or a timestamp (``datetime``, or an ISO-8601
+    string as written by the rolling producer). An impossible date, a number
+    beside a timestamp, or a naive beside an aware timestamp is not a window:
+    the record is rejected instead of falling back to a string comparison or
+    raising while a completed backtest is being published.
+    """
+    left = _window_bound(start)
+    right = _window_bound(end)
+    if left is None or right is None:
         return False
-    if isinstance(start, (int, float)) and isinstance(end, (int, float)):
-        return start <= end
-    if isinstance(start, str) and isinstance(end, str):
-        left, right = start.strip(), end.strip()
-        if not left or not right:
-            return False
+    if isinstance(left, datetime) and isinstance(right, datetime):
         try:
-            return datetime.fromisoformat(
-                left.replace("Z", "+00:00")
-            ) <= datetime.fromisoformat(right.replace("Z", "+00:00"))
-        except ValueError:
             return left <= right
-    return False
+        except TypeError:
+            # A naive bound beside an aware one has no defined order.
+            return False
+    if isinstance(left, datetime) or isinstance(right, datetime):
+        return False
+    return left <= right
+
+
+def _window_bound(value: Any) -> float | datetime | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        number = float(value)
+        return number if math.isfinite(number) else None
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            return datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    return None
 
 
 def _names_a_model(entry: dict[str, Any]) -> bool:
@@ -663,9 +694,8 @@ def build_trade_cases(
 ) -> TradeCaseBundle:
     """Copy bounded evidence from one executed scope; never re-simulate it."""
     trace = result.metric_metadata.get("rolling_trace")
-    identity = identity.model_copy(
-        update={"rolling_trace_sha256": _rolling_trace_digest(trace)}
-    )
+    trace_digest = _rolling_trace_digest(trace)
+    identity = identity.model_copy(update={"rolling_trace_sha256": trace_digest})
     common: dict[str, Any] = {
         "run_id": run_id,
         "scope": scope,
@@ -675,7 +705,7 @@ def build_trade_cases(
         "manifest_hash": manifest_hash,
         "identity": identity,
     }
-    if trace is not None and not _usable_rolling_trace(trace):
+    if trace is not None and (trace_digest is None or not _usable_rolling_trace(trace)):
         return _unavailable(
             **common,
             reason="missing_model_evidence",

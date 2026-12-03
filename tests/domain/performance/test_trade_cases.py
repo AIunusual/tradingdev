@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import UTC
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
@@ -1095,6 +1096,72 @@ def test_a_declared_rolling_trace_is_bound_to_the_case_identity() -> None:
         },
         # A non-boolean trained flag is a malformed record, not evidence.
         {"rolls": [{"trained": "yes", "retrain_bar": 3}]},
+        # An impossible date must not fall back to a string comparison.
+        {
+            "rolls": [
+                {
+                    "trained": True,
+                    "retrain_bar": 3,
+                    "train_start": "2024-02-30T00:00:00Z",
+                    "train_end": "2024-03-01T00:00:00Z",
+                }
+            ]
+        },
+        # A naive and an aware timestamp cannot be ordered, so the record fails.
+        {
+            "rolls": [
+                {
+                    "trained": True,
+                    "retrain_bar": 3,
+                    "train_start": "2024-01-01T00:00:00Z",
+                    "train_end": "2024-01-02T00:00:00",
+                }
+            ]
+        },
+        # A number and a timestamp are not a comparable window.
+        {
+            "rolls": [
+                {
+                    "trained": True,
+                    "retrain_bar": 3,
+                    "train_start": 3,
+                    "train_end": "2024-01-02T00:00:00Z",
+                }
+            ]
+        },
+        # An impossible date must not fall back to a string comparison.
+        {
+            "rolls": [
+                {
+                    "trained": True,
+                    "retrain_bar": 3,
+                    "train_start": "2024-02-30T00:00:00Z",
+                    "train_end": "2024-03-01T00:00:00Z",
+                }
+            ]
+        },
+        # A naive and an aware timestamp cannot be ordered, so the record fails.
+        {
+            "rolls": [
+                {
+                    "trained": True,
+                    "retrain_bar": 3,
+                    "train_start": "2024-01-01T00:00:00Z",
+                    "train_end": "2024-01-02T00:00:00",
+                }
+            ]
+        },
+        # A number and a timestamp are not a comparable window.
+        {
+            "rolls": [
+                {
+                    "trained": True,
+                    "retrain_bar": 3,
+                    "train_start": 3,
+                    "train_end": "2024-01-02T00:00:00Z",
+                }
+            ]
+        },
         # An available initial model does not excuse an incoherent roll.
         {
             "initial_model_available": True,
@@ -1127,6 +1194,39 @@ def test_a_trained_roll_is_accepted_as_model_evidence() -> None:
     bundle = _bundle(replace(base, metric_metadata={"rolling_trace": trace}))
     assert bundle.status == "available"
     assert bundle.identity.rolling_trace_sha256 is not None
+
+
+def test_a_trace_that_cannot_be_digested_is_unavailable_not_an_error() -> None:
+    """A malformed record must not abort publication of a completed backtest."""
+    base = fixture_result("mixed")
+    trace = {
+        "rolls": [
+            {"trained": True, "retrain_bar": 3, "train_start": 1, "train_end": 2}
+        ],
+        1: "mixed keys cannot be written canonically",
+    }
+    bundle = _bundle(replace(base, metric_metadata={"rolling_trace": trace}))
+    assert bundle.status == "unavailable"
+    assert bundle.reason == "missing_model_evidence"
+
+
+def test_a_window_of_datetime_objects_is_accepted() -> None:
+    """The rolling producer records datetimes, not only ISO strings."""
+    from datetime import datetime
+
+    base = fixture_result("mixed")
+    trace = {
+        "rolls": [
+            {
+                "trained": True,
+                "retrain_bar": 3,
+                "train_start": datetime(2024, 1, 1, tzinfo=UTC),
+                "train_end": datetime(2024, 1, 2, tzinfo=UTC),
+            }
+        ]
+    }
+    bundle = _bundle(replace(base, metric_metadata={"rolling_trace": trace}))
+    assert bundle.status == "available"
 
 
 def test_a_starved_rolling_run_keeps_its_initial_model_evidence() -> None:
