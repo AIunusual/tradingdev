@@ -315,8 +315,10 @@ The `trades` section is supplementary paired-trade PnL rather than the reconcili
 ledger; a reversal can close one paired trade and open another in a single fill.
 The `cases` section renders the bounded execution cases saved with the run: an
 offline SVG candlestick chart with signal and fill marks kept apart, plus a text
-table of the same bars. Prices, fees and slippage come from the saved execution;
-the report never downloads market data or reruns the strategy. When cases are
+table of the same bars. The chart's price axis spans the saved highs, lows and
+fill prices, so a fill that slipped outside the bar range stays visible. Prices,
+fees and slippage come from the saved execution; the report never downloads market
+data or reruns the strategy. When cases are
 available the section states the selection rule, the case and window caps, the
 kinds actually observed, and that the excerpt is not a complete behaviour or
 performance sample; a scope whose selected cases are empty shows only the

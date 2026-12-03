@@ -759,6 +759,9 @@ _CASE_REASONS = {
     "missing_execution_records": "執行時沒有保存委託／成交紀錄，因此不提供成交案例。",
     "missing_account_history": "執行時沒有保存逐根帳戶狀態，因此不提供成交案例。",
     "case_evidence_failed": "執行資料無法組成一致的 K 棒案例，因此不提供案例。",
+    "missing_model_evidence": (
+        "此 scope 宣告了重訓排程，但沒有可用的模型或版本紀錄，因此不提供案例。"
+    ),
     "no_trades": "此執行沒有成交，因此沒有成交案例。",
 }
 _CASE_UP = "#c0392b"
@@ -805,8 +808,14 @@ def _case_candle_chart(case: dict[str, Any]) -> str:
     bars = case["bars"]
     if not bars:
         return "<p>此案例沒有可繪製的 K 棒。</p>"
-    low = min(float(bar["low"]) for bar in bars)
-    high = max(float(bar["high"]) for bar in bars)
+    # Fills can print outside the candle range: slippage moves the executed
+    # price past the bar's high or low. Include them so every mark stays inside
+    # the viewBox and the chart can be used to compare signal and fill.
+    lows = [float(bar["low"]) for bar in bars]
+    highs = [float(bar["high"]) for bar in bars]
+    fills = [float(fill["price"]) for bar in bars for fill in bar["fills"]]
+    low = min([*lows, *fills])
+    high = max([*highs, *fills])
     padding = (high - low) * 0.14 or max(abs(high) * 0.01, 1.0)
     low, high = low - padding, high + padding
     width, height, left, right, top, bottom = 900, 300, 84, 24, 28, 52

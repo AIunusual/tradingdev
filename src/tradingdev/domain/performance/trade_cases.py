@@ -9,6 +9,8 @@ mutable cache, or inferred from a later strategy version.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Self
@@ -57,6 +59,7 @@ type CaseUnavailableReason = Literal[
     "missing_execution_records",
     "missing_account_history",
     "case_evidence_failed",
+    "missing_model_evidence",
 ]
 type CaseDirection = Literal["long", "short"]
 
@@ -182,6 +185,7 @@ class TradeCaseIdentity(CaseModel):
     dataset_id: str | None = None
     symbol: str | None = None
     timeframe: str | None = None
+    rolling_trace_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class CaseSelection(CaseModel):
@@ -366,7 +370,10 @@ def _bar_index(value: Any) -> int | None:
 
 
 def _trade_candidates(
-    trades: Sequence[dict[str, Any]], terminal_bar: int | None, last_bar: int
+    trades: Sequence[dict[str, Any]],
+    terminal_bar: int | None,
+    last_bar: int,
+    liquidation_trade_id: int | None,
 ) -> list[_Candidate]:
     """Classify each saved trade by the events it actually contains.
 
@@ -375,10 +382,14 @@ def _trade_candidates(
     bar, so the window shows the position or the closing fill rather than a
     distant entry. No event is invented: a kind appears only when it occurred.
     """
+    # The appended final-close fill is one execution, so exactly one trade was
+    # closed by it. Every other exit on that bar came from an ordinary order,
+    # including the exit side of a reversal.
     closed_at = {
         index
-        for trade in trades
-        if trade.get("status") == "closed"
+        for trade_id, trade in enumerate(trades)
+        if trade_id != liquidation_trade_id
+        and trade.get("status") == "closed"
         and (index := _bar_index(trade.get("exit_idx"))) is not None
     }
     candidates: list[_Candidate] = []
@@ -419,7 +430,7 @@ def _trade_candidates(
                     exit_index=None,
                 )
             )
-        elif closed and exit_ == terminal_bar:
+        elif closed and trade_id == liquidation_trade_id:
             candidates.append(
                 _Candidate(
                     kind="terminal_liquidation",
@@ -432,6 +443,25 @@ def _trade_candidates(
                 )
             )
     return candidates
+
+
+def _liquidated_trade(
+    trades: Sequence[dict[str, Any]], terminal_bar: int | None
+) -> int | None:
+    """Identify the one trade the appended final-close fill actually closed.
+
+    The engine liquidates the position that is still open after every ordinary
+    execution, which is the most recently opened trade. Returning ``None`` when
+    nothing was appended keeps a normal stop or reversal exit on the last bar
+    from being relabelled as a liquidation.
+    """
+    if terminal_bar is None or not trades:
+        return None
+    last_id = len(trades) - 1
+    last = trades[last_id]
+    if last.get("status") != "closed":
+        return None
+    return last_id if _bar_index(last.get("exit_idx")) == terminal_bar else None
 
 
 def _rejection_candidates(
@@ -521,6 +551,24 @@ def _grouped_fills(
     return grouped
 
 
+def _rolling_trace_digest(trace: Any) -> str | None:
+    """Bind the declared rolling provenance to the cases built from its signals."""
+    if trace is None:
+        return None
+    payload = json.dumps(trace, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _usable_rolling_trace(trace: Any) -> bool:
+    """A declared rolling schedule must name at least one fitted model entry."""
+    if isinstance(trace, dict):
+        entries = trace.get("entries", trace.get("folds", trace))
+        return bool(entries)
+    if isinstance(trace, (list, tuple)):
+        return bool(trace)
+    return False
+
+
 def build_trade_cases(
     *,
     run_id: str,
@@ -532,6 +580,10 @@ def build_trade_cases(
     fold_index: int | None,
 ) -> TradeCaseBundle:
     """Copy bounded evidence from one executed scope; never re-simulate it."""
+    trace = result.metric_metadata.get("rolling_trace")
+    identity = identity.model_copy(
+        update={"rolling_trace_sha256": _rolling_trace_digest(trace)}
+    )
     common: dict[str, Any] = {
         "run_id": run_id,
         "scope": scope,
@@ -541,6 +593,12 @@ def build_trade_cases(
         "manifest_hash": manifest_hash,
         "identity": identity,
     }
+    if trace is not None and not _usable_rolling_trace(trace):
+        return _unavailable(
+            **common,
+            reason="missing_model_evidence",
+            detail="The rolling provenance recorded no usable model or revision entry",
+        )
     if result.mode != "signal":
         return _unavailable(
             **common,
@@ -580,7 +638,12 @@ def build_trade_cases(
         result.execution_records, result.terminal_liquidation_execution_id
     )
     candidates = [
-        *_trade_candidates(result.trades, result.terminal_liquidation_bar, count - 1),
+        *_trade_candidates(
+            result.trades,
+            result.terminal_liquidation_bar,
+            count - 1,
+            _liquidated_trade(result.trades, result.terminal_liquidation_bar),
+        ),
         *_rejection_candidates(result.execution_records),
     ]
     if not candidates:
@@ -780,12 +843,13 @@ def _verify_case(
         raise ValueError("Case trade reference differs from the saved trade")
     if _direction(trade.get("direction")) != case.direction:
         raise ValueError("Case trade reference differs from the saved trade")
-    # A position still open at the end has no exit bar in the case, while the
-    # saved trade may carry the last observed index. Compare the exit only when
-    # the case claims one.
-    if case.exit_bar_index is not None and (
-        _bar_index(trade.get("exit_idx")) != case.exit_bar_index
-    ):
+    # A closed trade must keep its exit; only a position still open at the end
+    # may omit it. Dropping the exit from a closed trade would let a report show
+    # "期末未出場" for a trade that the execution closed.
+    expected_exit = (
+        _bar_index(trade.get("exit_idx")) if trade.get("status") == "closed" else None
+    )
+    if case.exit_bar_index != expected_exit:
         raise ValueError("Case trade reference differs from the saved trade")
 
 

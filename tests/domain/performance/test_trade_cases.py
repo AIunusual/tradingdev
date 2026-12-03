@@ -147,6 +147,49 @@ def test_only_the_appended_liquidation_is_labelled_on_a_shared_final_bar() -> No
     assert reasons == {"buy": "order", "sell": "terminal_liquidation"}
 
 
+def test_an_entry_from_flat_on_the_last_bar_is_not_a_reversal() -> None:
+    """The trade's own liquidation must not make its entry look like a reversal."""
+    result = fixture_result("enter_at_end")
+    assert result.terminal_liquidation_bar == 23
+    bundle = _bundle(result)
+    kinds = {(case.trade_id, case.kind) for case in bundle.cases}
+    assert (0, "long_entry") in kinds
+    assert (0, "terminal_liquidation") in kinds
+    assert (0, "reversal") not in kinds
+
+
+def test_a_reversal_on_the_last_bar_is_not_a_liquidation_for_the_old_trade() -> None:
+    """Only the appended fill closes the final position; the flip is an order."""
+    bundle = _bundle(fixture_result("flip_at_end"))
+    kinds = {(case.trade_id, case.kind) for case in bundle.cases}
+    assert (0, "short_entry") in kinds
+    assert (0, "terminal_liquidation") not in kinds
+    assert (1, "reversal") in kinds
+    assert (1, "terminal_liquidation") in kinds
+
+
+def test_verify_rejects_a_closed_trade_whose_case_drops_the_exit() -> None:
+    result = fixture_result("mixed")
+    bundle = _bundle(result)
+    case = next(
+        item
+        for item in bundle.cases
+        if item.trade_id is not None and item.exit_bar_index is not None
+    )
+    tampered = bundle.model_copy(
+        update={
+            "cases": (
+                case.model_copy(
+                    update={"exit_bar_index": None, "exit_in_window": False}
+                ),
+                *[item for item in bundle.cases if item is not case],
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="trade reference differs"):
+        _verified(tampered, result)
+
+
 def test_open_trade_case_anchors_on_the_last_bar_and_has_no_exit() -> None:
     bundle = _bundle(fixture_result("open"))
     case = next(item for item in bundle.cases if item.kind == "open_position")
@@ -990,3 +1033,36 @@ def test_a_captured_signal_outside_the_vocabulary_is_rejected() -> None:
     signals[3] = 2
     with pytest.raises(ValueError, match="outside -1/0/1"):
         _bundle(replace(base, bar_signals=signals))
+
+
+def test_a_declared_rolling_trace_is_bound_to_the_case_identity() -> None:
+    import hashlib
+    import json
+
+    base = fixture_result("mixed")
+    trace = {"entries": [{"fold": 0, "model": "m1", "revision": "r1"}]}
+    bundle = _bundle(replace(base, metric_metadata={"rolling_trace": trace}))
+    expected = hashlib.sha256(
+        json.dumps(trace, sort_keys=True, ensure_ascii=False, default=str).encode()
+    ).hexdigest()
+    assert bundle.identity.rolling_trace_sha256 == expected
+    assert bundle.status == "available"
+
+
+def test_a_declared_but_unusable_rolling_trace_is_unavailable() -> None:
+    base = fixture_result("mixed")
+    bundle = _bundle(replace(base, metric_metadata={"rolling_trace": []}))
+    assert bundle.status == "unavailable"
+    assert bundle.reason == "missing_model_evidence"
+
+
+def test_pickling_a_result_drops_the_case_scratch_arrays() -> None:
+    import pickle
+
+    result = fixture_result("mixed")
+    assert result.market_bars is not None
+    restored = pickle.loads(pickle.dumps(result))
+    assert restored.market_bars is None
+    assert restored.bar_signals is None
+    assert restored.bar_targets is None
+    assert restored.trades == result.trades

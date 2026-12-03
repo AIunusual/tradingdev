@@ -727,7 +727,7 @@ the following files are independently registered under `runs/<run_id>/`:
 | `config.yaml` | Inspection projection checked against the executed manifest, without reloading caller YAML. |
 | `strategy.py` | Source snapshot when a source path is available; generated source is from the selected immutable revision. |
 | `dataset_fingerprint.json` | Dataset identity and fingerprint, not a complete archive of inputs. |
-| `pipeline_result.pkl` | Dashboard cache for completed backtest/walk-forward runs, including successful backtest comparison children. |
+| `pipeline_result.pkl` | Dashboard cache for completed backtest/walk-forward runs, including successful backtest comparison children. It keeps the executed result without the case-capture arrays (`market_bars`, `bar_signals`, `bar_targets`); case evidence is persisted once, bounded, in `trade_cases.json`. |
 | `trade_cases.json` | Bounded saved execution cases for the scopes of a run published from an executed pipeline (backtest, walk-forward fold, comparison child, CLI save). Signal-mode scopes carry cases; volume-mode scopes carry an entry that reports why they have none. Optimization runs publish performance scopes without a pipeline, and runs published before this artifact existed have none. See [Saved Trade Cases](#saved-trade-cases). |
 | `research_evidence.json` | Independently readable approved explanation when recorded; see [Research Evidence Records](#research-evidence-records). |
 
@@ -899,8 +899,11 @@ The file is one JSON object per run:
 
 Each scope bundle records `algorithm_version`, `split`, `fold_index`, `mode`,
 `calendar_timezone` (`UTC`), the `identity` copied from the run (strategy ID,
-revision, source hash, effective parameters, dataset ID, symbol, timeframe), the
-`selection` record, and `cases`. An unavailable scope instead carries `status:
+revision, source hash, effective parameters, dataset ID, symbol, timeframe and
+`rolling_trace_sha256`), the `selection` record, and `cases`. `rolling_trace_sha256`
+is the digest of the `rolling_trace` the executed signals came from, or absent
+when the strategy declared no rolling schedule; it binds the declared
+model/retraining provenance to these cases. An unavailable scope instead carries `status:
 "unavailable"` with an explicit `reason` and no cases; an available scope with
 no events carries `empty_reason: "no_trades"`. Availability is a value, never an
 omitted key.
@@ -927,7 +930,10 @@ loss. `max_cases` (8), `max_case_bars` (13), `window_before` (6) and
 `window_after` (6) are saved with the cases; `candidate_counts` and `truncated`
 state how much evidence the excerpt left out. Entries are anchored on their fill
 bar; a still-open position and a final-close liquidation are anchored on the last
-observed bar. The excerpt is not a complete behaviour or performance sample.
+observed bar. A trade is `terminal_liquidation` only when the appended final-close
+fill closed it, and an entry on that same bar is a `reversal` only when an
+ordinary order closed another position there, so an entry from flat on the last
+bar stays `long_entry` or `short_entry`. The excerpt is not a complete behaviour or performance sample.
 
 **Availability.** Cases are captured only for signal-mode scopes that recorded
 `open`, `high`, `low` and `close`, timestamps, an execution ledger, per-bar
@@ -944,8 +950,13 @@ bars exist; the check runs on the recorded values, so a fractional signal is not
 truncated into a valid one. A captured signal that still reaches case construction
 outside that vocabulary is rejected as `case_evidence_failed`. A scope whose captured bars or records cannot form a consistent case,
 such as an incoherent OHLC bar, reports `case_evidence_failed` with the reason;
-the completed backtest is still published with that scope marked unavailable. An
-empty signal-mode input captures no bars to select from and reports `no_trades`.
+the completed backtest is still published with that scope marked unavailable. A
+scope whose executed result declares a `rolling_trace` but records no usable model
+or revision entry reports `missing_model_evidence`, because its signals cannot be
+attributed to a fitted model; a scope that declares no rolling schedule carries no
+such binding, and the engine has no other signal for a strategy that retrains
+without exposing one. An empty signal-mode input captures no bars to select from
+and reports `no_trades`.
 A query for a run with no artifact returns `case_artifact_missing`; a trade or
 case outside the excerpt returns `not_selected` with the selection record, never
 an empty success.
@@ -957,7 +968,8 @@ saved observations: every bar's timestamp, close and position must match the
 recorded observation at that bar index; every fill must match its recorded
 execution (bar, order, side, price and fees) and that execution's market close and
 recorded OHLC; every rejection must match a rejected execution on that bar; and
-every `trade_id` must match the saved entry, exit and direction. A foreign scope,
+every `trade_id` must match the saved entry, exit and direction; a closed trade
+must keep its exit bar, and only a position still open at the end may omit it. A foreign scope,
 an out-of-range bar or a disagreement in those fields is rejected, and a report
 refuses to publish instead of showing the mismatch.
 

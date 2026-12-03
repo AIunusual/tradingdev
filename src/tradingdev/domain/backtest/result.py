@@ -67,3 +67,18 @@ class BacktestResult:
     bar_targets: npt.NDArray[np.int64] | None = None
     terminal_liquidation_bar: int | None = None
     terminal_liquidation_execution_id: int | None = None
+
+    def __getstate__(self) -> dict[str, Any]:
+        """Persist the executed result without the case-capture scratch arrays.
+
+        Case evidence is saved once, as ``trade_cases.json``, where the window
+        cap applies. Keeping the full-length arrays in the pipeline pickle would
+        persist an unbounded second copy of the executed market for every scope.
+        """
+        state = dict(self.__dict__)
+        for name in ("market_bars", "bar_signals", "bar_targets"):
+            state[name] = None
+        return state
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state)
