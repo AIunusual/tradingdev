@@ -111,11 +111,11 @@ def test_query_reports_a_case_outside_the_saved_selection(tmp_path: Path) -> Non
 
 def test_query_refuses_two_selectors(tmp_path: Path) -> None:
     published = publish_case_run(tmp_path)
-    response = _service(published).get_run_cases(
-        published.run_id, trade_id=0, case_id="long_entry-3"
-    )
-    assert response["success"] is False
-    assert response["code"] == "invalid_history_query"
+    service = _service(published)
+    for run_id in (published.run_id, "missing"):
+        response = service.get_run_cases(run_id, trade_id=0, case_id="long_entry-3")
+        assert response["success"] is False
+        assert response["code"] == "invalid_history_query"
 
 
 def test_query_reports_an_unknown_run(tmp_path: Path) -> None:

@@ -483,6 +483,15 @@ class TradeHistoryService:
         which never means the trade did not happen. ``case_id`` selects a saved
         case that has no trade reference, such as a rejected order attempt.
         """
+        # Reject an impossible selector pair before any read, so the answer does
+        # not depend on whether this run happens to have case evidence.
+        if trade_id is not None and case_id is not None:
+            return _query_error(
+                HistoryReadError(
+                    "invalid_history_query",
+                    "Select a trade_id or a case_id, not both",
+                )
+            )
         try:
             loaded = self.load_run(run_id)
             scope_id = loaded.performance.default_scope if scope is None else scope
@@ -539,13 +548,6 @@ class TradeHistoryService:
             }
         assert bundle.selection is not None
         selection = bundle.selection.model_dump()
-        if trade_id is not None and case_id is not None:
-            return _query_error(
-                HistoryReadError(
-                    "invalid_history_query",
-                    "Select a trade_id or a case_id, not both",
-                )
-            )
         if case_id is not None:
             match = next(
                 (case for case in bundle.cases if case.case_id == case_id), None
