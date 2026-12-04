@@ -364,6 +364,34 @@ def test_citation_uses_immutable_originals_including_crlf_and_edits(
             assert not review_docs._validate_verdict(raw, batch=batch, sources=sources)
 
 
+def test_type_change_citations_distinguish_patch_headers_from_source_lines(
+    repository: tuple[Path, str, str],
+) -> None:
+    repo, _, _ = repository
+    path = "src/app.py"
+    changed = repo / path
+    changed.write_text("--- actual source line\n")
+    _git(repo, "add", path)
+    base = _git(repo, "write-tree")
+    changed.unlink()
+    changed.symlink_to("replacement.py")
+    _git(repo, "add", path)
+    plan = review_docs.prepare_review(base, _git(repo, "write-tree"), repo=repo)
+    batch = plan.batch_content(0)
+    for quote in ("-- /dev/null", "++ b/src/app.py", "--- actual source line"):
+        finding = {
+            "kind": "regression",
+            "file": path,
+            "explanation": "Check the quoted change.",
+            "citation": {"quote": quote, "change_path": path, "hunk": "@@ -1 +0,0 @@"},
+        }
+        if quote == "--- actual source line":
+            assert quote in review_docs._cited_change(finding, batch, {})
+        else:
+            with pytest.raises(review_docs.ReviewError, match="Missing quoted passage"):
+                review_docs._cited_change(finding, batch, {})
+
+
 def test_replacing_directory_with_file_keeps_each_paths_own_evidence(
     repository: tuple[Path, str, str],
 ) -> None:

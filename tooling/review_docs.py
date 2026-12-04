@@ -373,7 +373,9 @@ def _cited_change(
     # Diff context and edit lines are originals; headers and inventories are not.
     in_hunk = False
     for line in batch["path_diffs"].get(path, "").split("\n"):
-        if line.startswith("@@ "):
+        if line.startswith("diff --git "):
+            in_hunk = False
+        elif line.startswith("@@ "):
             in_hunk = True
         elif in_hunk and line.startswith((" ", "+", "-")):
             originals.append(line[1:])
