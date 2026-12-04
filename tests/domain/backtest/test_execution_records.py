@@ -541,3 +541,25 @@ def test_a_frame_without_ohlc_captures_no_case_bars() -> None:
     assert result.bar_signals is None
     assert result.bar_targets is None
     assert result.execution_records is not None
+
+
+def test_a_negative_fee_is_rejected_before_the_run() -> None:
+    """A rebate is not a fee; the case model records a non-negative cost."""
+    with pytest.raises(ValueError, match="non-negative"):
+        SignalBacktestEngine(init_cash=1000.0, fees=-0.001, slippage=0.0, freq="1h")
+    with pytest.raises(ValueError, match="non-negative"):
+        SignalBacktestEngine(init_cash=1000.0, fees=0.0, slippage=-0.001, freq="1h")
+
+
+def test_a_tiny_fraction_signal_is_rejected_before_it_underflows() -> None:
+    """Exact comparison: 1e-400 is not 0, so it is not a flat signal."""
+    from fractions import Fraction
+
+    engine = SignalBacktestEngine(init_cash=1000.0, fees=0.0, slippage=0.0, freq="1h")
+    market = _market([0, 1, 1, 0, 0])
+    market["signal"] = pd.Series(
+        [0, 1, Fraction(1, 10**400), 0, 0], index=market.index, dtype=object
+    )
+    result = engine.run(market)
+    assert result.market_bars is None
+    assert result.bar_signals is None

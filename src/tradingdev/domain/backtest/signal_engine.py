@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from numbers import Real
 from typing import TYPE_CHECKING, Any, cast
 
@@ -190,10 +189,17 @@ def _signal_values(values: npt.NDArray[np.object_]) -> npt.NDArray[np.int64] | N
     for value in values:
         if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
             return None
-        number = float(value)
-        if not math.isfinite(number) or number not in (-1.0, 0.0, 1.0):
+        # Compare the recorded value exactly. Converting first would let a tiny
+        # Fraction underflow to 0.0 and publish a signal the strategy never
+        # emitted.
+        if value == -1:
+            converted.append(-1)
+        elif value == 0:
+            converted.append(0)
+        elif value == 1:
+            converted.append(1)
+        else:
             return None
-        converted.append(int(number))
     return np.asarray(converted, dtype=np.int64)
 
 
