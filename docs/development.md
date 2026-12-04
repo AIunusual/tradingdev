@@ -791,7 +791,8 @@ snapshot 執行完整檢查；成功後由工具保存紀錄。手動要求完�
 PR snapshot 仍使用 PR 命令自己的期限。
 
 PR 與本機候選會重新規劃文件審查。`Reused batch` 列出適用的先前審查與來源 tree，`Submitting` 顯示這次要送審的批數與資料量。
-跨範圍與具名題每次實審。要先試算補件，使用 [`--plan-only`](#規劃證據與補充來源)。依引文與 Git 差異修正本次變更造成的不一致，缺證時補送所指原文。若裁決引文或差異位置無效，依 [`SCHEMA` 與 `_validate_verdict`](../tooling/review_docs.py) 核對該批輸出後重查。若只列出 `Pre-existing suggestion`，該批可通過；沿用該批時不會重印建議。
+跨範圍與具名題每次實審。要先試算補件，使用 [`--plan-only`](#規劃證據與補充來源)。依引文與 Git 差異修正本次變更造成的不一致，缺證時補送所指原文。若引文或差異位置無效，依錯誤批號，用相同 Git 版本與選項透過 [`prepare_review`](../tooling/review_docs.py) 重建計畫，以 [`batch_content(批號 − 1)`](../tooling/review_plan.py) 核對該批收到的原文與 diff。缺原文時補到該批；原文齊備時，依 `_validate_verdict` 的引文規則核對後重查。
+只有 `Pre-existing suggestion` 的批次可通過；沿用時不重印建議。分享含引文的日誌前請[檢查內容](#檢查失敗與程序清理)。
 
 隨後由[候選檢查](../tooling/git/candidates.py) 核對所需測試分流的最新紀錄：
 
@@ -882,7 +883,7 @@ uv run --no-sync python -m tooling.review_docs --repo /path/to/candidate-repo \
 
 Codex 執行失敗時，先看批次身分、退出碼與錯誤摘要；診斷包含 stderr 尾端及可辨識的
 `error`／`turn.failed` 事件。過長診斷以 `[truncated]` 標示，這只縮短錯誤輸出，
-不裁減審查證據。日誌可能包含服務回傳的敏感內容，分享前須檢查；工具不會自動發布。
+不裁減審查證據。成功與失敗日誌都可能包含 Git 原文或服務回傳的敏感內容，分享前須檢查；工具不會自動發布。
 執行失敗或無效的審查回覆都不算通過，須排除原因後重查。
 
 退出碼 `86` 表示程序清理未確認，整體檢查失敗。保留該次 stdout 的階段標記及完整 stderr，核對各層清理事件與保留路徑。原始日誌不足時，失敗階段仍未確認。重查的[紀錄核對](#測試證據與文件修正)只說明哪些證據當時可沿用。確認程序停止後才能清理。解析 JSON 診斷時，查看
