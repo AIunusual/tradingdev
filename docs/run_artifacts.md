@@ -867,7 +867,9 @@ saved JSON only: no replay, current strategy loading, pickle, or data download.
 the fixed-rule excerpt with its selection limits, and with `trade_id` or `case_id`
 it returns that case's bars, signals, positions and recorded fills. `case_id`
 reaches a rejected attempt, which has no trade. The two selectors cannot be
-combined; supplying both returns `invalid_history_query`. `not_selected` has two
+combined; supplying both returns `invalid_history_query`. An omitted `scope`
+reads the run's saved default scope, and an aggregate scope such as
+`test_summary` is rejected because it holds no single execution. `not_selected` has two
 causes: a `trade_id` beyond the saved sequence returns `trade_not_found` and says
 that scope has no such trade, while a trade that exists but was not kept by the
 fixed-rule excerpt returns `trade_outside_saved_cases` and does not mean it never
@@ -981,9 +983,11 @@ verify.
 A scope whose executed result declares a `rolling_trace` that records no
 coherent model provenance reports `missing_model_evidence`. Two checks apply in
 order. First every recorded roll must be structurally valid: where present,
-`trained` must be boolean and `retrain_bar` an integer inside the scored bars
-(`0 <= retrain_bar < bar count`), and training or test windows must not start
-after they end. A window bound is a number or an
+`trained` must be boolean and `retrain_bar` a non-negative integer, and training
+or test windows must not start after they end. A roll used as trained-model
+evidence must also retrain inside the scored bars (`0 <= retrain_bar < bar
+count`); an untrained roll or one that names a model is not range-checked, because
+it does not claim to explain those bars. A window bound is a number or an
 ISO-8601 timestamp; an impossible date, a number beside a timestamp, or a naive
 beside an aware timestamp is rejected rather than compared. A trace that cannot be digested marks the scope unavailable. A trace that can be digested but cannot be stored in
 the performance metadata is omitted there with `rolling_trace_omitted:
