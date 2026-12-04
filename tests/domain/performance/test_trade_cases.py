@@ -1286,3 +1286,46 @@ def test_pickling_a_result_drops_the_case_scratch_arrays() -> None:
     assert restored.bar_signals is None
     assert restored.bar_targets is None
     assert restored.trades == result.trades
+
+
+def test_a_huge_integer_window_is_rejected_without_an_overflow() -> None:
+    """A bound that cannot become a float is still just a malformed window."""
+    base = fixture_result("mixed")
+    trace = {
+        "rolls": [
+            {
+                "trained": True,
+                "retrain_bar": 3,
+                "train_start": 10**400,
+                "train_end": 2,
+            }
+        ]
+    }
+    bundle = _bundle(replace(base, metric_metadata={"rolling_trace": trace}))
+    assert bundle.status == "unavailable"
+    assert bundle.reason == "missing_model_evidence"
+
+
+def test_a_trained_roll_past_the_last_bar_is_not_evidence() -> None:
+    """A roll at or beyond the scored bars cannot have produced their signals."""
+    base = fixture_result("mixed")
+    assert base.market_bars is not None
+    count = len(base.market_bars)
+
+    def trace(retrain_bar: int) -> dict[str, object]:
+        return {
+            "rolls": [
+                {
+                    "trained": True,
+                    "retrain_bar": retrain_bar,
+                    "train_start": "2024-01-01T00:00:00Z",
+                    "train_end": "2024-01-02T00:00:00Z",
+                }
+            ]
+        }
+
+    inside = _bundle(replace(base, metric_metadata={"rolling_trace": trace(count - 1)}))
+    assert inside.status == "available"
+    past = _bundle(replace(base, metric_metadata={"rolling_trace": trace(count)}))
+    assert past.status == "unavailable"
+    assert past.reason == "missing_model_evidence"

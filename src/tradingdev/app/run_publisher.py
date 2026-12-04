@@ -257,6 +257,13 @@ class RunPublisher:
         ):
             raise ManifestError("Published performance identity differs")
         validate_projection(details, run["metrics"])
+        case_marker = run_dir / _CASE_MARKER
+        if case_marker.exists():
+            if not self._cases.registered(binding.run_id):
+                raise ManifestError(
+                    "Case evidence was required for this run but was not saved"
+                )
+            case_marker.unlink()
         if self._cases.registered(binding.run_id):
             verify_trade_cases(self._cases.load(binding.run_id), details.observations)
         if approved is not None:
@@ -291,6 +298,7 @@ class RunPublisher:
                         "pipeline_result.pkl",
                         "research_evidence.json",
                         "trade_cases.json",
+                        _CASE_MARKER,
                     )
                 ],
             )
@@ -303,6 +311,8 @@ class RunPublisher:
                 self._verify_existing(context, existing, run_dir)
                 return result_path
             run_dir.mkdir(parents=True, exist_ok=True)
+            if context.cases is not None:
+                (run_dir / _CASE_MARKER).write_text("cases-required", encoding="utf-8")
             if context.manifest is not None:
                 self._manifests.publish(run_id, context.manifest)
             result_path.write_text(
@@ -400,6 +410,7 @@ class RunPublisher:
                 performance_store.publish(context.details)
             if context.cases is not None:
                 self._cases.publish(context.cases)
+                (run_dir / _CASE_MARKER).unlink(missing_ok=True)
         return result_path
 
     def _prepare(
@@ -586,6 +597,9 @@ class RunPublisher:
             if config_payload is not None
             else None
         )
+        # One resolved identity for the run and its cases: the job may carry no
+        # dataset_id, and the saved run would then disagree with the cases.
+        dataset_fingerprint = _dataset_fingerprint(job)
         cases = (
             cases_from_pipeline(
                 binding.run_id,
@@ -593,7 +607,7 @@ class RunPublisher:
                 strategy_id=str(job.get("strategy_name") or ""),
                 revision_id=source.revision_id,
                 source_hash=source.source_hash,
-                dataset_id=job.get("dataset_id"),
+                dataset_id=dataset_fingerprint["dataset_id"],
                 symbol=job.get("symbol"),
                 timeframe=job.get("timeframe"),
                 scope_parameters={
@@ -618,7 +632,7 @@ class RunPublisher:
             else None,
             source=source,
             random_seed=extract_random_seed(config_payload),
-            dataset_fingerprint=_dataset_fingerprint(job),
+            dataset_fingerprint=dataset_fingerprint,
             details=details,
             cases=cases,
             pipeline=pipeline,
@@ -669,6 +683,15 @@ class RunPublisher:
             != context.research_evidence
         ):
             raise ManifestError("Existing run research differs from its submission")
+        case_marker = run_dir / _CASE_MARKER
+        if case_marker.exists():
+            if not self._cases.registered(context.binding.run_id):
+                if context.cases is None:
+                    raise ManifestError(
+                        "Case evidence was required for this run but was not saved"
+                    )
+                self._cases.publish(context.cases)
+            case_marker.unlink(missing_ok=True)
         if self._cases.registered(context.binding.run_id):
             stored = self._cases.load(context.binding.run_id)
             if context.cases is None or stored != context.cases:
@@ -686,6 +709,12 @@ class RunPublisher:
                         "performance_artifact_invalid",
                         "Existing artifact is missing or corrupt",
                     )
+
+
+# Marks a publication that intends to save case evidence. It is removed only
+# after the case artifact is registered, so recovery can tell an interrupted
+# publication from a legacy run that never had cases.
+_CASE_MARKER = ".cases-required"
 
 
 def _dataset_fingerprint(job: dict[str, Any]) -> dict[str, str]:

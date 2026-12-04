@@ -981,11 +981,11 @@ verify.
 A scope whose executed result declares a `rolling_trace` that records no
 coherent model provenance reports `missing_model_evidence`. Two checks apply in
 order. First every recorded roll must be structurally valid: where present,
-`trained` must be boolean and `retrain_bar` a non-negative integer, and training or
-test windows must not start after they end. A window bound is a number or an
+`trained` must be boolean and `retrain_bar` an integer inside the scored bars
+(`0 <= retrain_bar < bar count`), and training or test windows must not start
+after they end. A window bound is a number or an
 ISO-8601 timestamp; an impossible date, a number beside a timestamp, or a naive
-beside an aware timestamp is rejected rather than compared. A trace that cannot be digested
-marks the scope unavailable. A trace that can be digested but cannot be stored in
+beside an aware timestamp is rejected rather than compared. A trace that cannot be digested marks the scope unavailable. A trace that can be digested but cannot be stored in
 the performance metadata is omitted there with `rolling_trace_omitted:
 "unserializable"`, and the scope's case evidence still follows its own checks.
 Either way the ordinary backtest result is published instead of failing on a
@@ -1036,6 +1036,12 @@ from this file and cross-check it against the saved observations. They never
 download market data, load a strategy, open `pipeline_result.pkl` or rerun a
 backtest, and they do not write to the run. Removing the mutable market
 cache, the pipeline pickle or the strategy snapshot leaves the cases readable.
+
+A publication that intends to save cases writes a `.cases-required` marker in the
+run directory and removes it only after the artifact is registered. Recovery
+refuses a run whose marker survives without a registered artifact, and a repeat
+publication that supplies the same cases repairs the omission. Legacy runs never
+wrote the marker, so they keep their existing behaviour.
 
 ## Ranking Saved Run Scopes
 

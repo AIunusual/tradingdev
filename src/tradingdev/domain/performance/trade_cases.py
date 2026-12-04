@@ -575,7 +575,7 @@ def _grouped_fills(
 _MODEL_KEYS = ("model", "model_id", "revision", "revision_id")
 
 
-def _usable_rolling_trace(trace: Any) -> bool:
+def _usable_rolling_trace(trace: Any, bar_count: int) -> bool:
     """A declared rolling schedule must record coherent provenance for a model.
 
     Two questions, in order: is every recorded roll structurally valid, and does
@@ -595,7 +595,8 @@ def _usable_rolling_trace(trace: Any) -> bool:
     if trace.get("initial_model_available") is True:
         return True
     return any(
-        _names_a_model(entry) or _records_a_trained_roll(entry) for entry in rolls
+        _names_a_model(entry) or _records_a_trained_roll(entry, bar_count)
+        for entry in rolls
     )
 
 
@@ -649,12 +650,16 @@ def _window_ordered(start: Any, end: Any) -> bool:
     return left <= right
 
 
-def _window_bound(value: Any) -> float | datetime | None:
+def _window_bound(value: Any) -> int | float | datetime | None:
     if isinstance(value, bool):
         return None
-    if isinstance(value, (int, float)):
-        number = float(value)
-        return number if math.isfinite(number) else None
+    # Integers stay integers: converting a huge one to float raises
+    # OverflowError, which would abort publication instead of rejecting a
+    # malformed trace.
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
     if isinstance(value, str):
         text = value.strip()
         if not text:
@@ -674,11 +679,14 @@ def _names_a_model(entry: dict[str, Any]) -> bool:
     )
 
 
-def _records_a_trained_roll(entry: dict[str, Any]) -> bool:
-    """A trained roll must say when it retrained and on which window."""
+def _records_a_trained_roll(entry: dict[str, Any], bar_count: int) -> bool:
+    """A trained roll must retrain inside the bars it claims to explain."""
     if entry.get("trained") is not True:
         return False
-    if entry.get("retrain_bar") is None:
+    retrain_bar = entry.get("retrain_bar")
+    if isinstance(retrain_bar, bool) or not isinstance(retrain_bar, int):
+        return False
+    if not 0 <= retrain_bar < bar_count:
         return False
     return all(entry.get(key) not in (None, "") for key in ("train_start", "train_end"))
 
@@ -712,17 +720,18 @@ def build_trade_cases(
             reason="unsupported_volume_accounting",
             detail="Volume-mode runs record no execution ledger to copy",
         )
+    if result.market_bars is None:
+        return _unavailable(
+            **common, reason="missing_market_bars", detail="OHLC bars were not captured"
+        )
     if trace is not None and (
-        stored_trace is None or not _usable_rolling_trace(stored_trace)
+        stored_trace is None
+        or not _usable_rolling_trace(stored_trace, len(result.market_bars))
     ):
         return _unavailable(
             **common,
             reason="missing_model_evidence",
             detail="The rolling provenance recorded no usable model or revision entry",
-        )
-    if result.market_bars is None:
-        return _unavailable(
-            **common, reason="missing_market_bars", detail="OHLC bars were not captured"
         )
     if result.timestamps is None:
         return _unavailable(**common, reason="missing_timestamps")

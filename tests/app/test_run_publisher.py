@@ -90,14 +90,15 @@ def _pipeline(manifest: ExecutionManifest) -> PipelineResult:
 
 
 def _submitted(
-    tmp_path: Path,
+    tmp_path: Path, *, dataset_id: str | None = "dataset-fixture"
 ) -> tuple[JobStore, RunPublisher, RunPublicationBinding, Path]:
     source = tmp_path / "strategy.py"
     source.write_text("# pinned source\n")
     parent = _manifest(source, 1)
     jobs = JobStore(workspace=WorkspacePaths(tmp_path / "workspace"))
     jobs.create_job(job_id="parent", manifest=parent)
-    jobs.update_job("parent", dataset_id="dataset-fixture")
+    if dataset_id is not None:
+        jobs.update_job("parent", dataset_id=dataset_id)
     # This fixture supplies a trusted binding independently of the result. It
     # exercises publication only, not comparison submission or a worker.
     binding = RunPublicationBinding(
@@ -661,7 +662,8 @@ def test_an_unserializable_rolling_trace_does_not_block_publication(
     assert path.exists()
     cases = TradeCaseStore(jobs.workspace, jobs.store).load("candidate")
     assert cases.scopes["full"].status == "unavailable"
-    assert cases.scopes["full"].reason == "missing_model_evidence"
+    # This fixture captures no bars, and the bar check runs before the trace one.
+    assert cases.scopes["full"].reason == "missing_market_bars"
     scopes = PerformanceStore(jobs.workspace, jobs.store).load("candidate")
     metadata = scopes.scopes["full"].metadata
     assert "rolling_trace" not in metadata
@@ -703,3 +705,60 @@ def test_a_datetime_trace_is_saved_once_and_cases_stay_available(
     # can still recover the training windows after the pickle is gone.
     _, digest = storable_trace(saved)
     assert cases.scopes["full"].identity.rolling_trace_sha256 == digest
+
+
+def test_case_identity_copies_the_run_dataset_identity(tmp_path: Path) -> None:
+    """A job without dataset_id must not leave the cases claiming no dataset."""
+    jobs, publisher, binding, source = _submitted(tmp_path, dataset_id=None)
+    publisher.publish(
+        binding, {"total_return": 0.1}, pipeline=_pipeline(_manifest(source, 2))
+    )
+    run = jobs.store.get_run("candidate")
+    assert run is not None
+    cases = TradeCaseStore(jobs.workspace, jobs.store).load("candidate")
+    identity = cases.scopes["full"].identity
+    assert identity.dataset_id
+    assert identity.dataset_id == run["dataset_id"]
+
+
+def _drop_case_artifact(jobs: JobStore, run_id: str) -> None:
+    """Emulate a worker that stopped after performance, before case publication."""
+    with jobs.store.connect() as conn:
+        conn.execute(
+            "DELETE FROM artifacts WHERE artifact_id = ?", (f"{run_id}:trade_cases",)
+        )
+    (jobs.workspace.runs / run_id / "trade_cases.json").unlink(missing_ok=True)
+
+
+def test_an_interrupted_case_publication_is_repaired_on_republish(
+    tmp_path: Path,
+) -> None:
+    jobs, publisher, binding, source = _submitted(tmp_path)
+    pipeline = _pipeline(_manifest(source, 2))
+    publisher.publish(binding, {"total_return": 0.1}, pipeline=pipeline)
+    _drop_case_artifact(jobs, "candidate")
+    marker = jobs.workspace.runs / "candidate" / ".cases-required"
+    marker.write_text("cases-required", encoding="utf-8")
+    publisher.publish(binding, {"total_return": 0.1}, pipeline=pipeline)
+    assert TradeCaseStore(jobs.workspace, jobs.store).registered("candidate")
+    assert not marker.exists()
+
+
+def test_an_interrupted_case_publication_is_refused_without_cases(
+    tmp_path: Path,
+) -> None:
+    jobs, publisher, binding, source = _submitted(tmp_path)
+    pipeline = _pipeline(_manifest(source, 2))
+    publisher.publish(binding, {"total_return": 0.1}, pipeline=pipeline)
+    details = bundles_from_pipeline("candidate", pipeline, {"total_return": 0.1})
+    _drop_case_artifact(jobs, "candidate")
+    (jobs.workspace.runs / "candidate" / ".cases-required").write_text(
+        "cases-required", encoding="utf-8"
+    )
+    with pytest.raises(ManifestError, match="Case evidence was required"):
+        publisher.publish(
+            binding,
+            {"total_return": 0.1},
+            performance=details,
+            execution_manifest=binding.expected_manifest,
+        )
