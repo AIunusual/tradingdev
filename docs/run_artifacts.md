@@ -1041,11 +1041,14 @@ download market data, load a strategy, open `pipeline_result.pkl` or rerun a
 backtest, and they do not write to the run. Removing the mutable market
 cache, the pipeline pickle or the strategy snapshot leaves the cases readable.
 
-A publication that intends to save cases writes a `.cases-required` marker in the
-run directory and removes it only after the artifact is registered. Recovery
-refuses a run whose marker survives without a registered artifact, and a repeat
-publication that supplies the same cases repairs the omission. Legacy runs never
-wrote the marker, so they keep their existing behaviour.
+A `RunPublisher` publication that intends to save cases writes a
+`.cases-required` marker in the run directory and removes it only after the
+artifact is registered. Recovery refuses a run whose marker survives without a
+registered artifact, and a repeat publication that supplies the same cases repairs
+the omission. Legacy runs never wrote the marker, so they keep their existing
+behaviour. The CLI save path (`cache_pipeline_result`) publishes the case artifact
+directly after verifying it and writes no marker; re-running the same save
+recreates the artifact.
 
 ## Ranking Saved Run Scopes
 
