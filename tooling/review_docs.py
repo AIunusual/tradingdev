@@ -334,7 +334,9 @@ def _run(
         )
 
 
-def _cited_change(finding: dict[str, Any], batch: dict[str, Any], repo: Path) -> str:
+def _cited_change(
+    finding: dict[str, Any], batch: dict[str, Any], sources: dict[str, tuple[str, str]]
+) -> str:
     citation = finding["citation"]
     if not isinstance(citation, dict) or set(citation) != {
         "quote",
@@ -378,23 +380,11 @@ def _cited_change(finding: dict[str, Any], batch: dict[str, Any], repo: Path) ->
     if not any(quote in text for text in originals):
         raise ReviewError(f"Missing quoted passage in this batch: {path}: {quote}")
     if finding["kind"] == "pre_existing" and path in batch["changed_paths"]:
-        for version in ("base_tree", "candidate_tree"):
-            blob = subprocess.run(
-                [
-                    "git",
-                    "-C",
-                    str(repo),
-                    "cat-file",
-                    "blob",
-                    f"{batch[version]}:{path}",
-                ],
-                capture_output=True,
-                check=False,
+        original = sources.get(path)
+        if original is None or not all(quote in text for text in original):
+            raise ReviewError(
+                f"Pre-existing passage unverified in both versions: {path}: {quote}"
             )
-            if blob.returncode or quote.encode() not in blob.stdout:
-                raise ReviewError(
-                    f"Pre-existing passage is unverified in {version}: {path}: {quote}"
-                )
     return f'{path}: "{quote}" [{change_path} {hunk}] {finding["explanation"]}'
 
 
@@ -403,7 +393,7 @@ def _validate_verdict(
     allowed_questions: frozenset[str] = frozenset(),
     *,
     batch: dict[str, Any] | None = None,
-    repo: Path | None = None,
+    sources: dict[str, tuple[str, str]] | None = None,
 ) -> frozenset[str]:
     verdict = load_review_json(raw, duplicate_error=ReviewError)
     fields = (
@@ -434,9 +424,9 @@ def _validate_verdict(
         elif (
             kind in {"regression", "pre_existing"}
             and batch is not None
-            and repo is not None
+            and sources is not None
         ):
-            detail = _cited_change(finding, batch, repo)
+            detail = _cited_change(finding, batch, sources)
             (blockers if kind == "regression" else advisories).append(detail)
         else:
             raise ReviewError("Codex returned a malformed documentation finding.")
@@ -474,6 +464,7 @@ def prepare_review(
     review_context: tuple[str, ...] = (),
     review_context_for: tuple[tuple[str, str], ...] = (),
     review_questions: tuple[ReviewQuestion, ...] = (),
+    citation_sources: dict[str, tuple[str, str]] | None = None,
     max_prompt_bytes: int | None = None,
     max_total_prompt_bytes: int | None = None,
 ) -> ReviewPlan:
@@ -502,6 +493,7 @@ def prepare_review(
         review_context=review_context,
         review_context_for=review_context_for,
         review_questions=review_questions,
+        citation_sources=citation_sources,
     )
     return build_review_plan(
         evidence,
@@ -556,10 +548,12 @@ def review(
     ):
         raise ReviewError("Review timeout must be finite and positive.")
     with batch_attempt(review_series, receipt_repo or repo or Path.cwd()) as history:
+        sources: dict[str, tuple[str, str]] = {}
         plan = prepare_review(
             base,
             tree,
             repo=repo,
+            citation_sources=sources,
             max_evidence_bytes=max_evidence_bytes,
             review_scopes=review_scopes,
             review_context=review_context,
@@ -568,11 +562,14 @@ def review(
             max_prompt_bytes=max_prompt_bytes,
             max_total_prompt_bytes=max_total_prompt_bytes,
         )
-        _review_plan(plan, timeout_seconds, history, repo or Path.cwd())
+        _review_plan(plan, timeout_seconds, history, sources)
 
 
 def _review_plan(
-    plan: ReviewPlan, timeout_seconds: float, history: BatchHistory, repo: Path
+    plan: ReviewPlan,
+    timeout_seconds: float,
+    history: BatchHistory,
+    sources: dict[str, tuple[str, str]],
 ) -> None:
     plan.verify()
     model, effort = reviewer_settings()
@@ -662,7 +659,7 @@ def _review_plan(
                 (root / "verdict.json").read_text(encoding="utf-8"),
                 frozenset() if dedicated else questions,
                 batch=plan.batch_content(index),
-                repo=repo,
+                sources=sources,
             )
 
     try:

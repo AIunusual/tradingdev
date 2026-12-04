@@ -300,7 +300,7 @@ def test_fixed_candidate_separates_existing_advice_from_changed_reader_contract(
     )
     with pytest.raises(review_docs.ReviewError, match="one-hour interval"):
         run([unchanged])
-    with pytest.raises(review_docs.ReviewError, match="unverified in base_tree"):
+    with pytest.raises(review_docs.ReviewError, match="unverified in both versions"):
         run([regression | {"kind": "pre_existing"}])
     with pytest.raises(review_docs.ReviewError, match="Missing quoted passage"):
         run(
@@ -316,6 +316,93 @@ def test_fixed_candidate_separates_existing_advice_from_changed_reader_contract(
     regression["citation"]["hunk"] = "@@ -98 +99 @@"
     with pytest.raises(review_docs.ReviewError, match="Missing cited Git change"):
         run([regression])
+
+
+def test_citation_uses_immutable_originals_including_crlf_and_edits(
+    repository: tuple[Path, str, str],
+    monkeypatch: MonkeyPatch,
+) -> None:
+    repo, _, _ = repository
+    _git(repo, "config", "core.autocrlf", "false")
+    _git(repo, "config", "diff.suppressBlankEmpty", "true")
+    doc = repo / "README.md"
+    initial = b"# Results\r\nKept verbatim\r\n" + b"unchanged\r\n" * 16 + b"\n"
+    doc.write_bytes(initial + b"old shared ending\r\n")
+    _git(repo, "add", ".")
+    base = _git(repo, "write-tree")
+    doc.write_bytes(initial + b"new shared ending\r\n")
+    _git(repo, "add", ".")
+    sources: dict[str, tuple[str, str]] = {}
+    plan = review_docs.prepare_review(
+        base, _git(repo, "write-tree"), repo=repo, citation_sources=sources
+    )
+    batch = plan.batch_content(0)
+    path = "README.md"
+    hunk = next(
+        line for line in batch["path_diffs"][path].split("\n") if line.startswith("@@")
+    ).split("@@")[1]
+    assert "Kept verbatim" not in batch["path_diffs"][path]
+
+    def unexpected_process(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("Verifying a prepared citation started a subprocess")
+
+    monkeypatch.setattr(subprocess, "Popen", unexpected_process)
+    for quote in ("Kept verbatim\r", "shared ending\r", "new shared", "old shared"):
+        finding = {
+            "kind": "pre_existing",
+            "file": path,
+            "explanation": "Review the existing description.",
+            "citation": {"quote": quote, "hunk": f"@@{hunk}@@", "change_path": path},
+        }
+        raw = json.dumps({"findings": [finding]})
+        if quote.startswith(("new", "old")):
+            with pytest.raises(
+                review_docs.ReviewError, match="unverified in both versions"
+            ):
+                review_docs._validate_verdict(raw, batch=batch, sources=sources)
+        else:
+            assert not review_docs._validate_verdict(raw, batch=batch, sources=sources)
+
+
+def test_replacing_directory_with_file_keeps_each_paths_own_evidence(
+    repository: tuple[Path, str, str],
+) -> None:
+    repo, _, _ = repository
+    parent = repo / "src/widget.py"
+    parent.mkdir()
+    child = parent / "nested.py"
+    child.write_text("new_label = True\n")
+    _git(repo, "add", ".")
+    base = _git(repo, "write-tree")
+    child.unlink()
+    parent.rmdir()
+    parent.write_text("new_label = True\n")
+    _git(repo, "add", "-A")
+    sources: dict[str, tuple[str, str]] = {}
+    plan = review_docs.prepare_review(
+        base, _git(repo, "write-tree"), repo=repo, citation_sources=sources
+    )
+    path = "src/widget.py"
+    batch = next(
+        plan.batch_content(i)
+        for i, b in enumerate(plan.manifest["batches"])
+        if path in b["assigned_paths"]
+    )
+    assert "nested.py" not in batch["path_diffs"][path]
+    finding = {
+        "kind": "pre_existing",
+        "file": path,
+        "explanation": "Same contents.",
+        "citation": {
+            "quote": "new_label = True",
+            "change_path": path,
+            "hunk": "@@ -0,0 +1 @@",
+        },
+    }
+    with pytest.raises(review_docs.ReviewError, match="unverified in both versions"):
+        review_docs._validate_verdict(
+            json.dumps({"findings": [finding]}), batch=batch, sources=sources
+        )
 
 
 def test_mode_regression_can_cite_permission_change_alongside_a_text_edit(
@@ -348,7 +435,9 @@ def test_mode_regression_can_cite_permission_change_alongside_a_text_edit(
         review_docs.ReviewError, match="Running the command directly now fails"
     ):
         review_docs._validate_verdict(
-            json.dumps({"findings": [finding]}), batch=batch, repo=repo
+            json.dumps({"findings": [finding]}),
+            batch=batch,
+            sources={},
         )
 
 

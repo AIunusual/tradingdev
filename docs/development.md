@@ -791,7 +791,7 @@ snapshot 執行完整檢查；成功後由工具保存紀錄。手動要求完�
 PR snapshot 仍使用 PR 命令自己的期限。
 
 PR 與本機候選會重新規劃文件審查。`Reused batch` 列出適用的先前審查與來源 tree，`Submitting` 顯示這次要送審的批數與資料量。
-跨範圍與具名題每次實審。要先試算補件，使用 [`--plan-only`](#規劃證據與補充來源)。依引文與 Git 差異修正本次變更造成的不一致，缺證時補件。若只列出 `Pre-existing suggestion`，該批可通過；沿用該批時不會重印建議。
+跨範圍與具名題每次實審。要先試算補件，使用 [`--plan-only`](#規劃證據與補充來源)。依引文與 Git 差異修正本次變更造成的不一致，缺證時補送所指原文。若裁決引文或差異位置無效，依 [`SCHEMA` 與 `_validate_verdict`](../tooling/review_docs.py) 核對該批輸出後重查。若只列出 `Pre-existing suggestion`，該批可通過；沿用該批時不會重印建議。
 
 隨後由[候選檢查](../tooling/git/candidates.py) 核對所需測試分流的最新紀錄：
 
