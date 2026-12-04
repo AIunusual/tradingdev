@@ -791,8 +791,7 @@ snapshot 執行完整檢查；成功後由工具保存紀錄。手動要求完�
 PR snapshot 仍使用 PR 命令自己的期限。
 
 PR 與本機候選會重新規劃文件審查。`Reused batch` 列出適用的先前審查與來源 tree，`Submitting` 顯示這次要送審的批數與資料量。
-跨範圍與具名題每次實審。要先試算補件，使用 [`--plan-only`](#規劃證據與補充來源)。依引文與 Git 差異修正本次變更造成的不一致，缺證時補送所指原文。若引文或差異位置無效，依錯誤批號，用相同 Git 版本與選項透過 [`prepare_review`](../tooling/review_docs.py) 重建計畫，以 [`batch_content(批號 − 1)`](../tooling/review_plan.py) 核對該批收到的原文與 diff。缺原文時補到該批；原文齊備時，依 `_validate_verdict` 的引文規則核對後重查。
-只有 `Pre-existing suggestion` 的批次可通過；沿用時不重印建議。分享含引文的日誌前請[檢查內容](#檢查失敗與程序清理)。
+跨範圍與具名題每次實審。批次沒有問題，或僅有 `Pre-existing suggestion`，皆可通過；沿用時不重印先前的建議。發現本次變更造成的不一致，須依引文與差異修正；必要原文不足，須[補件](#規劃證據與補充來源)後重查。[引文核對與日誌分享](#檢查失敗與程序清理)適用於當次審查輸出。
 
 隨後由[候選檢查](../tooling/git/candidates.py) 核對所需測試分流的最新紀錄：
 
@@ -880,6 +879,8 @@ uv run --no-sync python -m tooling.review_docs --repo /path/to/candidate-repo \
 [批次規劃](../tooling/review_plan.py)的 `build_review_plan` 與 `ReviewPlan.verify` 可查分配方式與完整性檢查。
 
 ### 檢查失敗與程序清理
+
+引文或差異位置無效時，按錯誤批號，用相同 Git 版本與選項呼叫 [`prepare_review`](../tooling/review_docs.py)，再以 [`batch_content(批號 − 1)`](../tooling/review_plan.py) 核對該批的原文與 diff。漏送的原文補到該批。對已修改檔案的既存建議，還須比對固定 base 與候選的檔案原文；引文僅見於其中一版，便不能據此列為既存問題。排除原因後重查。
 
 Codex 執行失敗時，先看批次身分、退出碼與錯誤摘要；診斷包含 stderr 尾端及可辨識的
 `error`／`turn.failed` 事件。過長診斷以 `[truncated]` 標示，這只縮短錯誤輸出，
