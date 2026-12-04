@@ -865,7 +865,7 @@ uv run --no-sync python -m tooling.review_docs --repo . --base origin/main --tre
 若超量，移除無關補件，將可分開判斷的問題拆題。各題都需要的完整 diff 或單題必讀原文若仍放不下，須縮小 PR，或先核實模型容量與輸出空間再調整預算。
 可用範圍、容量與期限選項見 `./scripts/check-pr.sh --help`，範圍名稱可用 `uv run --no-sync python -m tooling.review_docs --list-scopes` 查詢。
 
-只跑 snapshot 的候選不執行具名題。若該題是驗收條件，先按原分流檢查候選，再對**同一個** base 與候選 tree 獨立送審：
+明訂的功能驗收條件須逐項核對實測證據，即使具名文件審查通過也一樣。若候選分流只跑 snapshot，而驗收需要具名審查，先按原分流檢查，再對同一個 base 與候選 tree 獨立送審。
 
 ```bash
 uv run --no-sync python -m tooling.review_docs --repo /path/to/candidate-repo \
@@ -880,8 +880,11 @@ uv run --no-sync python -m tooling.review_docs --repo /path/to/candidate-repo \
 
 ### 檢查失敗與程序清理
 
-引文失驗會使當次裁決無效，同批的其他發現可能尚未列出，重試時須重新送審各批。依錯誤訊息所列引文或標頭，核對該批的原文及差異標頭（到第二個 `@@` 為止，模式變更則用模式標頭）。PR 用失敗日誌中的 Base、Head、Tree；本機 `gate full` 只在成功後列出版本，要重現該次失敗，執行前可用 `git rev-parse --verify REF^{commit}` 分別記下 `--base` 與 `--head`（預設 HEAD）的提交。[重建候選](#規劃證據與補充來源)後，在 `with` 區塊內用原工具版本及選項呼叫 [`prepare_review(..., repo=candidate.repository)`](../tooling/review_docs.py)，核對 `plan_hash` 與日誌一致，再用 [`batch_content(批號 − 1)`](../tooling/review_plan.py) 查看送入該批的證據。日誌只顯示觸發錯誤的欄位，重建計畫可核對這些欄位。一般清理後無法取回完整裁決，需要完整內容時須重新審查。[裁決契約](../tooling/review_docs.py)的 `SCHEMA`、`BASELINE_QUESTION_SCHEMA` 分別定義一般及可轉交具名問題的回覆，由 `_validate_verdict` 核對，含 `_cited_change` 的引文查證。
-需要跨範圍比對時，在含該 diff 的批次補送原文，或將所需原文列為同一[具名問題](#規劃證據與補充來源)，重查前核對計畫中的路徑與批次。若既存建議的引文所在檔案也有改動，在同一區塊內對 `candidate.repository` 用 `git -C REPO show BASE_SHA:PATH` 及 `git -C REPO show TREE_SHA:PATH` 核對兩版引文。
+引文失驗時，該批可能還有未列出的發現，下次須重審所有批次。若只是有效裁決指出文件有誤，其他已通過的範圍批次仍可沿用。診斷會列出查無的引文或標頭，格式錯誤可能只有錯誤類別。若要查證：
+
+1. PR 使用失敗日誌的 Base、Head、Tree。本機 `gate full` 只在成功時列出版本，可在執行前用 `git rev-parse --verify REF^{commit}` 記下 `--base` 與 `--head`（預設 HEAD）。
+2. [重建候選](#規劃證據與補充來源)後，在 `with` 區塊內用原工具版本與選項呼叫 [`prepare_review(..., repo=candidate.repository)`](../tooling/review_docs.py)。核對 `plan_hash`，用 [`batch_content(批號 − 1)`](../tooling/review_plan.py) 查當批原文及差異。引用區塊標頭取到第二個 `@@`，檔案模式變更取模式標頭。既存建議的引文須在兩版同一路徑可查證。於同一區塊用 `git -C REPO show BASE_SHA:PATH` 與 `git -C REPO show TREE_SHA:PATH` 核對，`REPO` 取 `candidate.repository`。檔案已改名時，可另引兩版皆有的相關原文。
+3. 缺原文時，向含該 diff 的批次[補件或指定具名問題](#規劃證據與補充來源)，核對新計畫後重查。原次已輸出的發現須查保存的日誌；清理後可重建原送審證據，再以獨立命令取得新裁決。[裁決契約](../tooling/review_docs.py)的 `SCHEMA`、`BASELINE_QUESTION_SCHEMA` 分別定義一般及可轉交具名題的回覆，由 `_validate_verdict` 與 `_cited_change` 核對。
 
 Codex 執行失敗時，先看批次身分、退出碼與錯誤摘要；診斷包含 stderr 尾端及可辨識的
 `error`／`turn.failed` 事件。過長診斷以 `[truncated]` 標示，這只縮短錯誤輸出，
