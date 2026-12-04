@@ -20,6 +20,7 @@ from tradingdev.adapters.storage.performance import (
     PerformanceArtifactError,
     PerformanceStore,
 )
+from tradingdev.adapters.storage.trade_cases import TradeCaseStore
 from tradingdev.app.execution_submission import (
     ExecutionSubmissionService,
 )
@@ -34,12 +35,15 @@ from tradingdev.domain.performance.artifacts import (
     PerformanceArtifacts,
     bundles_from_pipeline,
 )
+from tradingdev.domain.performance.rolling_trace import storable_trace
 from tradingdev.domain.strategies.execution import StrategyExecution
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
     from typing import Any
+
+    from tradingdev.domain.performance.trade_cases import TradeCaseArtifacts
 
 
 def _manifest(source: Path, window: int) -> ExecutionManifest:
@@ -86,14 +90,15 @@ def _pipeline(manifest: ExecutionManifest) -> PipelineResult:
 
 
 def _submitted(
-    tmp_path: Path,
+    tmp_path: Path, *, dataset_id: str | None = "dataset-fixture"
 ) -> tuple[JobStore, RunPublisher, RunPublicationBinding, Path]:
     source = tmp_path / "strategy.py"
     source.write_text("# pinned source\n")
     parent = _manifest(source, 1)
     jobs = JobStore(workspace=WorkspacePaths(tmp_path / "workspace"))
     jobs.create_job(job_id="parent", manifest=parent)
-    jobs.update_job("parent", dataset_id="dataset-fixture")
+    if dataset_id is not None:
+        jobs.update_job("parent", dataset_id=dataset_id)
     # This fixture supplies a trusted binding independently of the result. It
     # exercises publication only, not comparison submission or a worker.
     binding = RunPublicationBinding(
@@ -132,6 +137,7 @@ def test_multiple_run_publications_keep_job_and_artifact_identity_separate(
             "pipeline_result",
             "performance_json",
             "observations_json",
+            "trade_cases",
         }
         for artifact in artifacts:
             assert artifact["artifact_id"].startswith(f"{binding.run_id}:")
@@ -140,6 +146,7 @@ def test_multiple_run_publications_keep_job_and_artifact_identity_separate(
             if artifact["artifact_type"] not in {
                 "performance_json",
                 "observations_json",
+                "trade_cases",
             }:
                 assert artifact["metadata"]["job_id"] == "parent"
         assert (
@@ -598,3 +605,160 @@ def test_concurrent_legacy_summary_and_child_publication_preserve_registered_res
     assert artifact is not None and artifact["sha256"] == sha256_file(result_path)
     assert other_jobs.get_job(binding.run_id) is None
     assert not list(jobs.workspace.runs.rglob(".result-publication"))
+
+
+def test_failed_case_publication_leaves_no_run_or_case_reference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed case write must not leave a run claiming complete evidence."""
+    jobs, publisher, binding, _ = _submitted(tmp_path)
+    assert binding.expected_manifest is not None
+    original_publish = TradeCaseStore.publish
+
+    def fail_after_writing(self: TradeCaseStore, artifacts: TradeCaseArtifacts) -> Path:
+        original_publish(self, artifacts)
+        raise RuntimeError("case publication failed")
+
+    monkeypatch.setattr(TradeCaseStore, "publish", fail_after_writing)
+    with pytest.raises(RuntimeError, match="case publication failed"):
+        publisher.publish(
+            binding,
+            {"total_return": 0.1},
+            pipeline=_pipeline(binding.expected_manifest),
+        )
+    assert jobs.list_runs() == []
+    assert jobs.list_artifacts() == []
+    assert not (jobs.workspace.runs / binding.run_id / "trade_cases.json").exists()
+    assert not list(jobs.workspace.runs.rglob(".result-publication"))
+
+
+def test_republishing_a_run_with_tampered_cases_fails(tmp_path: Path) -> None:
+    jobs, publisher, binding, _ = _submitted(tmp_path)
+    assert binding.expected_manifest is not None
+    pipeline = _pipeline(binding.expected_manifest)
+    publisher.publish(binding, {"total_return": 0.1}, pipeline=pipeline)
+    path = jobs.workspace.runs / binding.run_id / "trade_cases.json"
+    path.write_bytes(
+        path.read_bytes().replace(b'"run_id":"candidate"', b'"run_id":"other"')
+    )
+    with pytest.raises(PerformanceArtifactError, match="missing or corrupt"):
+        publisher.publish(binding, {"total_return": 0.1}, pipeline=pipeline)
+
+
+def test_an_unserializable_rolling_trace_does_not_block_publication(
+    tmp_path: Path,
+) -> None:
+    """A trace that cannot be stored is omitted, not fatal to the whole run."""
+    jobs, publisher, binding, source = _submitted(tmp_path)
+    pipeline = _pipeline(_manifest(source, 2))
+    assert pipeline.backtest_result is not None
+    pipeline.backtest_result.metric_metadata["rolling_trace"] = {
+        "rolls": [
+            {"trained": True, "retrain_bar": 3, "train_start": 1, "train_end": 2}
+        ],
+        1: "mixed keys cannot be written as JSON",
+    }
+    path = publisher.publish(binding, {"total_return": 0.1}, pipeline=pipeline)
+    assert path.exists()
+    cases = TradeCaseStore(jobs.workspace, jobs.store).load("candidate")
+    assert cases.scopes["full"].status == "unavailable"
+    # This fixture captures no bars, and the bar check runs before the trace one.
+    assert cases.scopes["full"].reason == "missing_market_bars"
+    scopes = PerformanceStore(jobs.workspace, jobs.store).load("candidate")
+    metadata = scopes.scopes["full"].metadata
+    assert "rolling_trace" not in metadata
+    assert metadata["rolling_trace_omitted"] == "unserializable"
+
+
+def test_a_datetime_trace_is_saved_once_and_cases_stay_available(
+    tmp_path: Path,
+) -> None:
+    """The saved trace and the case digest must describe the same record."""
+    from datetime import UTC, datetime
+
+    jobs, publisher, binding, source = _submitted(tmp_path)
+    pipeline = _pipeline(_manifest(source, 2))
+    assert pipeline.backtest_result is not None
+    pipeline.backtest_result.metric_metadata["rolling_trace"] = {
+        "initial_model_available": True,
+        "rolls": [
+            {
+                "trained": True,
+                "retrain_bar": 3,
+                "train_start": datetime(2024, 1, 1, tzinfo=UTC),
+                "train_end": datetime(2024, 1, 2, tzinfo=UTC),
+            }
+        ],
+    }
+    publisher.publish(binding, {"total_return": 0.1}, pipeline=pipeline)
+    scopes = PerformanceStore(jobs.workspace, jobs.store).load("candidate")
+    saved = scopes.scopes["full"].metadata["rolling_trace"]
+    assert isinstance(saved, dict)
+    rolls = saved["rolls"]
+    assert isinstance(rolls, list)
+    first = rolls[0]
+    assert isinstance(first, dict)
+    assert first["train_start"] == "2024-01-01T00:00:00+00:00"
+    assert "rolling_trace_omitted" not in scopes.scopes["full"].metadata
+    cases = TradeCaseStore(jobs.workspace, jobs.store).load("candidate")
+    # The case digest must name the trace that was actually saved, so a reader
+    # can still recover the training windows after the pickle is gone.
+    _, digest = storable_trace(saved)
+    assert cases.scopes["full"].identity.rolling_trace_sha256 == digest
+
+
+def test_case_identity_copies_the_run_dataset_identity(tmp_path: Path) -> None:
+    """A job without dataset_id must not leave the cases claiming no dataset."""
+    jobs, publisher, binding, source = _submitted(tmp_path, dataset_id=None)
+    publisher.publish(
+        binding, {"total_return": 0.1}, pipeline=_pipeline(_manifest(source, 2))
+    )
+    run = jobs.store.get_run("candidate")
+    assert run is not None
+    cases = TradeCaseStore(jobs.workspace, jobs.store).load("candidate")
+    identity = cases.scopes["full"].identity
+    assert identity.dataset_id
+    assert identity.dataset_id == run["dataset_id"]
+
+
+def _drop_case_artifact(jobs: JobStore, run_id: str) -> None:
+    """Emulate a worker that stopped after performance, before case publication."""
+    with jobs.store.connect() as conn:
+        conn.execute(
+            "DELETE FROM artifacts WHERE artifact_id = ?", (f"{run_id}:trade_cases",)
+        )
+    (jobs.workspace.runs / run_id / "trade_cases.json").unlink(missing_ok=True)
+
+
+def test_an_interrupted_case_publication_is_repaired_on_republish(
+    tmp_path: Path,
+) -> None:
+    jobs, publisher, binding, source = _submitted(tmp_path)
+    pipeline = _pipeline(_manifest(source, 2))
+    publisher.publish(binding, {"total_return": 0.1}, pipeline=pipeline)
+    _drop_case_artifact(jobs, "candidate")
+    marker = jobs.workspace.runs / "candidate" / ".cases-required"
+    marker.write_text("cases-required", encoding="utf-8")
+    publisher.publish(binding, {"total_return": 0.1}, pipeline=pipeline)
+    assert TradeCaseStore(jobs.workspace, jobs.store).registered("candidate")
+    assert not marker.exists()
+
+
+def test_an_interrupted_case_publication_is_refused_without_cases(
+    tmp_path: Path,
+) -> None:
+    jobs, publisher, binding, source = _submitted(tmp_path)
+    pipeline = _pipeline(_manifest(source, 2))
+    publisher.publish(binding, {"total_return": 0.1}, pipeline=pipeline)
+    details = bundles_from_pipeline("candidate", pipeline, {"total_return": 0.1})
+    _drop_case_artifact(jobs, "candidate")
+    (jobs.workspace.runs / "candidate" / ".cases-required").write_text(
+        "cases-required", encoding="utf-8"
+    )
+    with pytest.raises(ManifestError, match="Case evidence was required"):
+        publisher.publish(
+            binding,
+            {"total_return": 0.1},
+            performance=details,
+            execution_manifest=binding.expected_manifest,
+        )

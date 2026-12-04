@@ -5,10 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from types import MappingProxyType
 
-REPORT_SCHEMA_VERSION = 3
-REPORT_TEMPLATE_VERSION = "24"
+REPORT_SCHEMA_VERSION = 4
+REPORT_TEMPLATE_VERSION = "25"
 SCOPED_REPORT_SECTIONS = frozenset(
-    {"settings", "metrics", "benchmark", "equity", "ledger", "trades"}
+    {"settings", "metrics", "benchmark", "equity", "ledger", "trades", "cases"}
 )
 
 
@@ -77,6 +77,15 @@ REPORT_SECTIONS = MappingProxyType(
                 "配對交易損益",
                 "Supplementary paired position/trade PnL; not individual "
                 "order attempts or the account reconciliation ledger.",
+            ),
+            ReportSectionDefinition(
+                "cases",
+                "歷史成交案例",
+                "Bounded K-bar cases copied from the original execution: saved "
+                "OHLC, signal, target and position plus recorded fills, fees and "
+                "slippage. A fixed-rule excerpt, not complete behaviour or a "
+                "performance sample; runs published before case evidence existed "
+                "state that they have none.",
             ),
             ReportSectionDefinition(
                 "limitations",

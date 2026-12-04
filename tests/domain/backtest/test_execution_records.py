@@ -460,3 +460,106 @@ def test_json_publication_and_reload_preserve_execution_records_without_pickle(
     with pytest.raises(ValidationError, match="frozen"):
         snapshot.cash = 1.0
     assert path.read_bytes() == before
+
+
+def test_signal_engine_captures_the_bars_and_signals_it_executed() -> None:
+    """Case evidence copies the executed frame; it never re-reads market data."""
+    engine = SignalBacktestEngine(init_cash=1000.0, fees=0.0, slippage=0.0, freq="1h")
+    market = _market([0, 1, 1, 0, 0])
+    result = engine.run(market)
+    assert result.market_bars is not None
+    assert result.market_bars.shape == (len(market), 4)
+    np.testing.assert_allclose(
+        result.market_bars,
+        market[["open", "high", "low", "close"]].to_numpy(dtype=float),
+    )
+    assert result.bar_signals is not None
+    assert result.bar_signals.tolist() == [0, 1, 1, 0, 0]
+    assert result.bar_targets is not None
+    # The applied target is the strategy signal delayed by exactly one bar.
+    assert result.bar_targets.tolist() == [0, 0, 1, 1, 0]
+    assert result.terminal_liquidation_bar is None
+
+
+def test_terminal_liquidation_bar_is_reported_only_when_one_was_appended() -> None:
+    engine = SignalBacktestEngine(init_cash=1000.0, fees=0.0, slippage=0.0, freq="1h")
+    closed = engine.run(_market([0, 1, 1, 0, 0]))
+    assert closed.terminal_liquidation_bar is None
+    still_open = engine.run(_market([0, 1, 1, 1, 1]))
+    assert still_open.terminal_liquidation_bar == 4
+    assert still_open.execution_records is not None
+    assert still_open.execution_records[-1].bar_index == 4
+
+
+def test_a_fractional_signal_captures_no_case_bars() -> None:
+    """Casting first would publish a 1 for a 1.5 the strategy never emitted."""
+    engine = SignalBacktestEngine(init_cash=1000.0, fees=0.0, slippage=0.0, freq="1h")
+    market = _market([0, 1, 1, 0, 0])
+    market["signal"] = [0.0, 1.5, 1.0, 0.0, 0.0]
+    result = engine.run(market)
+    assert result.market_bars is None
+    assert result.bar_signals is None
+    assert result.bar_targets is None
+
+
+def test_a_missing_signal_value_captures_no_case_bars() -> None:
+    engine = SignalBacktestEngine(init_cash=1000.0, fees=0.0, slippage=0.0, freq="1h")
+    market = _market([0, 1, 1, 0, 0])
+    market.loc[market.index[2], "signal"] = float("nan")
+    result = engine.run(market)
+    assert result.market_bars is None
+    assert result.bar_signals is None
+
+
+def test_object_dtype_integer_signals_are_captured() -> None:
+    """The signal contract accepts finite real values; object integers are legal."""
+    engine = SignalBacktestEngine(init_cash=1000.0, fees=0.0, slippage=0.0, freq="1h")
+    market = _market([0, 1, 1, 0, 0])
+    market["signal"] = pd.Series([0, 1, 1, 0, 0], index=market.index, dtype=object)
+    result = engine.run(market)
+    assert result.bar_signals is not None
+    assert list(result.bar_signals) == [0, 1, 1, 0, 0]
+
+
+def test_boolean_signals_in_an_object_column_capture_no_case_bars() -> None:
+    """An object column of booleans must not pass the -1/0/1 check as 1/0."""
+    engine = SignalBacktestEngine(init_cash=1000.0, fees=0.0, slippage=0.0, freq="1h")
+    market = _market([0, 1, 1, 0, 0])
+    market["signal"] = pd.Series(
+        [False, True, True, False, False], index=market.index, dtype=object
+    )
+    result = engine.run(market)
+    assert result.market_bars is None
+    assert result.bar_signals is None
+
+
+def test_a_frame_without_ohlc_captures_no_case_bars() -> None:
+    engine = SignalBacktestEngine(init_cash=1000.0, fees=0.0, slippage=0.0, freq="1h")
+    market = _market([0, 1, 1, 0, 0]).drop(columns=["high", "low"])
+    result = engine.run(market)
+    assert result.market_bars is None
+    assert result.bar_signals is None
+    assert result.bar_targets is None
+    assert result.execution_records is not None
+
+
+def test_a_negative_fee_is_rejected_before_the_run() -> None:
+    """A rebate is not a fee; the case model records a non-negative cost."""
+    with pytest.raises(ValueError, match="non-negative"):
+        SignalBacktestEngine(init_cash=1000.0, fees=-0.001, slippage=0.0, freq="1h")
+    with pytest.raises(ValueError, match="non-negative"):
+        SignalBacktestEngine(init_cash=1000.0, fees=0.0, slippage=-0.001, freq="1h")
+
+
+def test_a_tiny_fraction_signal_is_rejected_before_it_underflows() -> None:
+    """Exact comparison: 1e-400 is not 0, so it is not a flat signal."""
+    from fractions import Fraction
+
+    engine = SignalBacktestEngine(init_cash=1000.0, fees=0.0, slippage=0.0, freq="1h")
+    market = _market([0, 1, 1, 0, 0])
+    market["signal"] = pd.Series(
+        [0, 1, Fraction(1, 10**400), 0, 0], index=market.index, dtype=object
+    )
+    result = engine.run(market)
+    assert result.market_bars is None
+    assert result.bar_signals is None

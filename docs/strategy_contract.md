@@ -364,7 +364,9 @@ are rejected. Optional fields must be omitted to request their defaults.
 Use the shared policy reference above for current omitted capital and cost values.
 They are simulation assumptions, not live fees: capital is in quote currency and
 costs are decimal rates. Explicit valid numbers take priority, including zero
-costs; strings and booleans are rejected. Volume mode has no capital-return basis:
+costs; strings and booleans are rejected. A negative fee or slippage rate is
+rejected before the run starts, because a rebate is not a cost and the execution
+ledger records non-negative amounts. Volume mode has no capital-return basis:
 omitted capital stays `null`, and explicit capital does not change its semantics.
 Strategy parameters with similar names are not synchronized with execution costs.
 

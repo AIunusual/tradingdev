@@ -15,10 +15,11 @@ from tooling.context_budget import audit_environment, json_size, tool_context_re
 # Maintenance budgets, not model token limits or a client compatibility promise.
 BUDGETS = {
     "instructions": 11000,
-    # Includes typed inputs for saved-grid creation and continuation. Detailed
-    # score and evidence semantics live in the output schema and saved pages.
-    "model_tools": 83500,
-    "initial_total": 94500,
+    # Includes typed inputs for saved-grid creation and continuation, plus the
+    # bounded saved-case query. Detailed score and evidence semantics live in the
+    # output schema, on-demand contracts and saved pages.
+    "model_tools": 85000,
+    "initial_total": 96000,
     "strategy_section": 16000,
     "indicator_reference": 10000,
     "discovery_response": 20000,

@@ -18,8 +18,8 @@
 
 ## FR-RES-003 紀錄查詢與可離線報告
 
-- **需求**：以已保存證據產生可離線閱讀的 HTML，提供設定、績效、交易及適用的委託／帳戶明細；計算結果、模型解讀與診斷限制分開標示。
-- **驗收**：生成報告不重跑或下載行情；明細保存原值，回測表格可切換完整精度檢視，匯出保留完整紀錄，不受畫面篩選限制。固定比較保留失敗候選；無相應證據的章節明示缺少。報告生成前須驗證引用的 ML series artifact；若引用 artifact 缺失、損毀或與引用 scope 不符，報告生成失敗且不出版，即使 leaderboard 證據仍可用。ML 附加章節不宣稱其模型曾用於旁邊的回測；隱藏章節不移除內嵌資料。
+- **需求**：以已保存證據產生可離線閱讀的 HTML，提供設定、績效、交易、適用的委託／帳戶明細及歷史成交案例；計算結果、模型解讀與診斷限制分開標示。
+- **驗收**：生成報告不重跑或下載行情；明細保存原值，回測表格可切換完整精度檢視；提供匯出的表格保留完整紀錄，不受畫面篩選限制，案例節選只以圖表與表格呈現、不另提供匯出。固定比較保留失敗候選；無相應證據的章節明示缺少。選取案例章節時，有保存案例的 scope 呈現節選案例，缺少案例時明示不可取得，不以重跑或推論補造；未選取時不顯示案例圖表，已載入的證據仍留在報告內。報告生成前須驗證引用的 ML series artifact；若引用 artifact 缺失、損毀或與引用 scope 不符，報告生成失敗且不出版，即使 leaderboard 證據仍可用。ML 附加章節不宣稱其模型曾用於旁邊的回測；隱藏章節不移除內嵌資料。
 - **契約**：[報告組裝與呈現](../reports.md#composable-offline-reports)。
 - **驗證**：[報告 service](../../tests/app/test_report_service.py)、[精度與匯出](../../tests/adapters/test_report_precision.py)、[ML 報告 HTML](../../tests/adapters/test_ml_report_html.py) 核對內容；[ML 報告 service](../../tests/app/test_ml_report_service.py) 是報告保護與引用 series scope 不符時拒絕出版的檢查入口，列為入口不代表測試已通過；瀏覽器互動另需人工操作，離線測試不代表所有瀏覽器相容。
 
@@ -71,6 +71,13 @@
 - **驗收**：保留中間缺值及整層 undefined 格點，區分無有效指標、選定集合沒有紀錄與不完整搜尋；來源條件不相容或歷史證據不足時說明原因。同一或不同 horizon 的訊號候選均須有同版原始行情與一致評估列的保存證據；重複座標不靜默聚合。最小化保留原始值與單位，算法 score 分開呈現；摘要、分頁與 artifact 綁定同一固定集合，平臺穩定不冒充樣本外或獲利證明。
 - **契約**：[保存的參數平臺分析](../parameter_plateau.md)。
 - **驗證**：[保存集合與缺值回歸](../../tests/app/test_parameter_plateau.py)、[MCP 合約](../../tests/mcp/test_plateau_tools.py)、[自然需求驗收](../../tests/e2e/test_llm_plateau.py)；自然需求須另啟模型測試，入口不代表已通過。
+
+## FR-RES-011 已完成回測的歷史成交案例
+
+- **需求**：經授權、且保存了執行 pipeline 的 signal 模式回測在執行期間保存有容量上限的案例證據，讓使用者從完成結果取得離線 K 棒圖與文字表；最佳化結果只有績效產物，不提供案例。查詢與報告只讀已保存案例，不重新下載行情、不重跑策略。
+- **驗收**：案例只在正式執行期間產生，事後不得以可變快取、現行策略或今天的模型補算；移除可變行情快取與 pipeline pickle 後仍可讀取。圖上的 K 棒取自執行時複製的行情，成交價與手續費取自保存的執行紀錄，滑價成本由兩者推導；都不重新取得行情或重播執行。選例固定可重現、有例數與窗口上限並明示是節選；只呈現有證據的類型，沒有證據不編造，沒有成交也沒有拒單時回覆沒有案例及原因。舊 run 沒有案例時明示不可取得；指定交易不在節選內時明示未選取，不代表沒有成交。與已保存觀察不一致的已交叉核對欄位（時間戳、收盤、持倉、成交價與手續費、案例內拒單的身分、交易引用）或檔案摘要不符的案例須被拒絕，報告不得出版不一致案例。不支援或缺少紀錄的 scope 明示 unavailable。保存失敗不得留下宣稱完整的引用，既有結果不被覆寫。欄位、選例規則、完整性檢查與受摘要保護的欄位由契約維護。
+- **契約**：[保存案例格式](../run_artifacts.md#saved-trade-cases)、[歷史案例查詢](../run_artifacts.md#historical-observation-queries)、[離線報告章節](../reports.md#composable-offline-reports)。
+- **驗證**：[案例模型與選例](../../tests/domain/performance/test_trade_cases.py)、[案例 artifact](../../tests/adapters/test_trade_case_store.py)、[查詢與報告](../../tests/app/test_run_case_queries.py)、[發布與回滾](../../tests/app/test_run_publisher.py)、[執行期擷取](../../tests/domain/backtest/test_execution_records.py)、[MCP 契約](../../tests/mcp/test_history_contracts.py) 為離線檢查入口，列為入口不代表測試已通過。
 
 ## NFR-DATA-001 保存完整性與可追溯性
 

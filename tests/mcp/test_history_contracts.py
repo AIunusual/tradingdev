@@ -224,6 +224,7 @@ def test_history_tool_schemas_and_real_paginated_queries(
             "get_run_equity",
             "get_run_executions",
             "get_run_account_history",
+            "get_run_cases",
             "get_report_sections",
             "get_run_diagnostics",
             "generate_report",
@@ -387,6 +388,7 @@ def test_report_catalogue_and_composition_are_real_reusable_artifacts(
             "equity",
             "ledger",
             "trades",
+            "cases",
             "limitations",
             "provenance",
             "ml",
@@ -741,3 +743,41 @@ def test_statistics_output_schema_documents_result_semantics(tmp_path: Path) -> 
         "selected training scope",
     ):
         assert phrase in text
+
+
+def test_run_cases_tool_states_its_source_and_unavailable_reason(
+    context: tuple[
+        WorkspacePaths, SQLiteStore, MCPServer, TradeHistoryService, ReportService
+    ],
+) -> None:
+    """Client-facing prose must name the saved source and the refusal reason."""
+    _, _, server, _, _ = context
+
+    async def check() -> None:
+        tools = {tool.name: tool for tool in await server.list_tools()}
+        raw = tools["get_run_cases"].description or ""
+        description = " ".join(raw.split())
+        for phrase in (
+            "saved by the original backtest execution",
+            "never re-downloaded or re-simulated",
+            "reaches a rejected attempt that has no trade",
+            "trade_outside_saved_cases",
+            "trade_not_found",
+            "case_not_found and proves nothing about trades",
+            "case_artifact_missing",
+            "Viewing never reruns a strategy",
+        ):
+            assert phrase in description
+        payload = await _call(server, "get_run_cases", {"run_id": "run"})
+        assert payload["availability"] == "unavailable"
+        assert payload["reason"] == "case_artifact_missing"
+        assert payload["source"] == "saved_execution"
+        assert payload["cases"] == []
+        missing = await _call(server, "get_run_cases", {"run_id": "missing"})
+        assert missing["success"] is False
+        assert missing["code"] == "run_not_found"
+        missing = await _call(server, "get_run_cases", {"run_id": "missing"})
+        assert missing["success"] is False
+        assert missing["code"] == "run_not_found"
+
+    asyncio.run(check())

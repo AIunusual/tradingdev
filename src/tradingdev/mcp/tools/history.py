@@ -11,6 +11,7 @@ from tradingdev.app.contracts.history import (
     FindRunsResponse,
     HistoryQueryError,
     RunAccountHistoryResponse,
+    RunCasesResponse,
     RunEquityResponse,
     RunExecutionsResponse,
     RunTradesResponse,
@@ -195,6 +196,37 @@ def register(
         if result.get("success") is False:
             return HistoryQueryError.model_validate(result)
         return RunAccountHistoryResponse.model_validate(result)
+
+    @mcp.tool(annotations=read_only)
+    def get_run_cases(
+        run_id: str,
+        scope: str | None = None,
+        trade_id: int | None = None,
+        case_id: str | None = None,
+    ) -> RunCasesResponse | HistoryQueryError:
+        """Read bounded K-bar cases saved by the original backtest execution.
+
+        Copies the executed OHLC, signal, target, position and recorded fills with
+        fees and slippage; never re-downloaded or re-simulated. The fixed-rule
+        excerpt has a case and window cap and is not a complete behaviour or
+        performance sample. Without a selector, lists the excerpt and its
+        selection. With trade_id or case_id, returns that case's bars; case_id
+        reaches a rejected attempt that has no trade. The two selectors are
+        mutually exclusive; supplying both is invalid_history_query. A trade that
+        exists but was not kept by the excerpt is not_selected with
+        trade_outside_saved_cases, which does not mean it never filled; a
+        trade_id beyond the saved sequence is not_selected with trade_not_found
+        and says that scope has no such trade; an unknown case_id is
+        not_selected with case_not_found and proves nothing about trades. Runs
+        published before case evidence existed report case_artifact_missing.
+        Viewing never reruns a strategy.
+        """
+        result = history.get_run_cases(
+            run_id, scope=scope, trade_id=trade_id, case_id=case_id
+        )
+        if result.get("success") is False:
+            return HistoryQueryError.model_validate(result)
+        return RunCasesResponse.model_validate(result)
 
     @mcp.tool(annotations=read_only)
     def get_report_sections() -> ReportSectionCatalog:
