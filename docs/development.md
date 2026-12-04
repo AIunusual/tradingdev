@@ -873,14 +873,14 @@ uv run --no-sync python -m tooling.review_docs --repo /path/to/candidate-repo \
 ```
 
 `--repo` 必須持有該次的 Git 物件；若需重建候選，先核對重建的 tree 與檢查輸出相同。主線或 PR head 已變動時，重新檢查最新候選。
-文件審查以 `Documentation review passed.` 確認通過，完整候選另須退出碼 0 及 `PR checks passed` 或 `Candidate checks passed`。
+文件審查及完整候選都以退出碼 0 確認成功。結尾摘要分別為 `Documentation review passed.`、`PR checks passed` 或 `Candidate checks passed`。
 
 維護審查工具時，[來源選取](../tooling/review_scope.py)的 `source_context_for_path` 可查路徑所需原文，
 [批次規劃](../tooling/review_plan.py)的 `build_review_plan` 與 `ReviewPlan.verify` 可查分配方式與完整性檢查。
 
 ### 檢查失敗與程序清理
 
-引文或差異位置無效時，按錯誤批號，用相同 Git 版本與選項呼叫 [`prepare_review`](../tooling/review_docs.py)，再以 [`batch_content(批號 − 1)`](../tooling/review_plan.py) 核對該批的原文與 diff。漏送的原文補到該批。對已修改檔案的既存建議，還須比對固定 base 與候選的檔案原文；引文僅見於其中一版，便不能據此列為既存問題。排除原因後重查。
+引文或差異位置無效時，按錯誤批號，用相同 Git 版本與選項呼叫 [`prepare_review`](../tooling/review_docs.py)，再以 [`batch_content(批號 − 1)`](../tooling/review_plan.py) 核對該批的原文與 diff。漏送的原文補到該批後重查。對已修改檔案的既存建議，`_cited_change` 會核對差異位置及固定 base、候選是否都有這段原文。另案處理前須比對該處行為；若這次更動使原句失準，仍須在本次修正。
 
 Codex 執行失敗時，先看批次身分、退出碼與錯誤摘要；診斷包含 stderr 尾端及可辨識的
 `error`／`turn.failed` 事件。過長診斷以 `[truncated]` 標示，這只縮短錯誤輸出，
