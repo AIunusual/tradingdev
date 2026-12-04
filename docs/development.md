@@ -880,8 +880,8 @@ uv run --no-sync python -m tooling.review_docs --repo /path/to/candidate-repo \
 
 ### 檢查失敗與程序清理
 
-引文失驗時，先確認該批收到引文原文及所引用的 Git 差異標頭（含檔案模式變更）。可用原審查工具版本、Git 版本與選項呼叫 [`prepare_review`](../tooling/review_docs.py)，核對 `plan_hash` 與日誌一致，再用 [`batch_content(批號 − 1)`](../tooling/review_plan.py) 查看該批證據。[裁決格式與核對規則](../tooling/review_docs.py)見 `SCHEMA`、`_cited_change`。
-跨範圍比對時可補送受影響的原文，或把所需原文列為同一[具名問題](#規劃證據與補充來源)後重查；補件不會更改 diff 歸屬。若已修改檔案被列為既存問題，還須以 `git show BASE_SHA:PATH` 與 `git show TREE_SHA:PATH` 核對兩版都有該引文，再比對行為是否確實未受本次修改影響。
+引文失驗時，先確認該批收到引文原文及所引用的 Git 差異標頭（含檔案模式變更）。可用原審查工具版本、Git 版本與選項呼叫 [`prepare_review`](../tooling/review_docs.py)，核對 `plan_hash` 與日誌一致，再用 [`batch_content(批號 − 1)`](../tooling/review_plan.py) 查看該批證據。[裁決契約](../tooling/review_docs.py)的 `SCHEMA`、`BASELINE_QUESTION_SCHEMA` 分別定義一般及可轉交具名問題的回覆，由 `_validate_verdict` 核對，含 `_cited_change` 的引文查證。
+需要跨範圍比對時，在含該 diff 的批次補送原文，或將所需原文列為同一[具名問題](#規劃證據與補充來源)，重查前核對計畫中的路徑與批次。既存建議一律要比對變更前後的行為，即使引文所在檔案沒有修改。若該檔也有改動，可用 `git show BASE_SHA:PATH` 與 `git show TREE_SHA:PATH` 核對兩版引文。
 
 Codex 執行失敗時，先看批次身分、退出碼與錯誤摘要；診斷包含 stderr 尾端及可辨識的
 `error`／`turn.failed` 事件。過長診斷以 `[truncated]` 標示，這只縮短錯誤輸出，
