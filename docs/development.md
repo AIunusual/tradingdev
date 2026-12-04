@@ -872,7 +872,7 @@ uv run --no-sync python -m tooling.review_docs --repo /path/to/candidate-repo \
   --base BASE_SHA --tree TREE_SHA --review-question "$review_question"
 ```
 
-`--repo` 須持有該次的 Git 物件。在有原提交的 checkout 執行 `git merge-tree --write-tree BASE_SHA HEAD_SHA` 可重建 PR 候選；使用日誌開頭的 Base 與 Head，並核對輸出等於 Tree。主線或 PR head 已變動時，重新檢查最新候選。
+`--repo` 須持有該次的 Git 物件。在有原提交的 checkout 執行 `git merge-tree --write-tree BASE_SHA HEAD_SHA` 可重建 PR 候選；取受查候選同組的 Base、Head 與 Tree，核對重建結果等於 Tree。若已完成主線更新補驗，使用[最終版本](#檢查期間的主線更新)。主線或 PR head 已變動時，重新檢查最新候選。
 文件審查及完整候選都以退出碼 0 確認成功。結尾摘要分別為 `Documentation review passed.`、`PR checks passed` 或 `Candidate checks passed`。
 
 維護審查工具時，[來源選取](../tooling/review_scope.py)的 `source_context_for_path` 可查路徑所需原文，
@@ -880,7 +880,8 @@ uv run --no-sync python -m tooling.review_docs --repo /path/to/candidate-repo \
 
 ### 檢查失敗與程序清理
 
-引文或差異位置無效時，按錯誤批號，用相同 Git 版本與選項呼叫 [`prepare_review`](../tooling/review_docs.py)，再以 [`batch_content(批號 − 1)`](../tooling/review_plan.py) 核對該批的原文與 diff。若需對照其他範圍的變更，在跨範圍審查補上受影響的原文，或將所需原文列為同一[具名問題](#規劃證據與補充來源)後重查；補送檔案不會移動該範圍負責的 diff。對已修改檔案的既存建議，用 `git show BASE_SHA:PATH` 與 `git show TREE_SHA:PATH` 核對兩版引文。引文相同仍須比對變更前後的行為，才能決定是否另案處理。
+引文失驗時，先確認該批收到引文原文及所引用的 Git 差異標頭（含檔案模式變更）。可用原審查工具版本、Git 版本與選項呼叫 [`prepare_review`](../tooling/review_docs.py)，核對 `plan_hash` 與日誌一致，再用 [`batch_content(批號 − 1)`](../tooling/review_plan.py) 查看該批證據。[裁決格式與核對規則](../tooling/review_docs.py)見 `SCHEMA`、`_cited_change`。
+跨範圍比對時可補送受影響的原文，或把所需原文列為同一[具名問題](#規劃證據與補充來源)後重查；補件不會更改 diff 歸屬。若已修改檔案被列為既存問題，還須以 `git show BASE_SHA:PATH` 與 `git show TREE_SHA:PATH` 核對兩版都有該引文，再比對行為是否確實未受本次修改影響。
 
 Codex 執行失敗時，先看批次身分、退出碼與錯誤摘要；診斷包含 stderr 尾端及可辨識的
 `error`／`turn.failed` 事件。過長診斷以 `[truncated]` 標示，這只縮短錯誤輸出，
