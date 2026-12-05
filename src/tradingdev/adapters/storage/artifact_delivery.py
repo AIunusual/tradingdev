@@ -15,12 +15,29 @@ if TYPE_CHECKING:
 
 MAX_DELIVERY_BYTES = 64 * 1024 * 1024
 
+type MimeType = Literal[
+    "text/html", "text/plain", "application/zip", "application/json"
+]
+_CASE_DELIVERY: dict[str, tuple[str, str, MimeType]] = {
+    "confirmation_cases": (":confirmation_cases", "cases.json", "application/json"),
+    "confirmation_cases_html": (
+        ":confirmation_cases_html",
+        "cases.html",
+        "text/html",
+    ),
+    "confirmation_cases_text": (
+        ":confirmation_cases_text",
+        "cases.txt",
+        "text/plain",
+    ),
+}
+
 
 @dataclass(frozen=True)
 class ArtifactBytes:
     artifact_id: str
     sha256: str
-    mime_type: Literal["text/html", "application/zip", "application/json"]
+    mime_type: MimeType
     filename: str
     content: bytes
 
@@ -41,7 +58,7 @@ def read_delivery_artifact(
     if row is None or row["sha256"] != expected_sha256:
         raise ValueError("Unknown artifact or mismatched saved SHA-256")
     kind = row["artifact_type"]
-    mime_type: Literal["text/html", "application/zip", "application/json"] = "text/html"
+    mime_type: MimeType = "text/html"
     if kind == "execution_confirmation":
         match = re.fullmatch(r"([0-9a-f]{32}):confirmation_html", artifact_id)
         directory, basename, prefix = (
@@ -49,6 +66,10 @@ def read_delivery_artifact(
             "confirmation.html",
             "confirmation",
         )
+    elif kind in _CASE_DELIVERY:
+        pattern, basename, mime_type = _CASE_DELIVERY[kind]
+        match = re.fullmatch(r"([0-9a-f]{32})" + pattern, artifact_id)
+        directory, prefix = "execution_plans", "cases"
     elif kind == "research_report_html":
         match = re.fullmatch(r"report:([0-9a-f]{64}):html", artifact_id)
         directory, basename, prefix = "reports", "report.html", "report"
@@ -62,7 +83,8 @@ def read_delivery_artifact(
         mime_type = "application/json"
     else:
         raise ValueError(
-            "Delivery supports confirmation/report HTML, research ZIP and plateau JSON"
+            "Delivery supports confirmation/case HTML, text and JSON, "
+            "research ZIP and plateau JSON"
         )
     if match is None:
         raise ValueError("Invalid reading artifact identity")

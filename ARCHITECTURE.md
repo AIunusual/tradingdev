@@ -195,8 +195,9 @@ StrategyCleanupService 共用 lifecycle lock，僅在明確授權後清理無引
 
 ResearchPreparationService 解析研究需求與已保存的研究說明，固定 manifest。
 ExecutionPlanService 經 PreflightService 在受監督的子程序檢查程式與設定，確認
-程序清理後才發布摘要與 HTML。準備不建立正式 job、不載入真實行情、不訓練或回測；
-合成訊號檢查的適用範圍與未驗證項目隨收據保存。
+程序清理後才發布摘要與 HTML。準備不建立正式 job、不載入真實行情、不訓練，也不執行
+正式或歷史回測；可選合成案例只在固定測資上使用同一套引擎。合成訊號檢查的適用範圍與
+未驗證項目隨收據保存。
 
 模型提供白話規則與參數說明，後端提供有效值、執行假設及檢查證據；兩者共同固定於
 確認文件。助手交付摘要與 HTML 連結，結束回合等待後續明確決策。
@@ -205,6 +206,13 @@ ExecutionPlanService 經 PreflightService 在受監督的子程序檢查程式�
 該文件。文字與 HTML adapters 共用同一份確認文件。
 `submit_execution_decision` 只在同意時提交原計畫；拒絕或修改要求取消計畫。
 修改需重新準備、檢查與確認。最初請求、提問或沉默不構成同意。
+
+`domain.confirmation_cases` 在既有 240 根合成測資上以同一套回測引擎推導有限長度的
+示意案例；可用案例綁定 manifest 與測資身分，不可用案例可沒有測資身分，同一 manifest
+的計畫可共用等效證據。案例存於計畫目錄，由 `get_execution_plan_cases` 唯讀提供，
+查看不改變批准狀態。內容邊界、容量、失效與失敗語意見
+[執行計畫契約](docs/execution_plans.md#execution-plans-and-confirmation-documents)與
+[產物交付契約](docs/run_artifacts.md#reading-artifact-delivery)。
 
 伺服器信任助手如實轉交決策，不能證明人類已閱讀或同意。提交仍檢查期限、來源、
 設定與執行政策，並以 reservation 防止重複啟動。確認不依賴 MCP elicitation；
@@ -265,7 +273,8 @@ PipelineResult；最佳化沒有此 pickle。讀取依保存路徑，不用目�
 也不自動重用以前的回測。格式與查詢入口見[執行產物契約](docs/run_artifacts.md)。
 
 `ArtifactService.read_download` 透過 storage adapter 核對已登錄確認單、報告、
-研究 ZIP 與 `PlateauStore` 登錄之參數平臺 JSON 的固定路徑、雜湊及實際回傳 bytes；
+合成案例的 HTML／文字／JSON、研究 ZIP 與 `PlateauStore` 登錄之參數平臺 JSON
+的固定路徑、雜湊及實際回傳 bytes；
 研究封存附件也共用此讀取驗證。
 MCP 的 `ArtifactDownloads` 負責短效網址、公開路徑設定與 HTTP 回應，簽發與下載
 皆核對檔案，不把簽章或 HTTP 細節放進 domain。完整交付與失敗語意見

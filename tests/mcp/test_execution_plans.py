@@ -330,3 +330,77 @@ def test_removed_presentation_and_missing_evidence_id_fail_before_preparation(
     asyncio.run(check())
     assert not context.preflight.requests
     assert not context.runner.calls
+
+
+def test_optional_cases_are_read_only_and_never_approve(tmp_path: Path) -> None:
+    context = plan_context(tmp_path, with_cases=True)
+
+    async def check() -> None:
+        async with Client(context.server, mode="legacy") as client:
+            prepared = await _call(client, "prepare_backtest", **context.arguments)
+            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+            annotations = tools["get_execution_plan_cases"].annotations
+            assert annotations is not None
+            assert annotations.read_only_hint is True
+            cases = await _call(
+                client, "get_execution_plan_cases", plan_id=prepared["plan_id"]
+            )
+            assert cases["available"] is True
+            assert cases["status"] == "ready"
+            assert cases["case_count"] == len(cases["cases"])
+            assert cases["cases"][0]["behaviors"]
+            assert {item["mime_type"] for item in cases["artifacts"]} == {
+                "text/html",
+                "text/plain",
+                "application/json",
+            }
+            for artifact in cases["artifacts"]:
+                assert (
+                    hashlib.sha256(
+                        Path(artifact["server_path"]).read_bytes()
+                    ).hexdigest()
+                    == artifact["sha256"]
+                )
+            retained = await _call(
+                client, "get_execution_plan", plan_id=prepared["plan_id"]
+            )
+            assert retained["status"] == "ready"
+            assert retained["cases"]["available"] is True
+            assert context.runner.calls == []
+            assert context.service.jobs.list_all_jobs() == []
+
+    asyncio.run(check())
+
+
+def test_unavailable_cases_report_a_reason_without_blocking(tmp_path: Path) -> None:
+    context = plan_context(tmp_path)
+
+    async def check() -> None:
+        async with Client(context.server, mode="legacy") as client:
+            prepared = await _call(client, "prepare_backtest", **context.arguments)
+            cases = await _call(
+                client, "get_execution_plan_cases", plan_id=prepared["plan_id"]
+            )
+            assert cases["available"] is False
+            assert cases["reason"] == "synthetic_signals_unavailable"
+            assert cases["cases"] == []
+            assert cases["message"]
+            assert cases["disclaimer"] == "假設示意，非歷史回測、非績效證據。"
+            retained = await _call(
+                client, "get_execution_plan", plan_id=prepared["plan_id"]
+            )
+            assert retained["status"] == "ready"
+
+    asyncio.run(check())
+
+
+def test_cases_for_an_unknown_plan_are_rejected(tmp_path: Path) -> None:
+    context = plan_context(tmp_path)
+
+    async def check() -> None:
+        async with Client(context.server, mode="legacy") as client:
+            result = await _call(client, "get_execution_plan_cases", plan_id="0" * 32)
+            assert result["success"] is False
+            assert result["code"] == "execution_plan_invalid"
+
+    asyncio.run(check())

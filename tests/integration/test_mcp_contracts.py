@@ -25,6 +25,7 @@ _READ_ONLY_TOOLS = {
     "list_strategies",
     "get_strategy",
     "get_execution_plan",
+    "get_execution_plan_cases",
     "list_available_data",
     "list_data_sources",
     "inspect_dataset",

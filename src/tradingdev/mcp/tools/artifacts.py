@@ -49,7 +49,7 @@ def register(
         expected_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")],
         ctx: Context[Any, Any],
     ) -> ArtifactDownload | ErrorResponse:
-        """Get an HTTP URL for confirmation/report HTML, research ZIP or plateau JSON.
+        """Get an HTTP URL for confirmation/report/case HTML, text, ZIP or JSON.
 
         Use the producer's artifact ID/hash (or get_artifact metadata). Verifies
         registered bytes at issuance and each GET; at most 64 MiB. Never reruns.

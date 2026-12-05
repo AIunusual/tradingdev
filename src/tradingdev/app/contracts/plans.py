@@ -26,6 +26,27 @@ class ConfirmationArtifact(ContractModel):
     mime_type: Literal["text/html"] = "text/html"
 
 
+class CaseArtifact(ContractModel):
+    """One bounded synthetic-case deliverable for offline reading."""
+
+    artifact_id: str
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    server_path: str = Field(
+        description="Server-local path; requires confirmed client file access."
+    )
+    mime_type: Literal["text/html", "text/plain", "application/json"]
+
+
+class CaseSummary(ContractModel):
+    """Availability and deliverables of optional synthetic cases, never approval."""
+
+    available: bool
+    reason: str | None = None
+    message: str
+    case_count: int = Field(default=0, ge=0)
+    artifacts: list[CaseArtifact] = Field(default_factory=list)
+
+
 class PlanResponse(ContractModel):
     success: Literal[True] = True
     plan_id: str
@@ -35,6 +56,7 @@ class PlanResponse(ContractModel):
     confirmation_summary: str
     confirmation_artifact: ConfirmationArtifact
     preflight: ProgramReceipt
+    cases: CaseSummary | None = None
     job_id: str | None = None
     error: str | None = None
 
@@ -52,3 +74,32 @@ class PlanStarted(ContractModel):
     job_id: str
     manifest_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     message: str
+
+
+class CaseWindow(ContractModel):
+    """One saved case window; rows stay in the offline deliverable."""
+
+    case_id: str
+    label: str
+    window_start_index: int = Field(ge=0)
+    bar_count: int = Field(ge=1)
+    behaviors: list[str]
+    untriggered: list[str]
+
+
+class CaseResponse(ContractModel):
+    """Read-only optional case view; it never changes the plan's state."""
+
+    success: Literal[True] = True
+    plan_id: str
+    manifest_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    status: PlanState
+    available: bool
+    reason: str | None = None
+    message: str
+    algorithm_version: str | None = None
+    stale: bool = False
+    disclaimer: str
+    case_count: int = Field(default=0, ge=0)
+    cases: list[CaseWindow] = Field(default_factory=list)
+    artifacts: list[CaseArtifact] = Field(default_factory=list)
