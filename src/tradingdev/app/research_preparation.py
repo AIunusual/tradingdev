@@ -35,8 +35,9 @@ from tradingdev.domain.strategies.schemas import StrategyMetadata
 from tradingdev.shared.utils.config import load_config
 
 if TYPE_CHECKING:
+    import pandas as pd
+
     from tradingdev.adapters.execution.strategy_factory import StrategyFactory
-    from tradingdev.app.backtest_service import CheckedExecution
     from tradingdev.app.data_service import DataService
     from tradingdev.app.strategy_service import StrategyService
     from tradingdev.domain.confirmation_cases import CaseEvidence
@@ -63,7 +64,11 @@ class ResearchPreparationService:
         )
 
     def prepare(
-        self, kind: ExecutionKind, request: BacktestInput | OptimizationInput
+        self,
+        kind: ExecutionKind,
+        request: BacktestInput | OptimizationInput,
+        *,
+        build_cases: bool = True,
     ) -> PreparedExecution:
         effective, config_path = self._research_context(kind, request)
         optimization = None
@@ -90,7 +95,12 @@ class ResearchPreparationService:
             checked.manifest,
             config_path,
             checked.synthetic_fixture_rows,
-            case_evidence=self._case_evidence(checked),
+            case_evidence=(
+                self._case_evidence(checked.manifest, checked.case_frame)
+                if build_cases
+                else None
+            ),
+            case_frame=None if build_cases else checked.case_frame,
         )
 
     def prepare_comparison(self, request: ComparisonInput) -> PreparedComparison:
@@ -237,11 +247,16 @@ class ResearchPreparationService:
                 "period or search windows instead of changing the requested period."
             )
 
-    def _case_evidence(self, checked: CheckedExecution) -> CaseEvidence:
+    def build_case_evidence(self, prepared: PreparedExecution) -> CaseEvidence:
+        """Build the optional cases from a receipt-first preparation result."""
+        return self._case_evidence(prepared.manifest, prepared.case_frame)
+
+    def _case_evidence(
+        self, manifest: ExecutionManifest, frame: pd.DataFrame | None
+    ) -> CaseEvidence:
         """Build bounded synthetic cases, or an explicit reason they are unavailable."""
-        manifest = checked.manifest
         if manifest.strategy_execution.kind == "generated":
-            return build_case_evidence(manifest, checked.case_frame)
+            return build_case_evidence(manifest, frame)
         config = manifest.config_for_execution()["strategy"]
         spec = self._strategies.resolve_executable(
             config["id"], config.get("revision_id")

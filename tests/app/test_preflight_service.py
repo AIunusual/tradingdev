@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import json
+import signal
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from tests.integration.execution_fixtures import research_arguments
+from tests.mcp.execution_fixtures import plan_context
 from tests.preflight_fixtures import make_preflight_fixture
 
+import tradingdev.adapters.execution.preflight_worker as worker
 from tradingdev.adapters.execution.preflight_worker import execute_preflight
 from tradingdev.adapters.execution.process_runner import (
     BoundedWorkerError,
@@ -21,8 +25,19 @@ from tradingdev.adapters.storage.filesystem import WorkspacePaths
 from tradingdev.app.backtest_service import BacktestService
 from tradingdev.app.data_service import DataService
 from tradingdev.app.preflight_service import PreflightError, PreflightService
+from tradingdev.app.research_preparation import ResearchPreparationService
+from tradingdev.domain.confirmation_cases import unavailable_case_evidence
 from tradingdev.domain.execution import ExecutionManifest
-from tradingdev.domain.preflight import PreflightReceipt, PreflightRequest
+from tradingdev.domain.preflight import (
+    PreflightPayload,
+    PreflightReceipt,
+    PreflightRequest,
+)
+from tradingdev.domain.strategies.capabilities import (
+    StrategyCapabilities,
+    StrategyExecutionGuidance,
+    StrategyExecutionModeError,
+)
 from tradingdev.domain.validation.walk_forward import WalkForwardValidator
 
 if TYPE_CHECKING:
@@ -305,6 +320,312 @@ def test_parent_cleans_temporary_files_after_verified_worker_cleanup(
         with pytest.raises(PreflightError):
             PreflightService(workspace).prepare(request)
     assert not directory.exists()
+
+
+def test_timeout_after_receipt_checkpoint_keeps_required_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace, request = make_preflight_fixture(tmp_path, monkeypatch)
+    directory = tmp_path / "temporary"
+    directory.mkdir()
+    monkeypatch.setattr(
+        "tradingdev.app.preflight_service.mkdtemp", lambda **_kwargs: str(directory)
+    )
+    payload = execute_preflight(
+        request,
+        source_workspace=workspace,
+        directory=directory,
+        build_cases=False,
+    )
+    manifest = payload.manifest
+    assert isinstance(manifest, ExecutionManifest)
+    checkpoint_payload = payload.model_copy(
+        update={
+            "cases": unavailable_case_evidence(
+                manifest,
+                code="case_evidence_failed",
+                message="選用案例尚未在準備時限內產生。",
+            )
+        }
+    )
+    checkpoint = json.dumps(
+        {"success": True, "result": checkpoint_payload.model_dump(mode="json")}
+    )
+
+    def time_out(
+        _runner: ProcessRunner, module: str, *args: str, timeout_seconds: float
+    ) -> None:
+        Path(args[1]).write_text(checkpoint, encoding="utf-8")
+        raise BoundedWorkerError(
+            "preflight_timeout",
+            "optional cases exceeded the deadline",
+            cleanup_verified=True,
+        )
+
+    monkeypatch.setattr(ProcessRunner, "run_module", time_out)
+    result = PreflightService(workspace).prepare(request)
+    assert isinstance(result.receipt, PreflightReceipt)
+    assert result.cases is not None
+    assert result.cases.available is False
+    assert result.cases.unavailable is not None
+    assert result.cases.unavailable.code == "case_evidence_failed"
+    assert not directory.exists()
+
+
+def test_worker_publishes_receipt_before_optional_cases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace, request = make_preflight_fixture(tmp_path, monkeypatch)
+    request_path = tmp_path / "request.json"
+    result_path = tmp_path / "result.json"
+    request_path.write_text(
+        json.dumps(
+            {
+                "request": request.model_dump(mode="json"),
+                "source_workspace": str(workspace.root),
+            }
+        ),
+        encoding="utf-8",
+    )
+    payload, prepared, preparation = worker._prepare_required(
+        request,
+        source_workspace=workspace,
+        directory=tmp_path / "runtime",
+    )
+    manifest = payload.manifest
+    assert isinstance(manifest, ExecutionManifest)
+    monkeypatch.setattr(
+        worker,
+        "_prepare_required",
+        lambda *_args, **_kwargs: (payload, prepared, preparation),
+    )
+
+    def check_checkpoint(*_args: Any, **_kwargs: Any) -> Any:
+        checkpoint = json.loads(result_path.read_text(encoding="utf-8"))
+        assert checkpoint["success"] is True
+        assert (
+            checkpoint["result"]["cases"]["unavailable"]["code"]
+            == "case_evidence_failed"
+        )
+        return unavailable_case_evidence(
+            manifest,
+            code="case_evidence_failed",
+            message="選用案例在測試中降級。",
+        )
+
+    monkeypatch.setattr(worker, "build_optional_cases", check_checkpoint)
+    monkeypatch.setattr(
+        sys, "argv", ["preflight_worker", str(request_path), str(result_path)]
+    )
+    worker.main()
+    final = json.loads(result_path.read_text(encoding="utf-8"))
+    assert final["result"]["cases"]["unavailable"]["code"] == "case_evidence_failed"
+
+
+def test_bounded_case_budget_requires_a_positive_deadline() -> None:
+    with (
+        pytest.raises(ValueError, match="finite and positive"),
+        worker._bounded_case_budget(0),
+    ):
+        pass
+
+
+def test_bounded_case_budget_restores_an_existing_timer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[Any, ...]] = []
+
+    def fake_setitimer(*args: Any) -> tuple[float, float]:
+        calls.append(args)
+        return (2.0, 0.0) if len(calls) == 1 else (0.0, 0.0)
+
+    monkeypatch.setattr(signal, "setitimer", fake_setitimer)
+    with worker._bounded_case_budget(0.01):
+        pass
+    assert calls[-1][1:] == (2.0, 0.0)
+
+
+def test_optional_case_exception_becomes_unavailable_evidence(
+    tmp_path: Path,
+) -> None:
+    context = plan_context(tmp_path)
+    prepared = context.preflight.prepared
+
+    class BrokenPreparation(ResearchPreparationService):
+        def __init__(self) -> None:
+            pass
+
+        def build_case_evidence(self, _prepared: Any) -> Any:
+            raise RuntimeError("case builder crashed")
+
+    evidence = worker.build_optional_cases(
+        BrokenPreparation(),
+        prepared,
+        budget_seconds=1,
+    )
+    assert evidence.available is False
+    assert evidence.unavailable is not None
+    assert evidence.unavailable.code == "case_evidence_failed"
+    assert "case builder crashed" in evidence.unavailable.message
+
+
+def test_worker_keeps_checkpoint_when_optional_work_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    context = plan_context(tmp_path)
+    prepared = context.preflight.prepared
+    request = PreflightRequest(kind="backtest", arguments={})
+    checked = context.preflight.prepare(request)
+    payload = PreflightPayload(
+        manifest=prepared.manifest,
+        original_config_path=str(prepared.original_config_path),
+        receipt=checked.receipt,
+    )
+    request_path = tmp_path / "request.json"
+    result_path = tmp_path / "result.json"
+    request_path.write_text(
+        json.dumps(
+            {
+                "request": request.model_dump(mode="json"),
+                "source_workspace": str(tmp_path),
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        worker,
+        "_prepare_required",
+        lambda *_args, **_kwargs: (payload, prepared, object()),
+    )
+
+    def fail(*_args: Any, **_kwargs: Any) -> Any:
+        assert result_path.exists()
+        raise RuntimeError("optional build escaped its fallback")
+
+    monkeypatch.setattr(worker, "build_optional_cases", fail)
+    monkeypatch.setattr(
+        sys, "argv", ["preflight_worker", str(request_path), str(result_path)]
+    )
+    worker.main()
+    final = json.loads(result_path.read_text(encoding="utf-8"))
+    assert final["success"] is True
+    assert final["result"]["cases"]["unavailable"]["code"] == "case_evidence_failed"
+
+
+def test_worker_writes_training_guidance_before_any_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    request_path = tmp_path / "request.json"
+    result_path = tmp_path / "result.json"
+    request_path.write_text(
+        json.dumps(
+            {
+                "request": {"kind": "backtest", "arguments": {}},
+                "source_workspace": str(tmp_path),
+            }
+        ),
+        encoding="utf-8",
+    )
+    capabilities = StrategyCapabilities.from_training_requirement("required")
+
+    def reject(*_args: Any, **_kwargs: Any) -> Any:
+        raise StrategyExecutionModeError("sample_strategy", capabilities, "backtest")
+
+    monkeypatch.setattr(worker, "_prepare_required", reject)
+    monkeypatch.setattr(
+        sys, "argv", ["preflight_worker", str(request_path), str(result_path)]
+    )
+    worker.main()
+    final = json.loads(result_path.read_text(encoding="utf-8"))
+    assert final["success"] is False
+    assert final["code"] == "strategy_requires_training"
+    assert final["execution_guidance"]["strategy_id"] == "sample_strategy"
+
+
+def test_worker_response_validation_rejects_invalid_guidance_and_shape(
+    tmp_path: Path,
+) -> None:
+    request = PreflightRequest(kind="backtest", arguments={"strategy_id": "sample"})
+    capabilities = StrategyCapabilities.from_training_requirement("required")
+    guidance = StrategyExecutionGuidance(
+        strategy_id="other", capabilities=capabilities
+    ).model_dump(mode="json")
+    invalid: list[tuple[dict[str, Any], str]] = [
+        ([], "must be an object"),  # type: ignore[list-item]
+        (
+            {
+                "success": False,
+                "code": StrategyExecutionModeError.code,
+                "message": "needs training",
+                "execution_guidance": guidance,
+            },
+            "must match the request",
+        ),
+        (
+            {
+                "success": False,
+                "code": "other_error",
+                "message": "bad",
+                "execution_guidance": guidance,
+            },
+            "requires a strategy training rejection",
+        ),
+    ]
+    for index, (raw, expected) in enumerate(invalid):
+        path = tmp_path / f"result-{index}.json"
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        with pytest.raises(PreflightError, match=expected):
+            PreflightService._read_payload(path, request)
+
+
+def test_worker_response_validation_accepts_matching_guidance(
+    tmp_path: Path,
+) -> None:
+    request = PreflightRequest(kind="backtest", arguments={"strategy_id": "sample"})
+    guidance = StrategyExecutionGuidance(
+        strategy_id="sample",
+        capabilities=StrategyCapabilities.from_training_requirement("required"),
+    ).model_dump(mode="json")
+    path = tmp_path / "result.json"
+    path.write_text(
+        json.dumps(
+            {
+                "success": False,
+                "code": StrategyExecutionModeError.code,
+                "message": "needs training",
+                "execution_guidance": guidance,
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(PreflightError) as caught:
+        PreflightService._read_payload(path, request)
+    assert caught.value.code == StrategyExecutionModeError.code
+    assert caught.value.execution_guidance is not None
+    assert caught.value.execution_guidance.strategy_id == "sample"
+
+
+def test_worker_response_validation_rejects_a_kind_mismatch(
+    tmp_path: Path,
+) -> None:
+    context = plan_context(tmp_path)
+    prepared = context.preflight.prepared
+    request = PreflightRequest(kind="backtest", arguments={})
+    checked = context.preflight.prepare(request)
+    payload = PreflightPayload(
+        manifest=prepared.manifest,
+        original_config_path=str(prepared.original_config_path),
+        receipt=checked.receipt,
+    )
+    path = tmp_path / "result.json"
+    path.write_text(
+        json.dumps({"success": True, "result": payload.model_dump(mode="json")}),
+        encoding="utf-8",
+    )
+    with pytest.raises(PreflightError, match="execution kind must match"):
+        PreflightService._read_payload(
+            path, PreflightRequest(kind="comparison", arguments={})
+        )
 
 
 def test_parent_retains_files_when_worker_cleanup_cannot_be_verified(

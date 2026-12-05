@@ -202,11 +202,18 @@ class ExecutionPlanStore:
                 or not path.is_file()
             ):
                 raise ValueError("Saved synthetic case differs from its registration")
-            content = path.read_bytes()
+            with path.open("rb") as handle:
+                content = handle.read(MAX_CASE_EVIDENCE_BYTES + 1)
             if len(content) > MAX_CASE_EVIDENCE_BYTES:
                 raise ValueError("Saved synthetic case exceeds its size limit")
             if hashlib.sha256(content).hexdigest() != row["sha256"]:
                 raise ValueError("Saved synthetic case has changed")
+            if artifact_type == "confirmation_cases":
+                metadata = row.get("metadata")
+                if isinstance(metadata, str):
+                    metadata = json.loads(metadata)
+                if not isinstance(metadata, dict):
+                    raise ValueError("Saved synthetic case metadata is not an object")
             rows[artifact_type] = row
         if not rows:
             return None

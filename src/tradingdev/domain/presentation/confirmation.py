@@ -590,6 +590,10 @@ _SYNTHETIC_ENGINE_TEXT = (
     "尚未在歷史行情上執行回測引擎；成交路徑只在固定合成資料上驗證，"
     "未驗證歷史缺口、滑價分布與流動性。"
 )
+_SYNTHETIC_UNAVAILABLE_TEXT = (
+    "合成案例的可讀證據不可用；這不代表已取得真實行情、已訓練模型或已執行正式回測。"
+    "成交、成本與停損停利路徑未經歷史資料驗證。"
+)
 
 
 def _preflight_sections(
@@ -650,6 +654,8 @@ def _preflight_sections(
         check: (
             _SYNTHETIC_ENGINE_TEXT
             if check == "backtest_engine" and cases is not None and cases.available
+            else _SYNTHETIC_UNAVAILABLE_TEXT
+            if check == "backtest_engine" and cases is not None
             else text
         )
         for check, text in _NOT_CHECKED_TEXT.items()

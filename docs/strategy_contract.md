@@ -591,8 +591,11 @@ Schema validation cannot establish data-dependent coverage.
 Confirmation preparation checks code and configuration without loading historical
 data, building data-dependent folds, training, or running a formal or historical
 backtest; for eligible generated strategies it attempts case simulation with the
-shared engine on the fixed synthetic frame. Viewing the cases is optional, and
-simulation or rendering failures follow the documented unavailable-case fallback.
+shared engine on the fixed synthetic frame. The receipt is published before
+optional simulation, which has its own bounded duration, so an interrupted case
+build cannot reject a preparation whose required checks already succeeded.
+Viewing the cases is optional, and simulation or rendering failures follow the
+documented unavailable-case fallback.
 The confirmation shows only the selected mode's effective settings. After approval, formal execution
 performs the complete pre-fold audit. Zero horizon is an audit opt-out, not proof
 that labels are safe. The audit checks row-window geometry, not arbitrary feature

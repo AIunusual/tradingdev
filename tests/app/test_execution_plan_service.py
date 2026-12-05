@@ -77,6 +77,31 @@ def _rewrite_payload(
         )
 
 
+def test_cancellation_stays_authoritative_when_case_summary_is_invalid(
+    tmp_path: Path,
+) -> None:
+    context = plan_context(tmp_path, with_cases=True)
+    prepared = _prepare(context)
+    with context.service.jobs.store.connection() as conn:
+        conn.execute(
+            "UPDATE artifacts SET metadata=? WHERE artifact_id=?",
+            (
+                json.dumps(["not", "an", "object"]),
+                f"{prepared.plan_id}:confirmation_cases",
+            ),
+        )
+    cancelled = context.service.cancel(prepared.plan_id)
+    assert isinstance(cancelled, PlanResponse), cancelled
+    assert cancelled.status == "cancelled"
+    assert cancelled.cases is not None
+    assert cancelled.cases.reason == "case_integrity_failed"
+    again = context.service.get(prepared.plan_id)
+    assert isinstance(again, PlanResponse), again
+    assert again.status == "cancelled"
+    assert again.cases is not None
+    assert again.cases.reason == "case_integrity_failed"
+
+
 def test_cancellation_invalidates_an_open_challenge(tmp_path: Path) -> None:
     context = plan_context(tmp_path)
     prepared = _prepare(context)

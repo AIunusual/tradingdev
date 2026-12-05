@@ -481,21 +481,34 @@ class ExecutionPlanService:
         )
 
     def _case_summary(self, plan_id: str) -> CaseSummary | None:
-        rows = self.plans.case_artifact_rows(plan_id)
-        if rows is None:
-            return None
-        metadata = rows["confirmation_cases"].get("metadata")
-        if isinstance(metadata, str):
-            metadata = json.loads(metadata)
-        if not isinstance(metadata, dict):
-            raise ValueError("Saved synthetic case metadata is not an object")
-        return CaseSummary(
-            available=bool(metadata.get("available")),
-            reason=metadata.get("reason"),
-            message=str(metadata.get("message") or ""),
-            case_count=int(metadata.get("case_count") or 0),
-            artifacts=self._case_artifacts(rows),
-        )
+        """Summarize optional case state without changing the plan result.
+
+        Case integrity is reported inside the summary so cancellation, lookup
+        and a relayed decision keep their authoritative plan response. The
+        dedicated get_cases path still rejects damaged evidence.
+        """
+        try:
+            rows = self.plans.case_artifact_rows(plan_id)
+            if rows is None:
+                return None
+            metadata = rows["confirmation_cases"].get("metadata")
+            if isinstance(metadata, str):
+                metadata = json.loads(metadata)
+            if not isinstance(metadata, dict):
+                raise ValueError("Saved synthetic case metadata is not an object")
+            return CaseSummary(
+                available=bool(metadata.get("available")),
+                reason=metadata.get("reason"),
+                message=str(metadata.get("message") or ""),
+                case_count=int(metadata.get("case_count") or 0),
+                artifacts=self._case_artifacts(rows),
+            )
+        except (LookupError, OSError, ValueError, TypeError, sqlite3.Error) as exc:
+            return CaseSummary(
+                available=False,
+                reason="case_integrity_failed",
+                message=f"合成案例資料無法讀取：{exc}"[:600],
+            )
 
     @staticmethod
     def _case_artifacts(rows: dict[str, dict[str, Any]]) -> list[CaseArtifact]:
