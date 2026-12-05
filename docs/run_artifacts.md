@@ -1033,10 +1033,14 @@ or evidence that cannot be verified. See
 [optimization selection evidence](performance_artifacts.md#optimization-selection-evidence)
 for publication and historical verification rules.
 
-Trial dependence and manual searches across runs remain unknown. Raw attempts
-count tried grid positions, including completed trials whose objective is
-undefined. Training-trial Sharpe values characterize the training search.
-They cannot establish a deflated Sharpe for the selected test returns.
+Trial dependence is not estimated by this page. The single-run statistics
+analysis estimates it for the selected training scope from the same verified
+grid, and refuses test returns, other training scopes and non-Sharpe
+objectives; the page itself still does not compute a deflated Sharpe. Raw
+attempts count tried grid positions, including completed trials whose
+objective is undefined. Training-trial Sharpe values characterize the training
+search. Manual searches across runs and unrecorded trials remain outside the
+population.
 
 The trading `conditions` describe the run's submitted manifest and remain the same
 for all scopes of that run. They are not a fold's observed dates: use the scope's

@@ -238,7 +238,11 @@ def register_statistics(mcp: MCPServer, statistics: StatisticsService) -> None:
         """Analyze a saved run's default or specified scope without rerunning it.
 
         Returns a summary, breakeven and available Sharpe inference using frozen
-        settings. Set save_artifact to publish an immutable Markdown analysis.
+        settings. DSR is limited to the selected training scope of one verified
+        complete grid: it reports raw attempts, available trials and the implied
+        independent count separately, and refuses test returns, other training
+        scopes and non-Sharpe objectives. Set save_artifact to publish an
+        immutable Markdown analysis.
         """
         payload = statistics.analyze(run_id, scope, save_artifact=save_artifact)
         if payload.get("success") is False:

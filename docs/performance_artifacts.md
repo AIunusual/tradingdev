@@ -289,6 +289,25 @@ Use `get_selection_evidence` to page saved training trials behind a ranked
 optimization. The [saved-run ranking contract](run_artifacts.md#ranking-saved-run-scopes)
 describes the required reference, continuation and interpretation limits.
 
+The statistics analysis builds its deflated-Sharpe population from the same
+verified record, not from a ranking page. It re-verifies the manifest grid,
+requires the complete set of `trial/<index>/train` scopes, and binds the
+parameter axes, objective, direction, selected training scope, planned,
+attempted and completed counts into a `grid_digest`, with the analysis source
+hash and manifest hash stored beside it. Each trial must supply a finite Sharpe
+and an aligned daily excess-return series on the frozen execution basis: mode,
+capital, fees, slippage, frequency, annualisation, risk-free rate,
+`return_std_ddof` and the observation grid. The equal-weighted average
+off-diagonal correlation gives the paper's implied independent trial count
+(`N = rho + (1 - rho) M`, Bailey and López de Prado 2014, Appendix A.3).
+Recorded attempts, trials with a finite Sharpe, comparable trials and the
+implied count are reported separately. A trial that is missing, constant,
+unaligned or otherwise not comparable keeps its reason and count in
+`excluded_trials` and makes the DSR unavailable; the search size is never
+inferred from the page or `top_k`. See the
+[single-run statistics contract](statistics_analysis.md#有效獨立試驗數與-dsr-母體)
+for the refusal reasons, computation bounds and measured calibration.
+
 ## Benchmarks
 
 New backtest and walk-forward artifacts add a `benchmarks` mapping keyed by the

@@ -737,6 +737,9 @@ def test_statistics_output_schema_documents_result_semantics(tmp_path: Path) -> 
         "psr result keys",
         "dsr result keys",
         "metric_guidance",
+        "effective_trials",
+        "raw_attempted",
+        "single_complete_grid",
         "correlated trials",
         "selected training scope",
     ):
