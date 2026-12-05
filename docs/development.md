@@ -790,8 +790,8 @@ snapshot 執行完整檢查；成功後由工具保存紀錄。手動要求完�
 可重用紀錄。兩個 scripts 可加 `--timeout-seconds <正整數>` 設定期限，預設 5400 秒；
 PR snapshot 仍使用 PR 命令自己的期限。
 
-PR 與本機候選會重新規劃文件審查。`Reused batch` 列出適用的先前審查與來源 tree，`Submitting` 顯示這次要送審的批數與資料量。
-跨範圍與具名題每次實審。要先試算補件，使用 [`--plan-only`](#規劃證據與補充來源)。實審失敗時，依批次診斷修正後重新執行候選檢查。
+PR 與本機候選會重新規劃文件審查。`Reused batch` 列出適用的先前審查與來源 tree，`Submitting` 顯示本次送審量。審查政策或裁決契約改版會讓舊批次重新送審。
+跨範圍與具名題每次實審。批次沒有問題，或僅有 `Pre-existing suggestion`，皆可通過。工具核對引文與差異位置；認定為既存建議仍須比對變更前後的行為，即使引文所在檔案沒有修改。沿用時不重印先前的建議。發現本次變更造成的不一致，須依引文與差異修正；必要原文不足，須[補件](#規劃證據與補充來源)後重查。[引文核對與日誌分享](#檢查失敗與程序清理)適用於當次審查輸出。
 
 隨後由[候選檢查](../tooling/git/candidates.py) 核對所需測試分流的最新紀錄：
 
@@ -865,24 +865,30 @@ uv run --no-sync python -m tooling.review_docs --repo . --base origin/main --tre
 若超量，移除無關補件，將可分開判斷的問題拆題。各題都需要的完整 diff 或單題必讀原文若仍放不下，須縮小 PR，或先核實模型容量與輸出空間再調整預算。
 可用範圍、容量與期限選項見 `./scripts/check-pr.sh --help`，範圍名稱可用 `uv run --no-sync python -m tooling.review_docs --list-scopes` 查詢。
 
-只跑 snapshot 的候選不執行具名題。若該題是驗收條件，先按原分流檢查候選，再對**同一個** base 與候選 tree 獨立送審：
+明訂的功能驗收條件須逐項核對實測證據，即使具名文件審查通過也一樣。若候選分流只跑 snapshot，而驗收需要具名審查，先按原分流檢查，再對同一個 base 與候選 tree 獨立送審。
 
 ```bash
 uv run --no-sync python -m tooling.review_docs --repo /path/to/candidate-repo \
   --base BASE_SHA --tree TREE_SHA --review-question "$review_question"
 ```
 
-`--repo` 必須持有該次的 Git 物件；若需重建候選，先核對重建的 tree 與檢查輸出相同。主線或 PR head 已變動時，重新檢查最新候選。
-文件審查以 `Documentation review passed.` 確認通過，完整候選另須退出碼 0 及 `PR checks passed` 或 `Candidate checks passed`。
+`--repo` 須持有受查版本的 Git 物件。PR 檢查在暫存倉庫執行，必要時從目標 remote fetch 主支與 `refs/pull/PR編號/head`，核對兩個提交。已有原提交時，以本機倉庫絕對路徑及 Base、Head SHA 呼叫 [`merge_candidate`](../tooling/git/candidates.py)，在 `with` 區塊內核對 `candidate.tree` 與日誌的 Tree 相同，並用 `candidate.repository` 查證。取不到原提交就檢查最新候選；新結果只適用於該版本。[主線更新補驗](#檢查期間的主線更新)後，原審查引文對應開頭那組 Base／Head／Tree，最新候選的驗收與合併則使用最終那組。
+實際文件審查須以退出碼 0 結束，且結尾顯示 `Documentation review passed.`；完整候選須確認退出碼 0，並在最終成功摘要中看到 `PR checks passed` 或 `Candidate checks passed`。`--plan-only` 與 `--list-scopes` 只輸出計畫或範圍。
 
 維護審查工具時，[來源選取](../tooling/review_scope.py)的 `source_context_for_path` 可查路徑所需原文，
 [批次規劃](../tooling/review_plan.py)的 `build_review_plan` 與 `ReviewPlan.verify` 可查分配方式與完整性檢查。
 
 ### 檢查失敗與程序清理
 
+引文失驗時，該批可能還有未列出的發現，下次須重審所有批次。若只是有效裁決指出文件有誤，其他已通過的範圍批次仍可沿用。診斷會列出查無的引文或標頭，格式錯誤可能只有錯誤類別。若要查證：
+
+1. PR 使用失敗日誌的 Base、Head、Tree。本機 `gate full` 只在成功時列出版本，可在執行前用 `git rev-parse --verify REF^{commit}` 記下 `--base` 與 `--head`（預設 HEAD）。
+2. [重建候選](#規劃證據與補充來源)後，在 `with` 區塊內用原工具版本與選項呼叫 [`prepare_review(..., repo=candidate.repository)`](../tooling/review_docs.py)。核對 `plan_hash`，用 [`batch_content(批號 − 1)`](../tooling/review_plan.py) 查當批原文及差異。引用區塊標頭取到第二個 `@@`，檔案模式變更取模式標頭。既存建議的引文須在兩版同一路徑可查證。於同一區塊用 `git -C REPO show BASE_SHA:PATH` 與 `git -C REPO show TREE_SHA:PATH` 核對，`REPO` 取 `candidate.repository`。檔案已改名時，可另引兩版皆有的相關原文。
+3. 缺原文時，向含該 diff 的批次[補件或指定具名問題](#規劃證據與補充來源)，核對新計畫後重查。原次已輸出的發現須查保存的日誌；清理後可重建原送審證據，再以獨立命令取得新裁決。[裁決契約](../tooling/review_docs.py)的 `SCHEMA`、`BASELINE_QUESTION_SCHEMA` 分別定義一般及可轉交具名題的回覆，由 `_validate_verdict` 與 `_cited_change` 核對。
+
 Codex 執行失敗時，先看批次身分、退出碼與錯誤摘要；診斷包含 stderr 尾端及可辨識的
 `error`／`turn.failed` 事件。過長診斷以 `[truncated]` 標示，這只縮短錯誤輸出，
-不裁減審查證據。日誌可能包含服務回傳的敏感內容，分享前須檢查；工具不會自動發布。
+不裁減審查證據。成功與失敗日誌都可能包含 Git 原文或服務回傳的敏感內容，分享前須檢查；工具不會自動發布。
 執行失敗或無效的審查回覆都不算通過，須排除原因後重查。
 
 退出碼 `86` 表示程序清理未確認，整體檢查失敗。保留該次 stdout 的階段標記及完整 stderr，核對各層清理事件與保留路徑。原始日誌不足時，失敗階段仍未確認。重查的[紀錄核對](#測試證據與文件修正)只說明哪些證據當時可沿用。確認程序停止後才能清理。解析 JSON 診斷時，查看

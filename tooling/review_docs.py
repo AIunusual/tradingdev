@@ -6,6 +6,7 @@ import argparse
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import time
@@ -65,9 +66,27 @@ SCHEMA: dict[str, Any] = {
                 "type": "object",
                 "properties": {
                     "file": {"type": "string"},
+                    "kind": {
+                        "enum": ["regression", "pre_existing", "missing_evidence"],
+                        "type": "string",
+                    },
                     "explanation": {"type": "string"},
+                    "citation": {
+                        "anyOf": [
+                            {"type": "null"},
+                            {
+                                "type": "object",
+                                "properties": {
+                                    key: {"type": "string"}
+                                    for key in ("quote", "change_path", "hunk")
+                                },
+                                "required": ["quote", "change_path", "hunk"],
+                                "additionalProperties": False,
+                            },
+                        ]
+                    },
                 },
-                "required": ["file", "explanation"],
+                "required": ["file", "kind", "explanation", "citation"],
                 "additionalProperties": False,
             },
         },
@@ -315,8 +334,68 @@ def _run(
         )
 
 
+def _cited_change(
+    finding: dict[str, Any], batch: dict[str, Any], sources: dict[str, tuple[str, str]]
+) -> str:
+    citation = finding["citation"]
+    if not isinstance(citation, dict) or set(citation) != {
+        "quote",
+        "change_path",
+        "hunk",
+    }:
+        raise ReviewError("Codex returned a malformed documentation citation.")
+    if any(
+        not isinstance(v, str) or not v.strip() or "\n" in v for v in citation.values()
+    ):
+        raise ReviewError("Codex returned a malformed documentation citation.")
+    path, quote = finding["file"], citation["quote"]
+    change_path, hunk = citation["change_path"], citation["hunk"]
+    diff = batch["path_diffs"].get(change_path, "")
+    headers = re.findall(r"^(@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@)", diff, re.MULTILINE)
+    headers.extend(
+        re.findall(
+            r"^(?:old|new|new file|deleted file) mode [0-7]+$", diff, re.MULTILINE
+        )
+    )
+    if hunk not in headers:
+        raise ReviewError(
+            f"Missing cited Git change in this batch: {change_path} {hunk}"
+        )
+    originals = [
+        batch["candidate_files"].get(path, ""),
+        batch["base_source_files"].get(path, ""),
+        *(
+            section["text"]
+            for section in batch["document_sections"]
+            if section["path"] == path
+        ),
+    ]
+    # Diff context and edit lines are originals; headers and inventories are not.
+    in_hunk = False
+    for line in batch["path_diffs"].get(path, "").split("\n"):
+        if line.startswith("diff --git "):
+            in_hunk = False
+        elif line.startswith("@@ "):
+            in_hunk = True
+        elif in_hunk and line.startswith((" ", "+", "-")):
+            originals.append(line[1:])
+    if not any(quote in text for text in originals):
+        raise ReviewError(f"Missing quoted passage in this batch: {path}: {quote}")
+    if finding["kind"] == "pre_existing" and path in batch["changed_paths"]:
+        original = sources.get(path)
+        if original is None or not all(quote in text for text in original):
+            raise ReviewError(
+                f"Pre-existing passage unverified in both versions: {path}: {quote}"
+            )
+    return f'{path}: "{quote}" [{change_path} {hunk}] {finding["explanation"]}'
+
+
 def _validate_verdict(
-    raw: str, allowed_questions: frozenset[str] = frozenset()
+    raw: str,
+    allowed_questions: frozenset[str] = frozenset(),
+    *,
+    batch: dict[str, Any] | None = None,
+    sources: dict[str, tuple[str, str]] | None = None,
 ) -> frozenset[str]:
     verdict = load_review_json(raw, duplicate_error=ReviewError)
     fields = (
@@ -327,14 +406,31 @@ def _validate_verdict(
     findings = verdict["findings"]
     if not isinstance(findings, list):
         raise ReviewError("Codex returned a malformed documentation verdict.")
+    blockers = []
+    advisories: list[str] = []
     for finding in findings:
         if (
             not isinstance(finding, dict)
-            or set(finding) != {"file", "explanation"}
+            or set(finding) != {"kind", "file", "explanation", "citation"}
             or not all(
-                isinstance(value, str) and value.strip() for value in finding.values()
+                isinstance(finding[k], str) and finding[k].strip()
+                for k in ("kind", "file", "explanation")
             )
         ):
+            raise ReviewError("Codex returned a malformed documentation finding.")
+        kind = finding["kind"]
+        if kind == "missing_evidence" and finding["citation"] is None:
+            blockers.append(
+                f"Missing evidence {finding['file']}: {finding['explanation']}"
+            )
+        elif (
+            kind in {"regression", "pre_existing"}
+            and batch is not None
+            and sources is not None
+        ):
+            detail = _cited_change(finding, batch, sources)
+            (blockers if kind == "regression" else advisories).append(detail)
+        else:
             raise ReviewError("Codex returned a malformed documentation finding.")
     delegated = verdict.get("delegated_question_ids", [])
     if (
@@ -346,12 +442,16 @@ def _validate_verdict(
         or len(delegated) != len(set(delegated))
     ):
         raise ReviewError("Codex returned malformed documentation question referrals.")
-    if findings:
+    for advice in advisories:
+        assert batch is not None  # A suggestion always has a validated citation.
+        print(
+            f"Pre-existing suggestion (batch {batch['batch']['index']}): {advice}",
+            flush=True,
+        )
+    if blockers:
         raise _DocumentationFindingsError(
             "Documentation needs updates:\n"
-            + "\n".join(
-                f"- {finding['file']}: {finding['explanation']}" for finding in findings
-            )
+            + "\n".join(f"- {item}" for item in blockers)
         )
     return frozenset(delegated)
 
@@ -366,6 +466,7 @@ def prepare_review(
     review_context: tuple[str, ...] = (),
     review_context_for: tuple[tuple[str, str], ...] = (),
     review_questions: tuple[ReviewQuestion, ...] = (),
+    citation_sources: dict[str, tuple[str, str]] | None = None,
     max_prompt_bytes: int | None = None,
     max_total_prompt_bytes: int | None = None,
 ) -> ReviewPlan:
@@ -394,6 +495,7 @@ def prepare_review(
         review_context=review_context,
         review_context_for=review_context_for,
         review_questions=review_questions,
+        citation_sources=citation_sources,
     )
     return build_review_plan(
         evidence,
@@ -448,10 +550,12 @@ def review(
     ):
         raise ReviewError("Review timeout must be finite and positive.")
     with batch_attempt(review_series, receipt_repo or repo or Path.cwd()) as history:
+        sources: dict[str, tuple[str, str]] = {}
         plan = prepare_review(
             base,
             tree,
             repo=repo,
+            citation_sources=sources,
             max_evidence_bytes=max_evidence_bytes,
             review_scopes=review_scopes,
             review_context=review_context,
@@ -460,11 +564,14 @@ def review(
             max_prompt_bytes=max_prompt_bytes,
             max_total_prompt_bytes=max_total_prompt_bytes,
         )
-        _review_plan(plan, timeout_seconds, history)
+        _review_plan(plan, timeout_seconds, history, sources)
 
 
 def _review_plan(
-    plan: ReviewPlan, timeout_seconds: float, history: BatchHistory
+    plan: ReviewPlan,
+    timeout_seconds: float,
+    history: BatchHistory,
+    sources: dict[str, tuple[str, str]],
 ) -> None:
     plan.verify()
     model, effort = reviewer_settings()
@@ -553,6 +660,8 @@ def _review_plan(
             return _validate_verdict(
                 (root / "verdict.json").read_text(encoding="utf-8"),
                 frozenset() if dedicated else questions,
+                batch=plan.batch_content(index),
+                sources=sources,
             )
 
     try:

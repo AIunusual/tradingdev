@@ -53,9 +53,15 @@ class ReviewError(RuntimeError):
     """Documentation review cannot approve incomplete or inconsistent evidence."""
 
 
-def _git(repo: Path, *args: str) -> str:
+def _git(repo: Path, *args: str, literal_paths: bool = True) -> str:
     result = subprocess.run(
-        ["git", "-C", str(repo), "--literal-pathspecs", *args],
+        [
+            "git",
+            "-C",
+            str(repo),
+            "--literal-pathspecs" if literal_paths else "--no-literal-pathspecs",
+            *args,
+        ],
         capture_output=True,
         check=False,
     )
@@ -274,6 +280,7 @@ def build_evidence(
     review_context: tuple[str, ...] = (),
     review_context_for: tuple[tuple[str, str], ...] = (),
     review_questions: tuple[ReviewQuestion, ...] = (),
+    citation_sources: dict[str, tuple[str, str]] | None = None,
 ) -> str:
     """Read candidate blobs, never index or working-tree file contents."""
     try:
@@ -324,7 +331,10 @@ def build_evidence(
     # not hide selected source changes behind a "Binary files differ" marker.
     for path in relevant:
         if path in base_entries:
-            _text_blob(repo, base_tree, path, base_entries[path])
+            before = _text_blob(repo, base_tree, path, base_entries[path])
+            if citation_sources is not None and path in candidate_files:
+                # Retain exact blobs locally for two-version citations only.
+                citation_sources[path] = before, candidate_files[path]
     path_diffs = {
         path: _git(
             repo,
@@ -337,7 +347,10 @@ def build_evidence(
             base_tree,
             candidate_tree,
             "--",
-            path,
+            f":(top,literal){path}",
+            # A file may replace a directory; descendants own separate patches.
+            f":(top,exclude,literal){path}/",
+            literal_paths=False,
         )
         for path in relevant
     }

@@ -115,9 +115,16 @@ def fake_codex(monkeypatch: MonkeyPatch) -> Iterator[Path]:
             "    sys.exit(int(os.environ['REVIEW_FAKE_EXIT']))\n"
             "verdict = {'findings': []}\n"
             "if mode == 'outdated':\n"
-            "    verdict = {'findings': [{'file': 'README.md', "
-            "'explanation': f'Update old behavior to staged behavior. "
-            "Batch {batch}.'}]}\n"
+            "    path, diff = next(iter(evidence['path_diffs'].items()))\n"
+            "    lines = diff.splitlines()\n"
+            "    idx = next(i for i, s in enumerate(lines) if s.startswith('@@ '))\n"
+            "    edits = (s[1:] for s in lines[idx+1:] if s[:1] in ('+', '-'))\n"
+            "    quote = next(s for s in edits if s.strip())\n"
+            "    header = '@@' + lines[idx].split('@@')[1] + '@@'\n"
+            "    citation = {'change_path': path, 'hunk': header, 'quote': quote}\n"
+            "    verdict = {'findings': [{'file': path, 'kind': 'regression', "
+            "'citation': citation, 'explanation': "
+            "f'Update old behavior. Batch {batch}.'}]}\n"
             "if 'delegated_question_ids' in schema['required']:\n"
             "    verdict['delegated_question_ids'] = []\n"
             "overrides = json.loads(os.environ.get('REVIEW_FAKE_VERDICTS', '{}'))\n"
@@ -191,11 +198,275 @@ def test_baseline_referrals_must_be_complete_and_name_distinct_planned_questions
 
 def test_referral_does_not_clear_a_substantive_baseline_finding() -> None:
     verdict = {
-        "findings": [{"file": "README.md", "explanation": "The default changed."}],
+        "findings": [
+            {
+                "file": "src/defaults.py",
+                "kind": "missing_evidence",
+                "citation": None,
+                "explanation": "The default changed; the defining module is needed.",
+            }
+        ],
         "delegated_question_ids": ["storage"],
     }
     with pytest.raises(review_docs.ReviewError, match="The default changed"):
         review_docs._validate_verdict(json.dumps(verdict), frozenset({"storage"}))
+
+
+def test_fixed_candidate_separates_existing_advice_from_changed_reader_contract(
+    repository: tuple[Path, str, str],
+    fake_codex: Path,
+    monkeypatch: MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo, _, _ = repository
+    doc = repo / "README.md"
+    doc.write_text(
+        "# Results\nThe analysis hash identifies the payload.\n"
+        "Elapsed time counts UTC calendar days.\n"
+    )
+    source = repo / "src/app.py"
+    source.write_text(
+        "elapsed = last.date() - first.date()\nrate = winners / closed\n"
+        "metric = bundle['metric']\n"
+    )
+    _git(repo, "add", ".")
+    base = _git(repo, "write-tree")
+    # The elapsed-time change leaves the rate denominator alone. The new reading
+    # rule, on the other hand, wrongly makes saved metrics depend on observations.
+    source.write_text(
+        "elapsed = last - first\nrate = winners / closed\nmetric = bundle['metric']\n"
+    )
+    doc.write_text(doc.read_text() + "Every read requires verified observations.\n")
+    _git(repo, "add", ".")
+    tree = _git(repo, "write-tree")
+    plan = review_docs.prepare_review(base, tree, repo=repo)
+    content = plan.batch_content(0)
+    hunk = next(
+        line
+        for line in content["path_diffs"]["src/app.py"].splitlines()
+        if line.startswith("@@")
+    )
+
+    def finding(kind: str, file: str, quote: str, reason: str) -> dict[str, Any]:
+        return {
+            "kind": kind,
+            "file": file,
+            "explanation": reason,
+            "citation": {"change_path": "src/app.py", "hunk": hunk, "quote": quote},
+        }
+
+    advice = [
+        finding(
+            "pre_existing",
+            "README.md",
+            "The analysis hash identifies the payload.",
+            "The hash was independent of elapsed time in both versions.",
+        ),
+        finding(
+            "pre_existing",
+            "src/app.py",
+            "rate = winners / closed",
+            "The denominator is unchanged by the new elapsed-time calculation.",
+        ),
+    ]
+
+    def run(findings: list[dict[str, Any]]) -> None:
+        monkeypatch.setenv(
+            "REVIEW_FAKE_VERDICTS", json.dumps({"1": {"findings": findings}})
+        )
+        review_docs.review(base, tree, repo=repo)
+
+    run(advice)
+    output = capsys.readouterr().out
+    assert "Pre-existing suggestion" in output and "rate = winners / closed" in output
+    assert hunk in output and "src/app.py" in output
+    regression = finding(
+        "regression",
+        "README.md",
+        "Every read requires verified observations.",
+        "A reader can still retrieve saved metrics independently.",
+    )
+    regression["citation"].update(change_path="README.md", hunk="@@ -1,3 +1,4 @@")
+    with pytest.raises(
+        review_docs.ReviewError, match="retrieve saved metrics independently"
+    ):
+        run([*advice, regression])
+    # A changed consumer can invalidate previously unchanged documentation.
+    unchanged = finding(
+        "regression",
+        "README.md",
+        "Elapsed time counts UTC calendar days.",
+        "A one-hour interval on the same date now has nonzero elapsed time.",
+    )
+    with pytest.raises(review_docs.ReviewError, match="one-hour interval"):
+        run([unchanged])
+    with pytest.raises(review_docs.ReviewError, match="unverified in both versions"):
+        run([regression | {"kind": "pre_existing"}])
+    with pytest.raises(review_docs.ReviewError, match="Missing quoted passage"):
+        run(
+            [
+                finding(
+                    "pre_existing",
+                    "README.md",
+                    "invented quotation",
+                    "Already tracked.",
+                )
+            ]
+        )
+    regression["citation"]["hunk"] = "@@ -98 +99 @@"
+    with pytest.raises(review_docs.ReviewError, match="Missing cited Git change"):
+        run([regression])
+
+
+def test_citation_uses_immutable_originals_including_crlf_and_edits(
+    repository: tuple[Path, str, str],
+    monkeypatch: MonkeyPatch,
+) -> None:
+    repo, _, _ = repository
+    _git(repo, "config", "core.autocrlf", "false")
+    _git(repo, "config", "diff.suppressBlankEmpty", "true")
+    doc = repo / "README.md"
+    initial = b"# Results\r\nKept verbatim\r\n" + b"unchanged\r\n" * 16 + b"\n"
+    doc.write_bytes(initial + b"old shared ending\r\n")
+    _git(repo, "add", ".")
+    base = _git(repo, "write-tree")
+    doc.write_bytes(initial + b"new shared ending\r\n")
+    _git(repo, "add", ".")
+    sources: dict[str, tuple[str, str]] = {}
+    plan = review_docs.prepare_review(
+        base, _git(repo, "write-tree"), repo=repo, citation_sources=sources
+    )
+    batch = plan.batch_content(0)
+    path = "README.md"
+    hunk = next(
+        line for line in batch["path_diffs"][path].split("\n") if line.startswith("@@")
+    ).split("@@")[1]
+    assert "Kept verbatim" not in batch["path_diffs"][path]
+
+    def unexpected_process(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("Verifying a prepared citation started a subprocess")
+
+    monkeypatch.setattr(subprocess, "Popen", unexpected_process)
+    for quote in ("Kept verbatim\r", "shared ending\r", "new shared", "old shared"):
+        finding = {
+            "kind": "pre_existing",
+            "file": path,
+            "explanation": "Review the existing description.",
+            "citation": {"quote": quote, "hunk": f"@@{hunk}@@", "change_path": path},
+        }
+        raw = json.dumps({"findings": [finding]})
+        if quote.startswith(("new", "old")):
+            with pytest.raises(
+                review_docs.ReviewError, match="unverified in both versions"
+            ):
+                review_docs._validate_verdict(raw, batch=batch, sources=sources)
+        else:
+            assert not review_docs._validate_verdict(raw, batch=batch, sources=sources)
+
+
+def test_type_change_citations_distinguish_patch_headers_from_source_lines(
+    repository: tuple[Path, str, str],
+) -> None:
+    repo, _, _ = repository
+    path = "src/app.py"
+    changed = repo / path
+    changed.write_text("--- actual source line\n")
+    _git(repo, "add", path)
+    base = _git(repo, "write-tree")
+    changed.unlink()
+    changed.symlink_to("replacement.py")
+    _git(repo, "add", path)
+    plan = review_docs.prepare_review(base, _git(repo, "write-tree"), repo=repo)
+    batch = plan.batch_content(0)
+    for quote in ("-- /dev/null", "++ b/src/app.py", "--- actual source line"):
+        finding = {
+            "kind": "regression",
+            "file": path,
+            "explanation": "Check the quoted change.",
+            "citation": {"quote": quote, "change_path": path, "hunk": "@@ -1 +0,0 @@"},
+        }
+        if quote == "--- actual source line":
+            assert quote in review_docs._cited_change(finding, batch, {})
+        else:
+            with pytest.raises(review_docs.ReviewError, match="Missing quoted passage"):
+                review_docs._cited_change(finding, batch, {})
+
+
+def test_replacing_directory_with_file_keeps_each_paths_own_evidence(
+    repository: tuple[Path, str, str],
+) -> None:
+    repo, _, _ = repository
+    parent = repo / "src/widget.py"
+    parent.mkdir()
+    child = parent / "nested.py"
+    child.write_text("new_label = True\n")
+    _git(repo, "add", ".")
+    base = _git(repo, "write-tree")
+    child.unlink()
+    parent.rmdir()
+    parent.write_text("new_label = True\n")
+    _git(repo, "add", "-A")
+    sources: dict[str, tuple[str, str]] = {}
+    plan = review_docs.prepare_review(
+        base, _git(repo, "write-tree"), repo=repo, citation_sources=sources
+    )
+    path = "src/widget.py"
+    batch = next(
+        plan.batch_content(i)
+        for i, b in enumerate(plan.manifest["batches"])
+        if path in b["assigned_paths"]
+    )
+    assert "nested.py" not in batch["path_diffs"][path]
+    finding = {
+        "kind": "pre_existing",
+        "file": path,
+        "explanation": "Same contents.",
+        "citation": {
+            "quote": "new_label = True",
+            "change_path": path,
+            "hunk": "@@ -0,0 +1 @@",
+        },
+    }
+    with pytest.raises(review_docs.ReviewError, match="unverified in both versions"):
+        review_docs._validate_verdict(
+            json.dumps({"findings": [finding]}), batch=batch, sources=sources
+        )
+
+
+def test_mode_regression_can_cite_permission_change_alongside_a_text_edit(
+    repository: tuple[Path, str, str],
+) -> None:
+    repo, _, _ = repository
+    script = repo / "check.sh"
+    script.write_text("#!/bin/sh\n# Run checks.\n")
+    (repo / "README.md").write_text("Run ./check.sh for checks.\n")
+    _git(repo, "add", ".")
+    _git(repo, "update-index", "--chmod=+x", "check.sh")
+    base = _git(repo, "write-tree")
+    script.write_text("#!/bin/sh\n# Standard checks.\n")
+    _git(repo, "add", "check.sh")
+    _git(repo, "update-index", "--chmod=-x", "check.sh")
+    plan = review_docs.prepare_review(base, _git(repo, "write-tree"), repo=repo)
+    batch = plan.batch_content(0)
+    assert "@@ " in batch["path_diffs"]["check.sh"]
+    finding = {
+        "kind": "regression",
+        "file": "README.md",
+        "explanation": "Running the command directly now fails.",
+        "citation": {
+            "change_path": "check.sh",
+            "hunk": "new mode 100644",
+            "quote": "./check.sh",
+        },
+    }
+    with pytest.raises(
+        review_docs.ReviewError, match="Running the command directly now fails"
+    ):
+        review_docs._validate_verdict(
+            json.dumps({"findings": [finding]}),
+            batch=batch,
+            sources={},
+        )
 
 
 @pytest.mark.parametrize(
@@ -799,7 +1070,7 @@ def test_evidence_includes_deleted_codex_hook(
 @pytest.mark.parametrize(
     ("mode", "message"),
     [
-        ("outdated", "README.md: Update old behavior"),
+        ("outdated", "Update old behavior"),
         ("malformed", "could not complete"),
         ("extra_field", "malformed documentation verdict"),
         ("missing", "could not complete"),
