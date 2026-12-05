@@ -853,6 +853,18 @@ class TestDeflatedSharpeWithEffectiveTrials:
         assert result.raw_attempted == 500
         assert result.effective_trials == 1.5
 
+    def test_non_finite_per_period_hurdle_raises(self) -> None:
+        # A huge trial dispersion times the expected maximum overflows the
+        # per-period hurdle; the documented refusal is a ValueError.
+        with pytest.raises(ValueError, match="too dispersed"):
+            deflated_sharpe_ratio_with_effective_trials(
+                _selected_returns(),
+                [1e308, -1e308] * 500,
+                periods_per_year=1.0,
+                raw_attempted=1000,
+                effective_trials=1000.0,
+            )
+
     def test_undefined_psr_returns_none(self) -> None:
         assert (
             deflated_sharpe_ratio_with_effective_trials(
