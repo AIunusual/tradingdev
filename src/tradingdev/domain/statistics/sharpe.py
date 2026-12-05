@@ -607,8 +607,9 @@ def deflated_sharpe_ratio_with_effective_trials(
 
     std_annualised = _trial_sharpe_std(trial_sharpes)
     hurdle = _per_period_hurdle(std_annualised, scale, effective, "effective_trials")
-    if hurdle is None:
-        return None
+    # ``effective > 1`` implies at least two trial Sharpes, so the hurdle
+    # cannot be the missing-dispersion ``None`` here.
+    assert hurdle is not None
 
     psr_vs_zero = probabilistic_sharpe_ratio(values)
     dsr = probabilistic_sharpe_ratio(values, benchmark_sr=hurdle)
