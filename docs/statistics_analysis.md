@@ -52,6 +52,11 @@ MCP 用戶端可從工具清單的 `analyze_run_statistics.outputSchema` 查詢�
 | PSR | 以每期 Sharpe 為零作為門檻。機率估計採獨立同分布假設，序列相關會影響判讀。 |
 | DSR | 僅適用於選定訓練範圍的單一完整固定網格與 Sharpe 最大化目標。以 trial 報酬估計有效獨立試驗數，原始、可用與有效計數分開回報；缺 Sharpe、常數、未對齊、缺期與不完整母體保留原因並拒絕。test 範圍、其他 train 範圍、非 Sharpe 目標與無法核驗的 manifest 亦拒絕。平均相關只描述線性相依，區塊相關可能偏保守；iid 報酬假設不變。詳見[有效獨立試驗數與 DSR 母體](#有效獨立試驗數與-dsr-母體)。 |
 
+每日推論要求能形成日觀察值的固定 K 棒頻率，且相鄰時間戳必須相差一根 K 棒。
+交易日曆上的休市也會形成缺口；不填補缺期，也不把缺口前後壓縮為相鄰樣本。
+這項核對適用於選定範圍及 DSR 使用的每個 trial。頻率判定見
+[`daily_observation_unavailable_reason` 與 `bar_duration_ns`](../src/tradingdev/domain/performance/sampling.py)。
+
 ## 有效獨立試驗數與 DSR 母體
 
 DSR 的 `N` 是獨立試驗數，不是嘗試次數。服務對已核驗的單一完整固定網格，使用每個
@@ -90,8 +95,8 @@ manifest 的 execution context 固定）、頻率、年化、無風險利率、`
 
 - 只有選定訓練範圍可計算 DSR；`test` 與其他 `train` 範圍回報
   `not_selected_training_scope`。
-- 選擇目標不是 `sharpe_ratio` 最大化時回報 `objective_not_sharpe`，不把其他目標的
-  選取當成 Sharpe 最大化。
+- 選擇目標不是 `sharpe_ratio` 時回報 `objective_not_sharpe`；目標是 Sharpe 但方向
+  不是最大化時回報 `selection_not_max_sharpe`，不把其他選擇程序當成 Sharpe 最大化。
 - 沒有可核驗的執行 manifest 或完整網格時回報 `search_population_unverifiable`
   或 `search_evidence_incomplete`。
 - 未記錄的跨 run 手動搜尋、部分搜尋與研究者全部嘗試不在母體涵蓋範圍；
@@ -112,11 +117,6 @@ DSR 是機率，不是均勻分布的 p 值；表中的判準是零真實 Sharpe
 完全重複設計退化為 PSR，0.95 超越率接近名目 5%。群組設計的平均相關插值把 4 個
 群組視為約 32 個獨立 trial，因此偏保守而非偏寬鬆；這是已量測的限制，不是通過
 保證。上述數字只涵蓋這些固定設計；不同樣本量、候選數與相關結構須另行量測。
-
-每日推論要求能形成日觀察值的固定 K 棒頻率，且相鄰時間戳必須相差一根 K 棒。
-交易日曆上的休市也會形成缺口；不填補缺期，也不把缺口前後壓縮為相鄰樣本。
-這項核對適用於選定範圍及 DSR 使用的每個 trial。頻率判定見
-[`daily_observation_unavailable_reason` 與 `bar_duration_ns`](../src/tradingdev/domain/performance/sampling.py)。
 
 查詢失敗時，回覆保留請求的 `run_id`、`scope`，並以 `unavailable.next_step` 指出復原方式。找不到 run 時，先核對工作區。MCP 使用者可呼叫 `list_runs` 查找已保存的 run ID；CLI 使用者可向工作區管理者取得 ID，再以 `--run-id` 重試。選到彙總或未知 scope 時，可從 `available_scopes` 改選有觀察值的範圍。若所選 scope 的參數無法與已核驗的執行 manifest 合併，整項查詢回報 `parameters_unavailable`，即使同一 run 另有範圍，清單也可能為空。未宣告 manifest 的舊 run 使用保存的 scope 參數。若已宣告的研究證據未通過核驗，整項查詢回報 `research_evidence_invalid`。出版中斷或證據損壞時，請工作區管理者核對原始紀錄，或改選已核驗的 run。
 
