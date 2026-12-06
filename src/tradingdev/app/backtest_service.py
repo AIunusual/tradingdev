@@ -78,6 +78,15 @@ class CheckedExecution:
 
     manifest: ExecutionManifest
     synthetic_fixture_rows: tuple[int, ...]
+    case_frame: pd.DataFrame | None = None
+
+
+@dataclass(frozen=True)
+class ContractChecks:
+    """Program-check coverage plus the optional exact frame that was checked."""
+
+    rows: tuple[int, ...]
+    case_frame: pd.DataFrame | None = None
 
 
 @dataclass(frozen=True)
@@ -154,6 +163,7 @@ class BacktestService:
         kind: Literal["backtest", "walk_forward", "optimization"],
         optimization: OptimizationSpec | None = None,
         parameters: dict[str, Any] | None = None,
+        capture_case_frame: bool = False,
     ) -> CheckedExecution:
         """Return the same preparation with evidence from completed contract checks."""
         config = deepcopy(raw_config)
@@ -193,10 +203,13 @@ class BacktestService:
             optimization=optimization,
             strategy_execution=strategy_execution,
         )
+        frames: list[pd.DataFrame] = []
         fixture_rows = self.check_execution(
-            manifest.config_for_execution(), strategy_execution
+            manifest.config_for_execution(),
+            strategy_execution,
+            captured_frames=frames if capture_case_frame else None,
         )
-        return CheckedExecution(manifest, fixture_rows)
+        return CheckedExecution(manifest, fixture_rows, frames[0] if frames else None)
 
     @staticmethod
     def _check_validation_settings(
@@ -226,12 +239,37 @@ class BacktestService:
         *,
         parameter_overrides: dict[str, Any] | None = None,
         raise_execution_errors: bool = False,
+        captured_frames: list[pd.DataFrame] | None = None,
     ) -> tuple[int, ...]:
-        """Check generated experiment settings at both fixture depths, read-only."""
+        """Check generated experiment settings at both fixture depths, read-only.
+
+        ``captured_frames`` receives the exact 240-row frame that passed the
+        signal contract, so synthetic cases reuse the checked run instead of
+        executing the strategy a second time.
+        """
+        return self._check_contract(
+            raw_config,
+            execution,
+            parameter_overrides=parameter_overrides,
+            raise_execution_errors=raise_execution_errors,
+            captured_frames=captured_frames,
+        ).rows
+
+    def _check_contract(
+        self,
+        raw_config: dict[str, Any],
+        execution: StrategyExecution,
+        *,
+        parameter_overrides: dict[str, Any] | None = None,
+        raise_execution_errors: bool = False,
+        captured_frames: list[pd.DataFrame] | None = None,
+    ) -> ContractChecks:
+        """Run both contract depths and optionally retain the longer frame."""
         if execution.kind != "generated":
-            return ()
+            return ContractChecks(())
         checker = SignalContractChecker(self._strategy_loader)
         checked_rows: list[int] = []
+        case_frame: pd.DataFrame | None = None
         for fixture_rows in (VALIDATE_FIXTURE_ROWS, DRY_RUN_FIXTURE_ROWS):
             checked = checker.check_config(
                 raw_config,
@@ -239,6 +277,9 @@ class BacktestService:
                 execution=execution,
                 parameter_overrides=parameter_overrides,
                 raise_execution_errors=raise_execution_errors,
+                capture_frame=(
+                    captured_frames is not None and fixture_rows == DRY_RUN_FIXTURE_ROWS
+                ),
             )
             errors = [item for item in checked["diagnostics"] if item.level == "error"]
             if errors:
@@ -252,7 +293,11 @@ class BacktestService:
                     f"{detail}"
                 )
             checked_rows.append(fixture_rows)
-        return tuple(checked_rows)
+            if "checked_frame" in checked:
+                case_frame = checked["checked_frame"]
+        if case_frame is not None and captured_frames is not None:
+            captured_frames.append(case_frame)
+        return ContractChecks(tuple(checked_rows), case_frame)
 
     @staticmethod
     def _execution_config(manifest: ExecutionManifest) -> dict[str, Any]:

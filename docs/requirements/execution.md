@@ -5,7 +5,7 @@
 ## FR-EXEC-001 準備與明確確認
 
 - **需求**：MCP 正式回測、固定比較、walk-forward 及最佳化須先固定設定、研究說明與離線檢查證據，交付白話摘要及完整確認文件，再等待後續明確同意。
-- **驗收**：準備不取得真實行情、不訓練、不執行回測，也不建立正式 job；適用的生成程式檢查使用合成資料；固定比較的每個候選（包含 bundled）均須通過兩組合成 fixture 檢查。最初請求、提問與沉默不是同意；拒絕不啟動，修改須重新準備及確認。直接回測 CLI 命令不採用對話確認，Codex 對話入口仍遵循 MCP 確認流程；獨立 ML 研究不適用此計畫流程。確認單交付：確認單以固定產物身分與雜湊供客戶端取得；HTTP 提供綁定該身分與雜湊的短效閱讀連結；無 HTTP 交付時由客戶端交付完整且經核對的副本，只呈現使用者可讀的閱讀連結，不附上不可存取的伺服器路徑。客戶端無法交付時須明示限制，不宣稱使用者可讀或請其核准未交付文件；讀取與傳輸不啟動工作，也不延長計畫期限。
+- **驗收**：準備不取得真實行情、不訓練、不執行正式或歷史回測，也不建立正式 job；適用的生成程式檢查使用固定合成資料；可選合成案例另外重用已檢查的 240 根測資與同一套回測引擎；固定比較的每個候選（包含 bundled）均須通過兩組合成 fixture 檢查。最初請求、提問與沉默不是同意；拒絕不啟動，修改須重新準備及確認。直接回測 CLI 命令不採用對話確認，Codex 對話入口仍遵循 MCP 確認流程；獨立 ML 研究不適用此計畫流程。確認單交付：確認單以固定產物身分與雜湊供客戶端取得；HTTP 提供綁定該身分與雜湊的短效閱讀連結；無 HTTP 交付時由客戶端交付完整且經核對的副本，只呈現使用者可讀的閱讀連結，不附上不可存取的伺服器路徑。客戶端無法交付時須明示限制，不宣稱使用者可讀或請其核准未交付文件；讀取與傳輸不啟動工作，也不延長計畫期限。
 - **契約**：[執行計畫與確認](../execution_plans.md#execution-plans-and-confirmation-documents)、[研究說明保存與綁定](../run_artifacts.md#research-evidence-records)。
 - **驗證**：[preflight service](../../tests/app/test_preflight_service.py) 檢查離線邊界；[HTTP 確認單傳輸](../../tests/mcp/test_http_execution_confirmation.py) 檢查分頁與完整性；[短效閱讀連結](../../tests/mcp/test_artifact_downloads.py) 檢查實際 HTTP、失效與不啟動工作；[交付證據](../../tests/e2e/test_conversation_user.py) 拒絕不完整副本與失效原始連結；[真實模型確認流程](../../tests/e2e/test_llm_execution_plans.py) 及[遠端交付情境](../../tests/e2e/test_llm_research_delivery.py) 檢查跨回合互動與交付選擇，須另啟模型測試。
 
@@ -50,3 +50,10 @@
 - **驗收**：結果保存成功後才回報完成；執行中工作確認所屬程序清理後才能標為已取消，尚未啟動工作可直接取消。異常與取消不得悄悄變成成功或刪除已保存成果；無法證實停止時明示限制。
 - **契約**：[工作狀態與程序身分](../run_artifacts.md#job-state-and-worker-identity)、[程序控制與清理限制](../../ARCHITECTURE.md#程序控制與清理)。
 - **驗證**：[工作 service](../../tests/app/test_job_service.py)、[真實受監督 worker](../../tests/integration/test_managed_workers.py) 檢查狀態、控制與清理。
+
+## FR-EXEC-008 可選合成案例
+
+- **需求**：確認頁可選擇觀看固定合成 K 棒案例，理解訊號、目標持倉與成交時機；未觀看仍可確認。案例不得取得歷史行情、重跑歷史策略、訓練模型或啟動正式回測，也不得改變計畫的批准狀態。
+- **驗收**：確認頁可選擇觀看固定合成 K 棒案例，理解訊號、目標持倉與成交時機，未觀看仍可確認；查看案例不等於批准，案例不得取得歷史行情、重跑歷史策略、訓練模型或啟動正式回測。案例由該策略在固定測資上的實際訊號推導，如實列出已觸發與未觸發的行為，不得把未觸發的行為說成已出現；UTC、滑價、拒單與訊號／成交時機顯示正確，不得把示意當成績效。不能提供案例時回報明確原因並保留正常確認流程；案例檔案寫入／登錄失敗、不可用說明也無法渲染，或必要程式與訊號契約檢查失敗時，仍照原規則拒絕準備；revision／有效參數或測資變更後，舊案例不得作為新計畫的有效案例，並發修改或過期結果不得覆蓋。HTML 的 K 棒圖須標示訊號與實際成交，連同文字表可離線閱讀、有容量限制，且不隨自動化暫存清理刪除。自然需求驗證須能選擇預覽、正確解讀限制並正常確認。選用案例模擬中斷或 worker 硬時限到期時，已先保存的必要收據仍有效，並以明確的不可用原因繼續確認。詳細機制與邊界見[執行計畫契約](../execution_plans.md#execution-plans-and-confirmation-documents)。
+- **契約**：[執行計畫與確認](../execution_plans.md#execution-plans-and-confirmation-documents)、[閱讀產物交付](../run_artifacts.md#reading-artifact-delivery)。
+- **驗證**：[固定合成情境](../../tests/domain/test_confirmation_cases.py)、[確認頁與計畫狀態](../../tests/app/test_execution_plan_service.py)、[準備時限與收據保存](../../tests/app/test_preflight_service.py)、[MCP 可選入口](../../tests/mcp/test_execution_plans.py)、[交付位元組](../../tests/app/test_artifact_delivery.py)、[離線自然需求流程](../../tests/e2e/test_llm_execution_plans.py)（離線案例不呼叫模型；即時模型案例須另啟）。

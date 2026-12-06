@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -15,9 +16,14 @@ from tradingdev.adapters.presentation.confirmation import (
     render_confirmation_summary,
     render_confirmation_text,
 )
-from tradingdev.adapters.storage.execution_plans import ExecutionPlanStore
+from tradingdev.adapters.presentation.confirmation_cases import render_case_documents
+from tradingdev.adapters.storage.execution_plans import CaseFiles, ExecutionPlanStore
 from tradingdev.adapters.storage.submitted_research import SubmittedResearchStore
 from tradingdev.app.contracts.plans import (
+    CaseArtifact,
+    CaseResponse,
+    CaseSummary,
+    CaseWindow,
     ConfirmationArtifact,
     ExecutionDecision,
     PlanRejected,
@@ -35,6 +41,13 @@ from tradingdev.app.research_evidence_service import ResearchEvidenceService
 from tradingdev.app.strategy_service import StrategyService
 from tradingdev.domain.approved_research import ApprovedResearch
 from tradingdev.domain.comparison import ComparisonManifest
+from tradingdev.domain.confirmation_cases import (
+    CASE_DISCLAIMER,
+    CaseAvailability,
+    CaseEvidence,
+    comparison_case_availability,
+    unavailable_case_evidence,
+)
 from tradingdev.domain.execution_plan import ExecutionPlan
 from tradingdev.domain.preflight import ComparisonPreflightReceipt, PreflightReceipt
 from tradingdev.domain.presentation.comparison_confirmation import (
@@ -56,6 +69,7 @@ from tradingdev.domain.research_evidence import (
 
 if TYPE_CHECKING:
     from tradingdev.adapters.storage.filesystem import WorkspacePaths
+    from tradingdev.domain.execution import ExecutionManifest
     from tradingdev.domain.preflight import PreflightRequest
 
 
@@ -113,6 +127,7 @@ class ExecutionPlanService:
                 manifest, research_evidence
             )
             presentation = research_evidence.research.record.draft.presentation
+            case_files: CaseFiles | None = None
             if isinstance(manifest, ComparisonManifest):
                 if not isinstance(checked.receipt, ComparisonPreflightReceipt):
                     raise ValueError(
@@ -124,8 +139,13 @@ class ExecutionPlanService:
             else:
                 if not isinstance(checked.receipt, PreflightReceipt):
                     raise ValueError("Single execution requires its program receipt")
+                availability, case_files = self._case_documents(manifest, checked.cases)
                 document = build_confirmation_document(
-                    manifest, presentation, checked.receipt, plan_id=plan_id
+                    manifest,
+                    presentation,
+                    checked.receipt,
+                    plan_id=plan_id,
+                    cases=availability,
                 )
             document = enrich_research_confirmation(
                 document, research_evidence.research
@@ -148,7 +168,9 @@ class ExecutionPlanService:
                 {**payload, "plan_hash": ExecutionPlan.digest(payload)}
             )
             text = render_confirmation_text(document)
-            self.plans.publish(plan, text, render_confirmation_html(document))
+            self.plans.publish(
+                plan, text, render_confirmation_html(document), case_files
+            )
             return self.get(plan.plan_id)
         except ResearchEvidenceBindingError as exc:
             return PlanRejected(
@@ -363,6 +385,149 @@ class ExecutionPlanService:
             )
             bind_strategy_revision(config, selected)
 
+    def get_cases(self, plan_id: str) -> CaseResponse | PlanRejected:
+        """Read saved synthetic cases without changing plan state or approval."""
+        try:
+            plan, record = self.plans.get(plan_id)
+            loaded = self.plans.get_cases(plan_id)
+        except (LookupError, OSError, ValueError, sqlite3.Error) as exc:
+            return self._rejected(exc)
+        if loaded is None:
+            if isinstance(plan.manifest, ComparisonManifest):
+                availability = comparison_case_availability()
+                return CaseResponse(
+                    plan_id=plan.plan_id,
+                    manifest_hash=plan.manifest.manifest_hash,
+                    status=record["state"],
+                    available=False,
+                    reason=availability.reason,
+                    message=availability.message,
+                    disclaimer=CASE_DISCLAIMER,
+                )
+            return CaseResponse(
+                plan_id=plan.plan_id,
+                manifest_hash=plan.manifest.manifest_hash,
+                status=record["state"],
+                available=False,
+                reason="cases_not_saved",
+                message="此計畫沒有保存的合成案例；仍可閱讀確認單並繼續確認。",
+                disclaimer=CASE_DISCLAIMER,
+            )
+        evidence, rows = loaded
+        availability = evidence.availability
+        return CaseResponse(
+            plan_id=plan.plan_id,
+            manifest_hash=plan.manifest.manifest_hash,
+            status=record["state"],
+            available=availability.available,
+            reason=availability.reason,
+            message=availability.message,
+            algorithm_version=evidence.binding.algorithm_version,
+            stale=evidence.stale,
+            disclaimer=evidence.disclaimer,
+            case_count=availability.case_count,
+            cases=[
+                CaseWindow(
+                    case_id=case.case_id,
+                    label=case.label,
+                    window_start_index=case.window_start_index,
+                    bar_count=len(case.bars),
+                    behaviors=list(case.behaviors),
+                    untriggered=list(case.untriggered),
+                )
+                for case in evidence.cases
+            ],
+            artifacts=self._case_artifacts(rows),
+        )
+
+    @staticmethod
+    def _case_documents(
+        manifest: ExecutionManifest, cases: CaseEvidence | None
+    ) -> tuple[CaseAvailability, CaseFiles]:
+        """Render bounded cases, degrading to an explicit reason instead of failing."""
+        evidence = (
+            cases
+            if cases is not None
+            else unavailable_case_evidence(
+                manifest,
+                code="synthetic_signals_unavailable",
+                message=(
+                    "這次準備沒有回傳合成訊號，因此不提供案例；"
+                    "仍可閱讀設定與程式檢查結果並繼續確認。"
+                ),
+            )
+        )
+        try:
+            documents = render_case_documents(evidence)
+        except (OSError, ValueError) as exc:
+            evidence = unavailable_case_evidence(
+                manifest,
+                code="case_render_failed",
+                message=(
+                    "合成案例無法產生交付內容，因此不提供；仍可閱讀設定與程式檢查結果"
+                    f"並繼續確認。原因：{exc}"
+                ),
+            )
+            documents = render_case_documents(evidence)
+        availability = evidence.availability
+        return availability, CaseFiles(
+            json_text=documents.json_text,
+            html=documents.html,
+            text=documents.text,
+            available=availability.available,
+            case_count=availability.case_count,
+            reason=availability.reason,
+            message=availability.message,
+        )
+
+    def _case_summary(self, plan_id: str) -> CaseSummary | None:
+        """Summarize optional case state without changing the plan result.
+
+        Case integrity is reported inside the summary so cancellation, lookup
+        and a relayed decision keep their authoritative plan response. The
+        dedicated get_cases path still rejects damaged evidence.
+        """
+        try:
+            rows = self.plans.case_artifact_rows(plan_id)
+            if rows is None:
+                return None
+            metadata = rows["confirmation_cases"].get("metadata")
+            if isinstance(metadata, str):
+                metadata = json.loads(metadata)
+            if not isinstance(metadata, dict):
+                raise ValueError("Saved synthetic case metadata is not an object")
+            return CaseSummary(
+                available=bool(metadata.get("available")),
+                reason=metadata.get("reason"),
+                message=str(metadata.get("message") or ""),
+                case_count=int(metadata.get("case_count") or 0),
+                artifacts=self._case_artifacts(rows),
+            )
+        except (LookupError, OSError, ValueError, TypeError, sqlite3.Error) as exc:
+            return CaseSummary(
+                available=False,
+                reason="case_integrity_failed",
+                message=f"合成案例資料無法讀取：{exc}"[:600],
+            )
+
+    @staticmethod
+    def _case_artifacts(rows: dict[str, dict[str, Any]]) -> list[CaseArtifact]:
+        mime_types = {
+            "confirmation_cases": "application/json",
+            "confirmation_cases_html": "text/html",
+            "confirmation_cases_text": "text/plain",
+        }
+        return [
+            CaseArtifact(
+                artifact_id=str(rows[kind]["artifact_id"]),
+                sha256=str(rows[kind]["sha256"]),
+                server_path=str(rows[kind]["path"]),
+                mime_type=mime_types[kind],
+            )
+            for kind in mime_types
+            if kind in rows
+        ]
+
     def _response(self, plan: ExecutionPlan, record: dict[str, Any]) -> PlanResponse:
         job_id = record.get("job_id")
         if job_id is None and record["state"] in {"submitting", "failed"}:
@@ -389,6 +554,7 @@ class ExecutionPlanService:
                 server_path=html_path,
             ),
             preflight=plan.preflight,
+            cases=self._case_summary(plan.plan_id),
             job_id=job_id,
             error=record.get("error"),
         )

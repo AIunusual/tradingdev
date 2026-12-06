@@ -37,6 +37,24 @@ if TYPE_CHECKING:
             f"research_archives/{'c' * 64}/research.zip",
             "application/zip",
         ),
+        (
+            "confirmation_cases",
+            "d" * 32 + ":confirmation_cases",
+            f"execution_plans/{'d' * 32}/cases.json",
+            "application/json",
+        ),
+        (
+            "confirmation_cases_html",
+            "d" * 32 + ":confirmation_cases_html",
+            f"execution_plans/{'d' * 32}/cases.html",
+            "text/html",
+        ),
+        (
+            "confirmation_cases_text",
+            "d" * 32 + ":confirmation_cases_text",
+            f"execution_plans/{'d' * 32}/cases.txt",
+            "text/plain",
+        ),
     ],
 )
 def test_delivery_returns_exact_registered_bytes(

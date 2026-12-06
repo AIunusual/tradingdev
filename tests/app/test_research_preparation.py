@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -18,11 +19,40 @@ from tradingdev.app.job_store import JobStore
 from tradingdev.app.optimization_service import OptimizationService
 from tradingdev.app.preflight_service import PreflightError
 from tradingdev.app.prepared_execution import PreparedExecution
+from tradingdev.app.research_preparation import ResearchPreparationService
 from tradingdev.domain.execution import ExecutionManifest
 from tradingdev.domain.preflight import PreflightReceipt, PreflightRequest
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+def test_optional_case_deadline_cannot_reject_required_preparation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace, request = make_preflight_fixture(tmp_path, monkeypatch)
+    finished: list[bool] = []
+
+    def slow_cases(
+        _self: ResearchPreparationService, _prepared: PreparedExecution
+    ) -> Any:
+        time.sleep(0.5)
+        finished.append(True)
+        raise AssertionError("optional case work was allowed to finish")
+
+    monkeypatch.setattr(ResearchPreparationService, "build_case_evidence", slow_cases)
+    import tradingdev.adapters.execution.preflight_worker as worker
+
+    monkeypatch.setattr(worker, "CASE_BUDGET_SECONDS", 0.05)
+    payload = execute_preflight(
+        request, source_workspace=workspace, directory=tmp_path / "preflight"
+    )
+    assert finished == []
+    assert isinstance(payload.receipt, PreflightReceipt)
+    assert payload.cases is not None
+    assert payload.cases.available is False
+    assert payload.cases.unavailable is not None
+    assert payload.cases.unavailable.code == "case_evidence_failed"
 
 
 def test_selected_revision_research_and_origin_reach_captured_manifest(

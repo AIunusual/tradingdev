@@ -14,7 +14,12 @@ from tests.research_evidence_fixtures import save_research_evidence
 
 from tradingdev.adapters.execution.preflight_worker import execute_preflight
 from tradingdev.adapters.storage.comparisons import ComparisonStore
-from tradingdev.app.contracts.plans import PlanRejected, PlanResponse, PlanStarted
+from tradingdev.app.contracts.plans import (
+    CaseResponse,
+    PlanRejected,
+    PlanResponse,
+    PlanStarted,
+)
 from tradingdev.app.execution_plan_service import ExecutionPlanService
 from tradingdev.app.preflight_service import PreflightResult, PreflightService
 from tradingdev.app.prepared_execution import PreparedComparison
@@ -72,6 +77,19 @@ def context(
     html = Path(result.confirmation_artifact.server_path).read_text()
     assert "Threshold 0" in html and "Threshold 1" in html
     return service, runner, result
+
+
+def test_comparison_plan_reports_cases_unavailable_without_blocking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, runner, result = context(tmp_path, monkeypatch)
+    cases = service.get_cases(result.plan_id)
+    assert isinstance(cases, CaseResponse)
+    assert cases.available is False
+    assert cases.reason == "comparison_plan"
+    assert "合成案例" in cases.message
+    assert runner.calls == []
+    assert service.jobs.get_job(result.plan_id) is None
 
 
 def test_parallel_approval_launches_one_comparison_with_every_reviewed_candidate(

@@ -17,6 +17,7 @@ from tradingdev.adapters.presentation.confirmation import (
     render_confirmation_text,
 )
 from tradingdev.app.research import SelectedResearchRevision, resolve_research_config
+from tradingdev.domain.confirmation_cases import CaseAvailability
 from tradingdev.domain.data.requirements import DataRequirement
 from tradingdev.domain.data.schemas import DataConfig
 from tradingdev.domain.execution import ExecutionManifest, OptimizationSpec
@@ -919,6 +920,23 @@ def test_even_one_fold_is_not_presented_as_having_been_trained_or_backtested() -
     assert "尚未取得或檢查真實行情" in text
     assert "尚未執行回測引擎" in text
     assert "已試跑的驗證分段" not in text
+
+
+def test_unavailable_case_does_not_claim_the_engine_never_ran() -> None:
+    manifest = _manifest()
+    cases = CaseAvailability(
+        available=False,
+        reason="case_render_failed",
+        message="案例文件渲染失敗，沒有可讀的合成證據。",
+    )
+    document = build_confirmation_document(
+        manifest, _presentation(manifest), _receipt(manifest), cases=cases
+    )
+    text = render_confirmation_text(document)
+    assert "尚未執行回測引擎" not in text
+    assert "合成案例的可讀證據不可用" in text
+    assert "尚未取得或檢查真實行情" in text
+    assert "尚未訓練模型" in text
 
 
 def test_required_training_strategy_discloses_that_signals_are_not_executed() -> None:

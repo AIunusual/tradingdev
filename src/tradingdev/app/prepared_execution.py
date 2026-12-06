@@ -8,8 +8,11 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from pathlib import Path
 
+    import pandas as pd
+
     from tradingdev.domain.approved_research import ApprovedResearch
     from tradingdev.domain.comparison import ComparisonManifest
+    from tradingdev.domain.confirmation_cases import CaseEvidence
     from tradingdev.domain.execution import ExecutionManifest
 
 
@@ -21,6 +24,8 @@ class PreparedExecution:
     original_config_path: Path
     synthetic_fixture_rows: tuple[int, ...] = ()
     research_evidence: ApprovedResearch | None = None
+    case_evidence: CaseEvidence | None = None
+    case_frame: pd.DataFrame | None = None
 
 
 @dataclass(frozen=True)

@@ -7,6 +7,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from tradingdev.domain.backtest.execution_policy import DEFAULT_VOLUME_POSITION_SIZE
+from tradingdev.domain.confirmation_cases import CASE_DISCLAIMER, CaseAvailability
 from tradingdev.domain.data.crawlers.registry import describe_sources
 from tradingdev.domain.execution_assumptions import (
     resolve_execution_assumptions,
@@ -585,6 +586,14 @@ _NOT_CHECKED_TEXT = {
     "training": "尚未訓練模型或執行驗證分段；訓練與訓練後訊號可能在正式執行時失敗。",
     "performance": "尚未計算績效；程式檢查通過不代表策略會獲利。",
 }
+_SYNTHETIC_ENGINE_TEXT = (
+    "尚未在歷史行情上執行回測引擎；成交路徑只在固定合成資料上驗證，"
+    "未驗證歷史缺口、滑價分布與流動性。"
+)
+_SYNTHETIC_UNAVAILABLE_TEXT = (
+    "合成案例的可讀證據不可用；這不代表已取得真實行情、已訓練模型或已執行正式回測。"
+    "成交、成本與停損停利路徑未經歷史資料驗證。"
+)
 
 
 def _preflight_sections(
@@ -592,6 +601,7 @@ def _preflight_sections(
     preflight: PreflightReceipt,
     *,
     comparison_candidate: bool = False,
+    cases: CaseAvailability | None = None,
 ) -> tuple[ConfirmationSection, ConfirmationSection]:
     preflight.verify_manifest(manifest, comparison_candidate=comparison_candidate)
     fields = [
@@ -616,6 +626,18 @@ def _preflight_sections(
                 unit="根 K 線",
             )
         )
+    if cases is not None:
+        fields.append(
+            _field(
+                "合成 K 棒案例",
+                (
+                    f"可選觀看 {cases.case_count} 段（另附離線 HTML 與文字表）"
+                    if cases.available
+                    else "不提供"
+                ),
+                f"{cases.message} {CASE_DISCLAIMER}",
+            )
+        )
     fields.extend(
         _field(_CHECK_NAMES[check], "通過") for check in preflight.checked_paths
     )
@@ -628,7 +650,17 @@ def _preflight_sections(
                 unit="組",
             )
         )
-    limitations = tuple(_NOT_CHECKED_TEXT[check] for check in preflight.not_checked) + (
+    not_checked = {
+        check: (
+            _SYNTHETIC_ENGINE_TEXT
+            if check == "backtest_engine" and cases is not None and cases.available
+            else _SYNTHETIC_UNAVAILABLE_TEXT
+            if check == "backtest_engine" and cases is not None
+            else text
+        )
+        for check, text in _NOT_CHECKED_TEXT.items()
+    }
+    limitations = tuple(not_checked[check] for check in preflight.not_checked) + (
         "程式檢查不保證完整回測成功，也不是程式安全隔離。",
         "策略名稱、摘要與參數解釋由模型提供；參數值、執行設定與程式檢查結果由後端固定。",
         "確認後只執行這個版本。若程式或有效設定需要修改，必須重新檢查並再次確認。",
@@ -731,6 +763,7 @@ def build_confirmation_document(
     *,
     plan_id: str | None = None,
     comparison_candidate: bool = False,
+    cases: CaseAvailability | None = None,
 ) -> ConfirmationDocument:
     """Project effective settings and program evidence into the fixed template."""
     preflight = PreflightReceipt.model_validate(preflight.model_dump(mode="python"))
@@ -803,7 +836,10 @@ def build_confirmation_document(
         ).items()
     ]
     preflight_section, limitations_section = _preflight_sections(
-        manifest, preflight, comparison_candidate=comparison_candidate
+        manifest,
+        preflight,
+        comparison_candidate=comparison_candidate,
+        cases=cases,
     )
     return ConfirmationDocument(
         title=presentation.title,

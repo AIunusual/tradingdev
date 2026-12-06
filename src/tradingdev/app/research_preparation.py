@@ -20,6 +20,10 @@ from tradingdev.app.prepared_execution import PreparedComparison, PreparedExecut
 from tradingdev.app.research import SelectedResearchRevision, resolve_research_config
 from tradingdev.domain.backtest.schemas import BacktestRunConfig
 from tradingdev.domain.comparison import ComparisonCandidate, ComparisonManifest
+from tradingdev.domain.confirmation_cases import (
+    build_case_evidence,
+    unavailable_case_evidence,
+)
 from tradingdev.domain.execution import ExecutionManifest, ManifestError
 from tradingdev.domain.strategies.capabilities import ensure_execution_mode
 from tradingdev.domain.strategies.contract import (
@@ -31,9 +35,12 @@ from tradingdev.domain.strategies.schemas import StrategyMetadata
 from tradingdev.shared.utils.config import load_config
 
 if TYPE_CHECKING:
+    import pandas as pd
+
     from tradingdev.adapters.execution.strategy_factory import StrategyFactory
     from tradingdev.app.data_service import DataService
     from tradingdev.app.strategy_service import StrategyService
+    from tradingdev.domain.confirmation_cases import CaseEvidence
     from tradingdev.domain.execution import ExecutionKind, OptimizationSpec
 
 
@@ -57,7 +64,11 @@ class ResearchPreparationService:
         )
 
     def prepare(
-        self, kind: ExecutionKind, request: BacktestInput | OptimizationInput
+        self,
+        kind: ExecutionKind,
+        request: BacktestInput | OptimizationInput,
+        *,
+        build_cases: bool = True,
     ) -> PreparedExecution:
         effective, config_path = self._research_context(kind, request)
         optimization = None
@@ -76,11 +87,20 @@ class ResearchPreparationService:
             kind=kind,
             parameters=request.parameters,
             optimization=optimization,
+            capture_case_frame=True,
         )
         if optimization is not None:
             validate_optimization_grid(self._loader, checked.manifest, optimization)
         return PreparedExecution(
-            checked.manifest, config_path, checked.synthetic_fixture_rows
+            checked.manifest,
+            config_path,
+            checked.synthetic_fixture_rows,
+            case_evidence=(
+                self._case_evidence(checked.manifest, checked.case_frame)
+                if build_cases
+                else None
+            ),
+            case_frame=None if build_cases else checked.case_frame,
         )
 
     def prepare_comparison(self, request: ComparisonInput) -> PreparedComparison:
@@ -226,3 +246,35 @@ class ResearchPreparationService:
                 "equal test_end at 23:59:59.999999 UTC; explicitly revise the research "
                 "period or search windows instead of changing the requested period."
             )
+
+    def build_case_evidence(self, prepared: PreparedExecution) -> CaseEvidence:
+        """Build the optional cases from a receipt-first preparation result."""
+        return self._case_evidence(prepared.manifest, prepared.case_frame)
+
+    def _case_evidence(
+        self, manifest: ExecutionManifest, frame: pd.DataFrame | None
+    ) -> CaseEvidence:
+        """Build bounded synthetic cases, or an explicit reason they are unavailable."""
+        if manifest.strategy_execution.kind == "generated":
+            return build_case_evidence(manifest, frame)
+        config = manifest.config_for_execution()["strategy"]
+        spec = self._strategies.resolve_executable(
+            config["id"], config.get("revision_id")
+        )
+        if spec.execution_capabilities.training_requirement == "required":
+            return unavailable_case_evidence(
+                manifest,
+                code="training_required",
+                message=(
+                    "此策略須先訓練；確認前不訓練模型，因此不提供合成案例，"
+                    "也不以合成圖代替。仍可閱讀設定與程式檢查結果並繼續確認。"
+                ),
+            )
+        return unavailable_case_evidence(
+            manifest,
+            code="bundled_strategy_not_executed",
+            message=(
+                "內建策略的確認前檢查不執行訊號，因此不提供合成案例；"
+                "仍可閱讀設定與程式檢查結果並繼續確認。"
+            ),
+        )

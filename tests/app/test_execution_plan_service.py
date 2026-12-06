@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -21,7 +22,12 @@ from tests.research_evidence_fixtures import save_research_evidence
 
 from tradingdev.adapters.execution.strategy_factory import StrategyFactory
 from tradingdev.app.contracts.execution_requests import BacktestInput
-from tradingdev.app.contracts.plans import PlanRejected, PlanResponse, PlanStarted
+from tradingdev.app.contracts.plans import (
+    CaseResponse,
+    PlanRejected,
+    PlanResponse,
+    PlanStarted,
+)
 from tradingdev.app.data_service import DataService
 from tradingdev.app.execution_plan_service import (
     ConfirmationChallenge,
@@ -69,6 +75,31 @@ def _rewrite_payload(
             "UPDATE execution_plans SET payload=? WHERE plan_id=?",
             (json.dumps(payload), plan_id),
         )
+
+
+def test_cancellation_stays_authoritative_when_case_summary_is_invalid(
+    tmp_path: Path,
+) -> None:
+    context = plan_context(tmp_path, with_cases=True)
+    prepared = _prepare(context)
+    with context.service.jobs.store.connection() as conn:
+        conn.execute(
+            "UPDATE artifacts SET metadata=? WHERE artifact_id=?",
+            (
+                json.dumps(["not", "an", "object"]),
+                f"{prepared.plan_id}:confirmation_cases",
+            ),
+        )
+    cancelled = context.service.cancel(prepared.plan_id)
+    assert isinstance(cancelled, PlanResponse), cancelled
+    assert cancelled.status == "cancelled"
+    assert cancelled.cases is not None
+    assert cancelled.cases.reason == "case_integrity_failed"
+    again = context.service.get(prepared.plan_id)
+    assert isinstance(again, PlanResponse), again
+    assert again.status == "cancelled"
+    assert again.cases is not None
+    assert again.cases.reason == "case_integrity_failed"
 
 
 def test_cancellation_invalidates_an_open_challenge(tmp_path: Path) -> None:
@@ -612,3 +643,154 @@ def test_changed_execution_policy_blocks_approval_without_rewriting_saved_explan
     assert isinstance(result, PlanRejected)
     assert "policy changed" in result.error
     assert not context.runner.calls
+
+
+def test_viewing_optional_cases_never_changes_plan_state(tmp_path: Path) -> None:
+    context = plan_context(tmp_path, with_cases=True)
+    prepared = _prepare(context)
+    assert prepared.cases is not None and prepared.cases.available
+    assert prepared.cases.case_count >= 1
+    assert {item.mime_type for item in prepared.cases.artifacts} == {
+        "text/html",
+        "text/plain",
+        "application/json",
+    }
+    for artifact in prepared.cases.artifacts:
+        assert (
+            hashlib.sha256(Path(artifact.server_path).read_bytes()).hexdigest()
+            == artifact.sha256
+        )
+    state = (prepared.status, prepared.expires_at)
+    viewed = context.service.get_cases(prepared.plan_id)
+    assert isinstance(viewed, CaseResponse) and viewed.available
+    assert viewed.status == "ready"
+    assert viewed.case_count == prepared.cases.case_count
+    assert viewed.cases[0].behaviors
+    assert context.runner.calls == []
+    assert context.service.jobs.list_all_jobs() == []
+    retained = context.service.get(prepared.plan_id)
+    assert isinstance(retained, PlanResponse)
+    assert (retained.status, retained.expires_at) == state
+
+
+def test_case_summary_accepts_json_string_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    context = plan_context(tmp_path, with_cases=True)
+    prepared = _prepare(context)
+    rows = context.service.plans.case_artifact_rows(prepared.plan_id)
+    assert rows is not None
+    string_rows = {
+        name: (
+            {**row, "metadata": json.dumps(row["metadata"])}
+            if name == "confirmation_cases"
+            else row
+        )
+        for name, row in rows.items()
+    }
+    monkeypatch.setattr(
+        context.service.plans, "case_artifact_rows", lambda _plan_id: string_rows
+    )
+    summary = context.service._case_summary(prepared.plan_id)
+    assert summary is not None
+    assert summary.available is True
+
+
+def test_changed_case_bytes_are_rejected_instead_of_served(tmp_path: Path) -> None:
+    context = plan_context(tmp_path, with_cases=True)
+    prepared = _prepare(context)
+    assert prepared.cases is not None
+    text = next(
+        item for item in prepared.cases.artifacts if item.mime_type == "text/plain"
+    )
+    path = Path(text.server_path)
+    path.write_text(path.read_text(encoding="utf-8") + "tampered\n", encoding="utf-8")
+    result = context.service.get_cases(prepared.plan_id)
+    assert isinstance(result, PlanRejected)
+    assert result.code == "execution_plan_invalid"
+    assert "changed" in result.error
+
+
+def test_unavailable_cases_keep_the_normal_confirmation_flow(tmp_path: Path) -> None:
+    context = plan_context(tmp_path)
+    prepared = _prepare(context)
+    assert prepared.cases is not None
+    assert not prepared.cases.available
+    assert prepared.cases.reason == "synthetic_signals_unavailable"
+    viewed = context.service.get_cases(prepared.plan_id)
+    assert isinstance(viewed, CaseResponse)
+    assert not viewed.available and viewed.cases == []
+    started = context.service.decide(prepared.plan_id, decision="approve")
+    assert isinstance(started, PlanStarted)
+    assert len(context.runner.calls) == 1
+
+
+def test_confirmation_documents_disclose_optional_cases(tmp_path: Path) -> None:
+    context = plan_context(tmp_path, with_cases=True)
+    prepared = _prepare(context)
+    html = Path(prepared.confirmation_artifact.server_path).read_text(encoding="utf-8")
+    text = (
+        Path(prepared.confirmation_artifact.server_path).parent / "confirmation.txt"
+    ).read_text(encoding="utf-8")
+    for document in (html, text):
+        assert "合成 K 棒案例" in document
+        assert "可選觀看" in document
+        assert "假設示意，非歷史回測、非績效證據" in document
+
+
+def test_case_deliverables_live_in_the_plan_directory(tmp_path: Path) -> None:
+    context = plan_context(tmp_path, with_cases=True)
+    prepared = _prepare(context)
+    assert prepared.cases is not None
+    plans_root = context.service.workspace.root / "execution_plans"
+    for artifact in prepared.cases.artifacts:
+        path = Path(artifact.server_path)
+        assert path.is_relative_to(plans_root / prepared.plan_id)
+        assert path.is_file()
+
+
+def test_repeated_case_publication_cannot_overwrite_saved_bytes(
+    tmp_path: Path,
+) -> None:
+    context = plan_context(tmp_path, with_cases=True)
+    prepared = _prepare(context)
+    plan, _record = context.service.plans.get(prepared.plan_id)
+    directory = Path(prepared.confirmation_artifact.server_path).parent
+    saved = {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(directory.glob("cases.*"))
+    }
+    assert saved
+    with pytest.raises(FileExistsError):
+        context.service.plans.publish(plan, "text", "<html></html>", None)
+    after = {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(directory.glob("cases.*"))
+    }
+    assert after == saved
+
+
+def test_case_render_failure_degrades_to_an_explicit_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tradingdev.adapters.presentation.confirmation_cases import (
+        render_case_documents as real_render,
+    )
+
+    calls = {"count": 0}
+
+    def flaky(evidence: Any) -> Any:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise ValueError("rendered cases exceed the delivery limit")
+        return real_render(evidence)
+
+    monkeypatch.setattr(
+        "tradingdev.app.execution_plan_service.render_case_documents", flaky
+    )
+    context = plan_context(tmp_path, with_cases=True)
+    prepared = _prepare(context)
+    assert prepared.cases is not None
+    assert not prepared.cases.available
+    assert prepared.cases.reason == "case_render_failed"
+    assert "delivery limit" in prepared.cases.message

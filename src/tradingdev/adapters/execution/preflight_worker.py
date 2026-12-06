@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import signal
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -25,6 +28,9 @@ from tradingdev.app.prepared_execution import PreparedComparison, PreparedExecut
 from tradingdev.app.research_preparation import ResearchPreparationService
 from tradingdev.app.strategy_service import StrategyNotExecutableError, StrategyService
 from tradingdev.domain.comparison import ComparisonManifest
+from tradingdev.domain.confirmation_cases import (
+    unavailable_case_evidence,
+)
 from tradingdev.domain.execution import ExecutionManifest
 from tradingdev.domain.preflight import (
     ComparisonCandidateReceipt,
@@ -40,16 +46,78 @@ from tradingdev.domain.strategies.capabilities import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from tradingdev.app.prepared_execution import PreparedSubmission
+    from tradingdev.domain.confirmation_cases import CaseEvidence
+
+CASE_BUDGET_SECONDS = 5.0
 
 
-def execute_preflight(
+class _CaseBudgetExpired(BaseException):
+    """Interrupt optional case work without being swallowed by its fallbacks."""
+
+
+@contextmanager
+def _bounded_case_budget(seconds: float) -> Iterator[None]:
+    """Give optional case generation a deadline separate from the worker's."""
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("Case budget must be finite and positive")
+
+    def expire(_signum: int, _frame: object) -> None:
+        raise _CaseBudgetExpired
+
+    previous_handler = signal.signal(signal.SIGALRM, expire)
+    previous_timer = signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0.0)
+        signal.signal(signal.SIGALRM, previous_handler)
+        if previous_timer[0] > 0:
+            signal.setitimer(signal.ITIMER_REAL, *previous_timer)
+
+
+def build_optional_cases(
+    preparation: ResearchPreparationService,
+    prepared: PreparedExecution,
+    *,
+    budget_seconds: float | None = None,
+) -> CaseEvidence:
+    """Bound optional cases; their failure never rejects the required receipt."""
+    budget = CASE_BUDGET_SECONDS if budget_seconds is None else budget_seconds
+    try:
+        with _bounded_case_budget(budget):
+            return preparation.build_case_evidence(prepared)
+    except _CaseBudgetExpired:
+        return unavailable_case_evidence(
+            prepared.manifest,
+            code="case_evidence_failed",
+            message=(
+                f"合成案例建立超過 {budget:g} 秒的選用時間預算，因此不提供案例；"
+                "仍可閱讀設定與程式檢查結果並繼續確認。"
+            ),
+        )
+    except Exception as exc:  # noqa: BLE001 - optional evidence must degrade
+        return unavailable_case_evidence(
+            prepared.manifest,
+            code="case_evidence_failed",
+            message=(
+                "合成案例建立失敗，因此不提供案例；"
+                f"仍可閱讀設定與程式檢查結果並繼續確認。原因：{str(exc)[:200]}"
+            ),
+        )
+
+
+def _prepare_required(
     request: PreflightRequest,
     *,
     source_workspace: WorkspacePaths,
     directory: Path,
-) -> PreflightPayload:
-    """Capture settings and offline evidence without market, engine or fit calls."""
+) -> tuple[
+    PreflightPayload, PreparedExecution | None, ResearchPreparationService | None
+]:
+    """Capture the mandatory receipt before any optional case simulation."""
     started = time.monotonic()
     temporary_workspace = WorkspacePaths(directory / "runtime")
     store = JobStore(workspace=temporary_workspace)
@@ -77,7 +145,7 @@ def execute_preflight(
                 if request.kind == "walk_forward"
                 else BacktestInput.model_validate(request.arguments)
             )
-            prepared = preparation.prepare(request.kind, arguments)
+            prepared = preparation.prepare(request.kind, arguments, build_cases=False)
     except StrategyExecutionModeError:
         raise
     except StrategyNotExecutableError as exc:
@@ -110,7 +178,7 @@ def execute_preflight(
             prepared.manifest.model_dump_json()
         )
         decoded.verify(expected_hash=prepared.manifest.manifest_hash)
-        return PreflightPayload(
+        payload = PreflightPayload(
             manifest=prepared.manifest,
             original_config_path=str(prepared.original_config_path),
             receipt=ComparisonPreflightReceipt(
@@ -119,11 +187,31 @@ def execute_preflight(
                 candidates=children,
             ),
         )
-    return PreflightPayload(
+        return payload, None, None
+    payload = PreflightPayload(
         manifest=prepared.manifest,
         original_config_path=str(prepared.original_config_path),
         receipt=_execution_receipt(prepared, strategies, started),
     )
+    return payload, prepared, preparation
+
+
+def execute_preflight(
+    request: PreflightRequest,
+    *,
+    source_workspace: WorkspacePaths,
+    directory: Path,
+    build_cases: bool = True,
+) -> PreflightPayload:
+    """Capture settings and offline evidence without market, engine or fit calls."""
+    payload, prepared, preparation = _prepare_required(
+        request, source_workspace=source_workspace, directory=directory
+    )
+    if build_cases and prepared is not None and preparation is not None:
+        payload = payload.model_copy(
+            update={"cases": build_optional_cases(preparation, prepared)}
+        )
+    return payload
 
 
 def _execution_receipt(
@@ -177,6 +265,17 @@ def _execution_receipt(
     )
 
 
+def _write_response(path: Path, response: dict[str, Any]) -> None:
+    """Publish each checkpoint atomically so a killed worker leaves valid JSON."""
+    temporary = path.with_name(f"{path.name}.tmp")
+    temporary.write_text(json.dumps(response, allow_nan=False), encoding="utf-8")
+    temporary.replace(path)
+
+
+def _success_response(payload: PreflightPayload) -> dict[str, Any]:
+    return {"success": True, "result": payload.model_dump(mode="json")}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("request_path", type=Path)
@@ -185,17 +284,36 @@ def main() -> None:
     try:
         envelope = json.loads(arguments.request_path.read_text(encoding="utf-8"))
         request = PreflightRequest.model_validate(envelope["request"])
-        result = execute_preflight(
+        payload, prepared, preparation = _prepare_required(
             request,
             source_workspace=WorkspacePaths(Path(envelope["source_workspace"])),
             directory=arguments.request_path.parent,
         )
-        response: dict[str, Any] = {
-            "success": True,
-            "result": result.model_dump(mode="json"),
-        }
+        # The required receipt is durable before optional case work starts.
+        checkpoint = payload
+        if prepared is not None:
+            checkpoint = payload.model_copy(
+                update={
+                    "cases": unavailable_case_evidence(
+                        prepared.manifest,
+                        code="case_evidence_failed",
+                        message=(
+                            "合成案例尚未在準備時限內產生，因此不提供案例；"
+                            "仍可閱讀設定與程式檢查結果並繼續確認。"
+                        ),
+                    )
+                }
+            )
+        _write_response(arguments.result_path, _success_response(checkpoint))
+        if prepared is not None and preparation is not None:
+            payload = payload.model_copy(
+                update={"cases": build_optional_cases(preparation, prepared)}
+            )
+            _write_response(arguments.result_path, _success_response(payload))
     except Exception as error:
-        response = {
+        if arguments.result_path.exists():
+            return  # A completed receipt outranks an optional-case failure.
+        response: dict[str, Any] = {
             "success": False,
             "code": getattr(error, "code", "preflight_failed"),
             "message": str(error),
@@ -209,9 +327,7 @@ def main() -> None:
         )
         if guidance is not None:
             response["execution_guidance"] = guidance.model_dump(mode="json")
-    arguments.result_path.write_text(
-        json.dumps(response, allow_nan=False), encoding="utf-8"
-    )
+        _write_response(arguments.result_path, response)
 
 
 if __name__ == "__main__":

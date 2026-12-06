@@ -43,7 +43,7 @@ result exists. Standard roots are resolved by
 | `.workers/<launch_token>/` | Supervisor startup, readiness, stop request and cleanup acknowledgement; see [worker identity](#job-state-and-worker-identity). |
 | `.workers/<launch_token>/runtime/`, `.strategy-runtime/` | Generated execution ownership records for supervised jobs or direct API sessions; retained only when cleanup is uncertain or a session is active. |
 | `research_evidence/`, `submitted_research/` | Draft explanations and approved job snapshots, described below. |
-| `execution_plans/<plan_id>/` | Saved confirmation text/HTML and approval lock; see [Execution Plans](execution_plans.md). |
+| `execution_plans/<plan_id>/` | Saved confirmation text/HTML, approval lock and optional synthetic-case `cases.json`, `cases.html` and `cases.txt`; see [Execution Plans](execution_plans.md). |
 | `ml_datasets/`, `ml_feature_cache/`, `models/`, `ml_leaderboard/` | Independent [ML stores](ml_research.md#ml-research-artifacts). Under `ml_leaderboard/evaluation_series/`, `artifacts/<artifact_id>/` holds immutable Parquet series and manifests, `protected/` holds permanent cleanup markers, and `.evaluation-series.lock` serializes publication, protection and cleanup; see [Saved pointwise evaluation series](ml_research.md#saved-pointwise-evaluation-series). |
 | `reports/`, `research_archives/`, `feature_requests/` | Derived reports, notebook exports and recorded unsupported requests; see [Reports](reports.md). |
 | `analyses/plateau/` | Immutable saved parameter-grid analysis with its source evidence and fixed paging identity; see [parameter plateau analysis](parameter_plateau.md). |
@@ -178,8 +178,10 @@ creation and child publication share a run-ID submission lock, preventing collis
 between jobs and child runs. Lock files remain for concurrent waiters. Files and
 SQLite are not one transaction; complete verification and recovery rules are in
 [Performance Artifacts](performance_artifacts.md#performance-scopes-and-provenance).
-Artifact metadata differs by producer; resolve ownership through the registered
-artifact's run and the run's `job_id`, not a presumed universal metadata field.
+Artifact metadata differs by producer; resolve run-owned artifacts through the
+registered artifact's run and the run's `job_id`, not a presumed universal
+metadata field. Confirmation-case artifacts have no `run_id`; resolve them through
+the plan identity or the registration's `plan_id`/`plan_hash` metadata.
 
 Draft cleanup scans raw jobs, run references and all stored manifests, including
 orphans and failed/cancelled jobs. Ambiguous history blocks deletion. Lifecycle
@@ -619,6 +621,7 @@ the registered MCP schemas. Tool definitions and response models are maintained 
 | Parameter stability across saved optimization trials or signal candidates | `analyze_parameter_plateau` creates the analysis and `get_parameter_plateau` reads further grid pages. See [source selection and delivery](parameter_plateau.md). |
 | Selected saved observations | `get_run_trades`, `get_run_equity`, `get_run_executions`, `get_run_account_history` |
 | Artifact metadata or original file text | `list_artifacts`, `get_artifact` |
+| Optional synthetic confirmation cases | `get_execution_plan_cases`; availability, read-only behavior and delivery are defined in [Execution Plans](execution_plans.md#execution-plans-and-confirmation-documents) |
 
 ### Discovery Pages
 
@@ -669,8 +672,9 @@ A server-local path is not a public download URL.
 ### Reading Artifact Delivery
 
 `get_artifact_download(artifact_id, expected_sha256)` provides a short-lived HTTP
-URL for registered execution confirmation HTML, research report HTML, research
-archive ZIP and parameter plateau JSON. Obtain the identity/hash from the producer response or `get_artifact`
+URL for registered execution confirmation HTML, optional synthetic-case HTML,
+text and JSON, research report HTML, research archive ZIP and parameter plateau
+JSON. Obtain the identity/hash from the producer response or `get_artifact`
 metadata. The [response schema](../src/tradingdev/app/contracts/research.py)
 defines `ArtifactDownload`; [the tool](../src/tradingdev/mcp/tools/artifacts.py)
 provides the client-visible contract. Other artifacts, including conversation
@@ -697,8 +701,9 @@ return 403; valid capabilities whose artifact is no longer available return 404.
 
 HTML opens inline with an opaque sandbox origin; its CSP permits embedded scripts
 and downloads but blocks network connections, forms and embedding by other pages.
-ZIP and JSON use attachment disposition. Responses use no-store, no-referrer and nosniff
-headers. These browser restrictions are not a sandbox for generated Python.
+ZIP, JSON and plain text use attachment disposition. Responses use no-store,
+no-referrer and nosniff headers. These browser restrictions are not a sandbox for
+generated Python.
 URL issuance returns metadata only to the MCP client, without file bytes in the
 tool response or model context. The subsequent HTTP GET returns the file bytes.
 

@@ -589,8 +589,14 @@ too many blocks or a gap leaving no training rows fail during formal execution.
 Schema validation cannot establish data-dependent coverage.
 
 Confirmation preparation checks code and configuration without loading historical
-data, building data-dependent folds, training or backtesting. The confirmation
-shows only the selected mode's effective settings. After approval, formal execution
+data, building data-dependent folds, training, or running a formal or historical
+backtest; for eligible generated strategies it attempts case simulation with the
+shared engine on the fixed synthetic frame. The receipt is published before
+optional simulation, which has its own bounded duration, so an interrupted case
+build cannot reject a preparation whose required checks already succeeded.
+Viewing the cases is optional, and simulation or rendering failures follow the
+documented unavailable-case fallback.
+The confirmation shows only the selected mode's effective settings. After approval, formal execution
 performs the complete pre-fold audit. Zero horizon is an audit opt-out, not proof
 that labels are safe. The audit checks row-window geometry, not arbitrary feature
 code or independently constructed labels. Declare the actual forward horizon.
@@ -669,8 +675,12 @@ current changes. Bundled strategies are Git-managed with `revision_id: null`.
 
 For formal execution, save research evidence, prepare the requested plan, present
 its summary and complete HTML, then wait for explicit user approval in a later
-turn before submission. Preparation itself executes generated code but does not
-load market history, train or run a backtest. The complete workflow, preflight
+turn before submission. Preparation executes generated code and, for an eligible
+single-execution plan using a generated strategy, runs the shared engine on the
+captured synthetic frame even when cases are never viewed; it does not load
+market history, train, or run a
+formal or historical backtest. Viewing optional cases is separate. The complete
+workflow, preflight
 coverage and failure recovery live in [Execution Plans](execution_plans.md).
 Evidence fields and authoring guidance are available through
 `get_strategy_contract(section="evidence")`; binding and capacity semantics live

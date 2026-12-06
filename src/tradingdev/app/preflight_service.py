@@ -20,6 +20,7 @@ from tradingdev.app.prepared_execution import (
     PreparedSubmission,
 )
 from tradingdev.domain.comparison import ComparisonManifest
+from tradingdev.domain.confirmation_cases import CaseEvidence  # noqa: TC001
 from tradingdev.domain.preflight import (
     ComparisonPreflightReceipt,
     PreflightPayload,
@@ -53,6 +54,7 @@ class PreflightError(RuntimeError):
 class PreflightResult:
     prepared: PreparedSubmission
     receipt: ProgramReceipt
+    cases: CaseEvidence | None = None
 
 
 class PreflightService:
@@ -110,64 +112,19 @@ class PreflightService:
                 )
             except BoundedWorkerError as error:
                 cleanup_verified = error.cleanup_verified
+                if error.code == "preflight_timeout" and cleanup_verified:
+                    # The worker publishes its receipt before optional case work.
+                    # A killed worker can therefore still leave a valid result.
+                    try:
+                        checkpoint = self._read_payload(result_path, request)
+                    except OSError, ValueError, KeyError, PreflightError:
+                        checkpoint = None
+                    if checkpoint is not None:
+                        return self._result(checkpoint, started)
                 suffix = "" if cleanup_verified else f"; retained {directory}"
                 raise PreflightError(error.code, f"{error}{suffix}") from error
-            try:
-                raw = json.loads(result_path.read_text(encoding="utf-8"))
-                if not isinstance(raw, dict):
-                    raise ValueError("Preflight response must be an object")
-                if raw.get("success") is False:
-                    code = str(raw["code"])
-                    raw_guidance = raw.get("execution_guidance")
-                    guidance = None
-                    if code == StrategyExecutionModeError.code:
-                        guidance = StrategyExecutionGuidance.model_validate(
-                            raw_guidance
-                        )
-                        if guidance.strategy_id != request.arguments.get("strategy_id"):
-                            raise ValueError(
-                                "Execution guidance strategy must match the request"
-                            )
-                    elif raw_guidance is not None:
-                        raise ValueError(
-                            "Execution guidance requires a strategy training rejection"
-                        )
-                    raise PreflightError(
-                        code,
-                        str(raw["message"]),
-                        execution_guidance=guidance,
-                    )
-                payload = PreflightPayload.model_validate(raw["result"])
-                if payload.manifest.kind != request.kind:
-                    raise ValueError("Preflight execution kind must match the request")
-            except (OSError, ValueError, KeyError) as error:
-                raise PreflightError(
-                    "invalid_preflight_response", str(error)
-                ) from error
-            prepared: PreparedSubmission
-            if isinstance(payload.manifest, ComparisonManifest):
-                assert isinstance(payload.receipt, ComparisonPreflightReceipt)
-                prepared = PreparedComparison(
-                    payload.manifest,
-                    Path(payload.original_config_path),
-                    {
-                        item.candidate_id: tuple(item.receipt.synthetic_fixture_rows)
-                        for item in payload.receipt.candidates
-                    },
-                )
-            else:
-                assert isinstance(payload.receipt, PreflightReceipt)
-                prepared = PreparedExecution(
-                    payload.manifest,
-                    Path(payload.original_config_path),
-                    tuple(payload.receipt.synthetic_fixture_rows),
-                )
-            return PreflightResult(
-                prepared,
-                payload.receipt.model_copy(
-                    update={"elapsed_seconds": time.monotonic() - started}
-                ),
-            )
+            payload = self._read_payload(result_path, request)
+            return self._result(payload, started)
         finally:
             if cleanup_verified:
                 try:
@@ -177,3 +134,62 @@ class PreflightService:
                         "preflight_cleanup_failed",
                         f"Cannot remove preflight files {directory}: {error}",
                     ) from error
+
+    @staticmethod
+    def _read_payload(result_path: Path, request: PreflightRequest) -> PreflightPayload:
+        """Validate one complete worker response for this request."""
+        try:
+            raw = json.loads(result_path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                raise ValueError("Preflight response must be an object")
+            if raw.get("success") is False:
+                code = str(raw["code"])
+                raw_guidance = raw.get("execution_guidance")
+                guidance = None
+                if code == StrategyExecutionModeError.code:
+                    guidance = StrategyExecutionGuidance.model_validate(raw_guidance)
+                    if guidance.strategy_id != request.arguments.get("strategy_id"):
+                        raise ValueError(
+                            "Execution guidance strategy must match the request"
+                        )
+                elif raw_guidance is not None:
+                    raise ValueError(
+                        "Execution guidance requires a strategy training rejection"
+                    )
+                raise PreflightError(
+                    code, str(raw["message"]), execution_guidance=guidance
+                )
+            payload = PreflightPayload.model_validate(raw["result"])
+            if payload.manifest.kind != request.kind:
+                raise ValueError("Preflight execution kind must match the request")
+            return payload
+        except (OSError, ValueError, KeyError) as error:
+            raise PreflightError("invalid_preflight_response", str(error)) from error
+
+    @staticmethod
+    def _result(payload: PreflightPayload, started: float) -> PreflightResult:
+        prepared: PreparedSubmission
+        if isinstance(payload.manifest, ComparisonManifest):
+            assert isinstance(payload.receipt, ComparisonPreflightReceipt)
+            prepared = PreparedComparison(
+                payload.manifest,
+                Path(payload.original_config_path),
+                {
+                    item.candidate_id: tuple(item.receipt.synthetic_fixture_rows)
+                    for item in payload.receipt.candidates
+                },
+            )
+        else:
+            assert isinstance(payload.receipt, PreflightReceipt)
+            prepared = PreparedExecution(
+                payload.manifest,
+                Path(payload.original_config_path),
+                tuple(payload.receipt.synthetic_fixture_rows),
+            )
+        return PreflightResult(
+            prepared,
+            payload.receipt.model_copy(
+                update={"elapsed_seconds": time.monotonic() - started}
+            ),
+            payload.cases,
+        )
