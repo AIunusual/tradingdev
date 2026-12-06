@@ -5,6 +5,7 @@ from typing import Literal
 from pydantic import ConfigDict, Field, JsonValue
 
 from tradingdev.app.contracts.common import ContractModel, ErrorResponse
+from tradingdev.domain.optimization.selection import SearchPopulation
 
 
 class StatisticsUnavailable(ContractModel):
@@ -158,16 +159,53 @@ class PSRRecord(ContractModel):
 
 
 class DSRRecord(ContractModel):
-    """Selection-corrected PSR over a verified training search population."""
+    """Selection-corrected PSR over one verified complete training grid.
+
+    The recorded attempts and the implied independent trials are different
+    quantities. ``raw_attempted`` is the saved search size, ``available_trials``
+    counts finite trial Sharpes, ``comparable_trials`` counts aligned return
+    series, and ``effective_trials`` is the paper's average-correlation
+    interpolation used in the hurdle. ``average_correlation`` is ``None`` for a
+    single trial, where no pair exists.
+    """
 
     dsr: float
     psr_vs_zero: float
     hurdle_annualised: float | None
-    n_trials: int
+    raw_attempted: int
+    available_trials: int
+    comparable_trials: int
+    effective_trials: float
+    average_correlation: float | None
     trial_sharpe_std_annualised: float | None
-    trial_scope_count: int
-    search_population: Literal["selected_training_scope"]
+    method: Literal["average_correlation"]
+    method_version: str
+    assumptions: list[str]
+    search_population: Literal["single_complete_grid"]
+    selected_train_scope: str
+    objective: str
+    coverage: Literal["single_complete_grid_only"]
     unavailable: dict[str, str]
+
+
+class DSROutcome(ContractModel):
+    """The DSR result or its refusal, with the verified population beside it.
+
+    ``population`` is present whenever the DSR reaches the verified search: it
+    carries the raw, available and comparable counts and the exclusion reasons,
+    even when the DSR itself is refused for an objective, size or trial reason.
+    When the selected scope's own returns cannot be formed (for example a
+    calendar gap), the outcome names that scope instead and no population is
+    assembled. A caller never infers the search size from a ranking page or
+    ``top_k``.
+    """
+
+    status: Literal["available", "unavailable"]
+    method: Literal["deflated_sharpe"]
+    result: DSRRecord | None = None
+    unavailable: StatisticsUnavailable | None = None
+    config: InferenceConfig
+    population: SearchPopulation | None = None
 
 
 class InferenceOutcome[T](ContractModel):
@@ -199,14 +237,26 @@ class InferenceSection(ContractModel):
             "carries the periodic Sharpe inputs."
         )
     )
-    dsr: InferenceOutcome[dict[str, JsonValue]] = Field(
+    dsr: DSROutcome = Field(
         description=(
-            "dsr result keys: dsr, psr_vs_zero, hurdle_annualised, n_trials, "
-            "trial_sharpe_std_annualised, trial_scope_count, search_population "
-            "and unavailable. A null annualised hurdle or trial dispersion has "
-            "a reason in unavailable and guidance in metric_guidance. "
-            "DSR is computed only for the selected training "
-            "scope; correlated trials may under- or over-correct the hurdle."
+            "dsr result keys: dsr, psr_vs_zero, hurdle_annualised, "
+            "raw_attempted, available_trials, comparable_trials, "
+            "effective_trials, average_correlation, "
+            "trial_sharpe_std_annualised, method, method_version, assumptions, "
+            "search_population, selected_train_scope, objective, coverage and "
+            "unavailable. effective_trials is the paper's average-correlation "
+            "implied count, not raw_attempted. assumptions states the input and "
+            "interpolation limits of that count. population carries the verified "
+            "single-grid counts and exclusion reasons even when dsr is "
+            "unavailable; its available_trials and comparable_trials are null "
+            "when the refusal happened before any trial was evaluated, and that "
+            "null is not a measured zero. A null annualised hurdle or trial "
+            "dispersion has a "
+            "reason in unavailable and guidance in metric_guidance. DSR is "
+            "computed only for the selected training scope of a verified "
+            "Sharpe-maximizing grid; test returns and other objectives are "
+            "refused, and correlated trials can still make the correction "
+            "conservative."
         )
     )
     limitations: list[str]
@@ -225,7 +275,7 @@ class StatisticsAnalysisResponse(ContractModel):
     """Bounded analysis of one saved run/scope; no raw observations are returned."""
 
     success: Literal[True]
-    schema_version: Literal[2]
+    schema_version: Literal[3]
     algorithm_version: str
     source: StatisticsSource
     settings: StatisticsSettings

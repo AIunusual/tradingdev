@@ -162,6 +162,37 @@ class DeflatedSharpe:
     trial_sharpe_std_annualised: float | None
 
 
+@dataclass(frozen=True)
+class EffectiveDeflatedSharpe:
+    """Deflated Sharpe ratio using an estimated independent-trial count.
+
+    This is the same Bailey and Lopez de Prado (2014) hurdle as
+    :class:`DeflatedSharpe`, evaluated at a real-valued implied trial count
+    ``N`` instead of a recorded attempt count. The recorded attempts and the
+    implied count are different quantities and are reported separately; the
+    integer ``n_trials`` contract of :func:`deflated_sharpe_ratio` is not
+    relaxed to accept a smaller implied count.
+
+    Attributes:
+        dsr: Probability that the true Sharpe ratio exceeds the hurdle.
+        psr_vs_zero: Probabilistic Sharpe ratio against a zero benchmark.
+        hurdle_annualised: The hurdle ``SR*_0`` annualised; it can overflow to
+            infinity even when the per-period hurdle is finite.
+        raw_attempted: Recorded attempts in the search.
+        effective_trials: Implied independent trials used for the hurdle.
+        trial_sharpe_std_annualised: Sample standard deviation (``ddof=1``) of
+            the annualised trial Sharpes; ``None`` when fewer than two trial
+            Sharpes are given.
+    """
+
+    dsr: float
+    psr_vs_zero: float
+    hurdle_annualised: float
+    raw_attempted: int
+    effective_trials: float
+    trial_sharpe_std_annualised: float | None
+
+
 def sharpe_ratio(returns: Iterable[float], *, periods_per_year: float) -> float | None:
     """Annualised Sharpe ratio: mean over sample std times ``sqrt(ppy)``.
 
@@ -369,6 +400,13 @@ def deflated_sharpe_ratio(
     the trials' per-period Sharpe ratios, ``gamma`` the Euler-Mascheroni
     constant, and ``Z^-1`` the standard normal quantile function.
 
+    The expected-maximum expression is floored at zero. Its asymptotic form
+    turns negative below about ``N = 1.28``, while the expected maximum of at
+    least one zero-mean trial cannot be negative; without the floor a nearly
+    redundant search would deflate below its PSR. For ``1 < N < 1.28`` the
+    floored expression is zero, so the result equals the PSR: that band carries
+    no selection correction.
+
     Units: ``returns`` are the selected strategy's per-period returns, as
     for :func:`sharpe_ratio`. ``annualised_trial_sharpes`` are annualised
     Sharpe ratios, as :func:`sharpe_ratio` returns them, all computed with
@@ -397,9 +435,12 @@ def deflated_sharpe_ratio(
     over-correct for the selection. Using the actual ``N`` is a deliberate
     design choice meant to lean conservative, preferring a missed edge to
     a false positive; it is not a demonstrated property of the result.
-    Estimating the effective ``N`` requires clustering the trials by the
-    correlation of their returns and is out of scope. The offline matrix in
-    ``tooling.sharpe_calibration`` reports a fixed independent-trial baseline
+    Estimating the effective ``N`` is a separate contract:
+    :func:`deflated_sharpe_ratio_with_effective_trials` accepts the implied
+    count from
+    :func:`tradingdev.domain.statistics.trials.estimate_effective_trials`,
+    while this integer entry point keeps the recorded count. The offline matrix
+    in ``tooling.sharpe_calibration`` reports a fixed independent-trial baseline
     and a correlated-trial limitation separately; it does not estimate an
     effective trial count. The DSR is also a
     :func:`probabilistic_sharpe_ratio` against a raised benchmark, so it
@@ -463,13 +504,7 @@ def deflated_sharpe_ratio(
             calculation overflows, or the per-period hurdle is nonfinite.
     """
     scale = _annualisation(periods_per_year)
-    trial_sharpes = np.array(
-        [
-            _finite(value, f"trial Sharpe {position}")
-            for position, value in enumerate(annualised_trial_sharpes)
-        ],
-        dtype=np.float64,
-    )
+    trial_sharpes = _trial_sharpes(annualised_trial_sharpes)
     if n_trials is None:
         if trial_sharpes.size == 0:
             raise ValueError("annualised_trial_sharpes is empty; give n_trials")
@@ -478,37 +513,12 @@ def deflated_sharpe_ratio(
         n = positive_int(n_trials, "n_trials")
     if n < trial_sharpes.size:
         raise ValueError("n_trials must not be smaller than the trial Sharpes")
-    try:
-        tail = 1.0 / n
-    except OverflowError:
-        raise ValueError("n_trials is too large for a float") from None
     values = _returns(returns)
 
-    std_annualised: float | None = None
-    if trial_sharpes.size >= 2:
-        # Equal Sharpes can still yield a rounding-error std, so test spread exactly.
-        spread = float(trial_sharpes.max()) != float(trial_sharpes.min())
-        scaled, exponent = rescaled(trial_sharpes)
-        try:
-            std_annualised = (
-                math.ldexp(float(scaled.std(ddof=1)), exponent) if spread else 0.0
-            )
-        except OverflowError:
-            raise ValueError(_DISPERSED_TRIALS) from None
-    if n == 1:
-        hurdle = 0.0
-    elif std_annualised is None:
+    std_annualised = _trial_sharpe_std(trial_sharpes)
+    hurdle = _per_period_hurdle(std_annualised, scale, n, "n_trials")
+    if hurdle is None:
         return None
-    else:
-        # Z^-1(1 - p) as -Z^-1(p) keeps precision when 1 - 1/N rounds to 1;
-        # dividing 1/N by e avoids N * e overflowing to infinity.
-        normal = NormalDist()
-        expected_max = -(1.0 - EULER_MASCHERONI) * normal.inv_cdf(
-            tail
-        ) - EULER_MASCHERONI * normal.inv_cdf(tail / math.e)
-        hurdle = std_annualised / scale * expected_max
-        if not math.isfinite(hurdle):
-            raise ValueError(_DISPERSED_TRIALS)
 
     psr_vs_zero = probabilistic_sharpe_ratio(values)
     dsr = probabilistic_sharpe_ratio(values, benchmark_sr=hurdle)
@@ -521,6 +531,162 @@ def deflated_sharpe_ratio(
         n_trials=n,
         trial_sharpe_std_annualised=std_annualised,
     )
+
+
+def deflated_sharpe_ratio_with_effective_trials(
+    returns: Iterable[float],
+    annualised_trial_sharpes: Iterable[float],
+    *,
+    periods_per_year: float,
+    raw_attempted: int,
+    effective_trials: float,
+) -> EffectiveDeflatedSharpe | None:
+    """Deflated Sharpe with an estimated number of independent trials.
+
+    This applies the same Bailey and Lopez de Prado (2014) hurdle as
+    :func:`deflated_sharpe_ratio`:
+
+    ``SR*_0 = std(SR_n) * ((1 - gamma) * Z^-1(1 - 1/N)
+    + gamma * Z^-1(1 - 1/(N * e)))``
+
+    but evaluates it at the real-valued implied count ``N`` from an
+    average-correlation estimate (the paper's Appendix A.3), not at the
+    recorded attempt count. The paper derives ``N`` as the number of
+    independent trials and interpolates it between 1 and ``M``; the expected
+    maximum is continuous in ``N``, so the interpolation is used directly.
+    The expected-maximum expression is floored at zero for the same reason as
+    :func:`deflated_sharpe_ratio`; for ``1 < N < 1.28`` the floor makes the
+    result equal to the PSR, so a nearly redundant search carries no
+    correction.
+
+    ``annualised_trial_sharpes`` are the annualised Sharpes of the comparable
+    trials, all computed with the same ``periods_per_year``. ``raw_attempted``
+    is the saved search size and is reported, not used in the hurdle. It must
+    be at least the number of trial Sharpes; ``effective_trials`` must lie in
+    ``[1, len(annualised_trial_sharpes)]``. A smaller implied count therefore
+    never enters the integer ``n_trials`` contract of
+    :func:`deflated_sharpe_ratio`.
+
+    The correlation estimate, its alignment rules and its computation bounds
+    belong to :func:`tradingdev.domain.statistics.trials.estimate_effective_trials`.
+    This function trusts the supplied ``effective_trials`` but validates its
+    range. With ``N = 1`` there is no selection correction and the result
+    equals the PSR against zero. The iid-return assumption of the PSR is
+    unchanged; effective trials correct only the trial-correlation part of
+    the selection.
+
+    Returns ``None`` when :func:`probabilistic_sharpe_ratio` is undefined for
+    ``returns``, or when ``N >= 2`` but fewer than two trial Sharpes are
+    given.
+
+    Raises:
+        ValueError: If ``periods_per_year`` is not positive and finite, a
+            return or trial Sharpe is not a finite number, ``raw_attempted``
+            is not a positive integer or is smaller than the trial Sharpes,
+            no trial Sharpes are given, ``effective_trials`` is not a finite
+            real in ``[1, len(annualised_trial_sharpes)]``, the dispersion
+            calculation overflows, or the per-period hurdle is nonfinite.
+    """
+    scale = _annualisation(periods_per_year)
+    raw = positive_int(raw_attempted, "raw_attempted")
+    if isinstance(effective_trials, bool) or not isinstance(
+        effective_trials, numbers.Real
+    ):
+        raise ValueError("effective_trials is not numeric")
+    effective = float(effective_trials)
+    if not math.isfinite(effective) or effective < 1.0:
+        raise ValueError("effective_trials must be finite and at least 1")
+    trial_sharpes = _trial_sharpes(annualised_trial_sharpes)
+    if trial_sharpes.size == 0:
+        raise ValueError("annualised_trial_sharpes is empty")
+    if raw < trial_sharpes.size:
+        raise ValueError("raw_attempted must not be smaller than the trial Sharpes")
+    if effective > trial_sharpes.size:
+        raise ValueError("effective_trials must not exceed the trial Sharpes")
+    values = _returns(returns)
+
+    std_annualised = _trial_sharpe_std(trial_sharpes)
+    hurdle = _per_period_hurdle(std_annualised, scale, effective, "effective_trials")
+    # ``effective > 1`` implies at least two trial Sharpes, so the hurdle
+    # cannot be the missing-dispersion ``None`` here.
+    assert hurdle is not None
+
+    psr_vs_zero = probabilistic_sharpe_ratio(values)
+    dsr = probabilistic_sharpe_ratio(values, benchmark_sr=hurdle)
+    if psr_vs_zero is None or dsr is None:
+        return None
+    return EffectiveDeflatedSharpe(
+        dsr=dsr,
+        psr_vs_zero=psr_vs_zero,
+        hurdle_annualised=hurdle * scale,
+        raw_attempted=raw,
+        effective_trials=effective,
+        trial_sharpe_std_annualised=std_annualised,
+    )
+
+
+def _trial_sharpes(
+    annualised_trial_sharpes: Iterable[float],
+) -> npt.NDArray[np.float64]:
+    return np.array(
+        [
+            _finite(value, f"trial Sharpe {position}")
+            for position, value in enumerate(annualised_trial_sharpes)
+        ],
+        dtype=np.float64,
+    )
+
+
+def _trial_sharpe_std(
+    trial_sharpes: npt.NDArray[np.float64],
+) -> float | None:
+    """Sample standard deviation of annualised trial Sharpes, if defined."""
+    if trial_sharpes.size < 2:
+        return None
+    # Equal Sharpes can still yield a rounding-error std, so test spread exactly.
+    spread = float(trial_sharpes.max()) != float(trial_sharpes.min())
+    scaled, exponent = rescaled(trial_sharpes)
+    try:
+        return math.ldexp(float(scaled.std(ddof=1)), exponent) if spread else 0.0
+    except OverflowError:
+        raise ValueError(_DISPERSED_TRIALS) from None
+
+
+def _per_period_hurdle(
+    std_annualised: float | None,
+    scale: float,
+    n: float,
+    label: str,
+) -> float | None:
+    """Expected maximum Sharpe of ``n`` skill-less trials, per period.
+
+    ``n`` may be an integer count or the paper's real-valued implied count.
+    Returns ``None`` when ``n >= 2`` but trial dispersion is unavailable.
+    """
+    if n == 1:
+        return 0.0
+    # Convert before the dispersion check so an unrepresentable count is
+    # reported as an invalid argument, not as a missing result.
+    try:
+        tail = 1.0 / n
+    except OverflowError:
+        raise ValueError(f"{label} is too large for a float") from None
+    if std_annualised is None:
+        return None
+    # Z^-1(1 - p) as -Z^-1(p) keeps precision when 1 - 1/N rounds to 1;
+    # dividing 1/N by e avoids N * e overflowing to infinity.
+    normal = NormalDist()
+    expected_max = -(1.0 - EULER_MASCHERONI) * normal.inv_cdf(
+        tail
+    ) - EULER_MASCHERONI * normal.inv_cdf(tail / math.e)
+    # The paper's asymptotic expected-maximum expression is not valid as N
+    # approaches 1: it turns negative below about N = 1.28, while the expected
+    # maximum of at least one zero-mean trial cannot be negative. Flooring the
+    # expression keeps a nearly redundant search from deflating below its PSR.
+    hurdle = std_annualised / scale * max(expected_max, 0.0)
+    if not math.isfinite(hurdle):
+        raise ValueError(_DISPERSED_TRIALS)
+    return hurdle
 
 
 def _block_length(columns: npt.NDArray[np.float64]) -> int:

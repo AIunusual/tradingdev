@@ -16,6 +16,7 @@ from tradingdev.domain.statistics.sharpe import (
     IntervalUnavailable,
     SharpeInterval,
     deflated_sharpe_ratio,
+    deflated_sharpe_ratio_with_effective_trials,
     probabilistic_sharpe_ratio,
     sharpe_interval_outcome,
     sharpe_ratio,
@@ -761,4 +762,182 @@ class TestDeflatedSharpeRatio:
         with pytest.raises(ValueError, match="periods_per_year"):
             deflated_sharpe_ratio(
                 [0.01, 0.02], [1.0, 2.0], periods_per_year=periods_per_year
+            )
+
+
+class TestDeflatedSharpeWithEffectiveTrials:
+    def test_effective_count_equal_to_trials_matches_the_integer_contract(self) -> None:
+        returns = _selected_returns()
+        trial_sharpes = [1.2, 0.4, 2.0, -0.3]
+
+        integer = deflated_sharpe_ratio(returns, trial_sharpes, periods_per_year=_DAILY)
+        effective = deflated_sharpe_ratio_with_effective_trials(
+            returns,
+            trial_sharpes,
+            periods_per_year=_DAILY,
+            raw_attempted=len(trial_sharpes),
+            effective_trials=float(len(trial_sharpes)),
+        )
+
+        assert integer is not None and effective is not None
+        assert effective.dsr == pytest.approx(integer.dsr)
+        assert effective.psr_vs_zero == pytest.approx(integer.psr_vs_zero)
+        assert effective.hurdle_annualised == pytest.approx(integer.hurdle_annualised)
+        assert effective.trial_sharpe_std_annualised == pytest.approx(
+            integer.trial_sharpe_std_annualised
+        )
+
+    def test_one_effective_trial_has_no_selection_hurdle(self) -> None:
+        returns = _selected_returns()
+
+        result = deflated_sharpe_ratio_with_effective_trials(
+            returns,
+            [1.5],
+            periods_per_year=_DAILY,
+            raw_attempted=1,
+            effective_trials=1.0,
+        )
+
+        assert result is not None
+        assert result.hurdle_annualised == 0.0
+        assert result.dsr == pytest.approx(probabilistic_sharpe_ratio(returns))
+        assert result.trial_sharpe_std_annualised is None
+
+    def test_near_redundant_search_does_not_deflate_below_psr(self) -> None:
+        # The paper's asymptotic expected maximum turns negative just above
+        # N = 1; the documented floor keeps the hurdle at zero instead of
+        # pushing the DSR above the PSR.
+        returns = _selected_returns()
+
+        result = deflated_sharpe_ratio_with_effective_trials(
+            returns,
+            [0.5, 2.5],
+            periods_per_year=_DAILY,
+            raw_attempted=500,
+            effective_trials=1.001,
+        )
+
+        assert result is not None
+        assert result.hurdle_annualised == 0.0
+        assert result.dsr == pytest.approx(result.psr_vs_zero)
+
+    def test_hurdle_increases_with_the_effective_count(self) -> None:
+        returns = _selected_returns()
+        trial_sharpes = [0.2, 0.8, 1.4, 2.0]
+
+        hurdles = []
+        for effective in (1.0, 1.5, 2.0, 4.0):
+            result = deflated_sharpe_ratio_with_effective_trials(
+                returns,
+                trial_sharpes,
+                periods_per_year=_DAILY,
+                raw_attempted=40,
+                effective_trials=effective,
+            )
+            assert result is not None
+            hurdles.append(result.hurdle_annualised)
+
+        assert hurdles == sorted(hurdles)
+        assert len(set(hurdles)) == len(hurdles)
+
+    def test_raw_attempts_are_reported_separately_from_the_estimate(self) -> None:
+        result = deflated_sharpe_ratio_with_effective_trials(
+            _selected_returns(),
+            [0.5, 1.0, 1.5],
+            periods_per_year=_DAILY,
+            raw_attempted=500,
+            effective_trials=1.5,
+        )
+
+        assert result is not None
+        assert result.raw_attempted == 500
+        assert result.effective_trials == 1.5
+
+    def test_non_finite_per_period_hurdle_raises(self) -> None:
+        # A huge trial dispersion times the expected maximum overflows the
+        # per-period hurdle; the documented refusal is a ValueError.
+        with pytest.raises(ValueError, match="too dispersed"):
+            deflated_sharpe_ratio_with_effective_trials(
+                _selected_returns(),
+                [1e308, -1e308] * 500,
+                periods_per_year=1.0,
+                raw_attempted=1000,
+                effective_trials=1000.0,
+            )
+
+    def test_undefined_psr_returns_none(self) -> None:
+        assert (
+            deflated_sharpe_ratio_with_effective_trials(
+                [0.01] * 30,
+                [0.5, 1.5],
+                periods_per_year=_DAILY,
+                raw_attempted=2,
+                effective_trials=2.0,
+            )
+            is None
+        )
+
+    @pytest.mark.parametrize(
+        ("returns", "trial_sharpes", "raw", "effective", "match"),
+        [
+            ([0.01, math.nan, 0.02], [1.0, 2.0], 2, 2.0, "returns must be finite"),
+            ([0.01, 0.02], [1.0, math.inf], 2, 2.0, "trial Sharpe 1 is not finite"),
+            ([0.01, 0.02], [], 1, 1.0, "annualised_trial_sharpes is empty"),
+            ([0.01, 0.02], [1.0], 0, 1.0, "raw_attempted must be a positive integer"),
+            (
+                [0.01, 0.02],
+                [1.0],
+                True,
+                1.0,
+                "raw_attempted must be a positive integer",
+            ),
+            ([0.01, 0.02], [1.0, 2.0], 1, 2.0, "raw_attempted must not be smaller"),
+            ([0.01, 0.02], [1.0, 2.0], 2, 0.5, "effective_trials must be finite"),
+            ([0.01, 0.02], [1.0, 2.0], 2, math.nan, "effective_trials must be finite"),
+            ([0.01, 0.02], [1.0, 2.0], 2, math.inf, "effective_trials must be finite"),
+            ([0.01, 0.02], [1.0, 2.0], 2, 3.0, "must not exceed the trial Sharpes"),
+            ([0.01, 0.02], [1.0, 2.0], 2, True, "effective_trials is not numeric"),
+            ([0.01, 0.02], [1.0, 2.0], 2, "2", "effective_trials is not numeric"),
+        ],
+        ids=[
+            "nan-return",
+            "inf-trial",
+            "no-trials",
+            "zero-raw",
+            "bool-raw",
+            "raw-below-trials",
+            "effective-below-one",
+            "nan-effective",
+            "inf-effective",
+            "effective-above-trials",
+            "bool-effective",
+            "text-effective",
+        ],
+    )
+    def test_rejects_invalid_inputs(
+        self,
+        returns: list[float],
+        trial_sharpes: list[object],
+        raw: object,
+        effective: object,
+        match: str,
+    ) -> None:
+        with pytest.raises(ValueError, match=match):
+            deflated_sharpe_ratio_with_effective_trials(
+                returns,
+                trial_sharpes,  # type: ignore[arg-type]
+                periods_per_year=_DAILY,
+                raw_attempted=raw,  # type: ignore[arg-type]
+                effective_trials=effective,  # type: ignore[arg-type]
+            )
+
+    @pytest.mark.parametrize("periods_per_year", [0.0, -1.0, math.inf, math.nan])
+    def test_rejects_invalid_periods_per_year(self, periods_per_year: float) -> None:
+        with pytest.raises(ValueError, match="periods_per_year"):
+            deflated_sharpe_ratio_with_effective_trials(
+                [0.01, 0.02],
+                [1.0, 2.0],
+                periods_per_year=periods_per_year,
+                raw_attempted=2,
+                effective_trials=2.0,
             )

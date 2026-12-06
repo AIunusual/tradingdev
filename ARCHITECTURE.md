@@ -382,8 +382,11 @@ Bootstrap 內部的 `comparison.align_returns` 拒絕非有限報酬後取標籤
 時間戳、交易紀錄與明示的原始本金、頻率、年化及無風險利率設定，依績效契約獨立驗算。
 `sharpe.py` 的 `sharpe_ratio` 計算比率，`sharpe_interval_outcome` 提供 bootstrap
 區間或不可用原因；`probabilistic_sharpe_ratio` 與 `deflated_sharpe_ratio` 分別計算
-相對指定門檻及搜尋調整門檻的機率。各函式的 docstring 維護報酬輸入、年化設定、
-不可用條件與推論假設。`comparison.py` 提供配對差值推論與各序列的個別區間，
+相對指定門檻及搜尋調整門檻的機率。`trials.estimate_effective_trials` 由對齊的
+trial 報酬估計平均相關與 implied independent trials，
+`deflated_sharpe_ratio_with_effective_trials` 以該實數計數評估同一門檻，與整數
+`n_trials` 契約分開；兩者的輸入、邊界與不可用條件見各函式 docstring。各函式的
+docstring 維護報酬輸入、年化設定、不可用條件與推論假設。`comparison.py` 提供配對差值推論與各序列的個別區間，
 `benchmark.py` 提供研究用的買進持有報酬與策略迴歸比較，後者與前述產品基準的
 保存值不是同一種測量；兩者的公開入口、回傳契約與解讀限制見各模組與函式 docstring
 （`domain/statistics/comparison.py`、`domain/statistics/benchmark.py`）。

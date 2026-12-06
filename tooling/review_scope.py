@@ -1674,7 +1674,7 @@ def _statistics_sources(*modules: str) -> tuple[str, ...]:
 
 
 _SAVED_STATISTICS_INPUTS = _statistics_sources(
-    "sharpe", "breakeven", "performance", "periods"
+    "sharpe", "trials", "breakeven", "performance", "periods"
 ) + (
     "src/tradingdev/domain/performance/sampling.py",
     "src/tradingdev/app/trade_history_service.py",
