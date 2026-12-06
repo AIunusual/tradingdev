@@ -57,6 +57,7 @@ class AttributionEvidence(DiagnosticModel):
     residual_pnl: float | None
     residual_reason: str | None
     cost_basis: str
+    missing_evidence_reason: str | None = None
     account_interval_change: float | None = None
     account_cash_change: float | None = None
     account_position_value_change: float | None = None

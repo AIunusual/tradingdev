@@ -457,9 +457,9 @@ def test_no_ml_request_report_bytes_are_pinned(
         result["sha256"],
         hashlib.sha256(path.read_bytes()).hexdigest(),
     ) == (
-        "917b50da7a8bcbbbd13d8e2a2ea873a219170630131a61277a5b381a765cfaaa",
-        "bcb885434c936a105a5151f6220f02ecd9a3a7afa67fa78a9ad2c484bb056387",
-        "b9b52e8675c19a61dbadee7a279505a8a6f6ae9f22e14d26c612a1fdf642396f",
+        "ec46abc2daffc4883e304f31849764044675d51f2b95d4f3264361f659a91889",
+        "b430d7936d866a29ba11cc78c517395dbdba6b8b16447678a3c8d2f7e4b60dd3",
+        "24f275eacb975c04921314e6ea23e755c3a136fa1b78df8c03cd2f6a5abd4b11",
     )
 
 

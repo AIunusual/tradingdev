@@ -249,8 +249,8 @@ def test_zero_trade_open_and_cross_segment_trades_are_related_only() -> None:
             "net_pnl": -8.0,
         },
         {
-            "entry_idx": 2,
-            "exit_idx": 3,
+            "entry_idx": 1,
+            "exit_idx": 2,
             "status": "open",
             "direction": -1,
             "net_pnl": 3.0,
@@ -420,6 +420,50 @@ def test_zero_drawdown_with_non_positive_equity_uses_pnl_unit() -> None:
     assert finding.evidence[0].value == pytest.approx(0.0)
     assert finding.evidence[0].unit == "pnl"
     assert "比例不適用" in finding.observation
+
+
+def test_unknown_status_inside_segment_is_not_boundary_crossing() -> None:
+    trades: list[dict[str, Any]] = [
+        {"entry_idx": 1, "exit_idx": 2, "status": None, "net_pnl": -5.0},
+        {"entry_idx": 0, "exit_idx": 3, "status": "unknown", "net_pnl": -5.0},
+    ]
+    observations = _observations([100.0, 110.0, 90.0, 115.0], trades=trades)
+    segment = _segment(
+        DrawdownContributionDiagnostics().diagnose(_context(observations))
+    )
+    inside, crossing = segment.attribution.related_trades
+    assert inside.status == "unknown"
+    assert inside.reason == "unknown_trade_status"
+    assert crossing.reason == "crosses_segment_boundary"
+
+
+def test_missing_pnl_is_reported_when_residual_is_zero() -> None:
+    trades = [
+        {"entry_idx": 1, "exit_idx": 2, "status": "closed", "net_pnl": -2.5}
+        for _ in range(8)
+    ]
+    trades.append({"entry_idx": 1, "exit_idx": 2, "status": "closed", "net_pnl": None})
+    observations = _observations([100.0, 110.0, 90.0, 115.0], trades=trades)
+    segment = _segment(
+        DrawdownContributionDiagnostics().diagnose(_context(observations))
+    )
+    attribution = segment.attribution
+    assert attribution.status == "partial"
+    assert attribution.residual_pnl == pytest.approx(0.0)
+    assert attribution.residual_reason is None
+    assert "1_trade_net_pnl_unavailable" in (attribution.missing_evidence_reason or "")
+
+
+def test_unrecovered_episode_flags_gap_after_trough() -> None:
+    observations = _observations([110.0, 90.0, None, 100.0], accounts=False)
+    segment = _segment(
+        DrawdownContributionDiagnostics().diagnose(_context(observations))
+    )
+    assert segment.status == "unrecovered"
+    assert segment.peak.bar_index == 0
+    assert segment.trough.bar_index == 1
+    assert segment.gap_bridged is True
+    assert "1_non_finite_equity_observations_bridged" in (segment.gap_reason or "")
 
 
 @pytest.mark.parametrize("server_type", [MCPServer, StrictMCPServer])

@@ -136,26 +136,26 @@ def _attribution(
             else "unknown"
         )
         net = _finite(record.get("net_pnl"))
-        fully_inside = (
-            status == "closed"
-            and peak_bar <= entry <= trough_bar
-            and peak_bar <= exit_index <= trough_bar
+        endpoints_inside = (
+            peak_bar <= entry <= trough_bar and peak_bar <= exit_index <= trough_bar
         )
+        fully_inside = endpoints_inside and status == "closed"
         if fully_inside and net is None:
             missing_net_pnl += 1
         if fully_inside and net is not None:
             attributed += net
         overlaps = entry <= trough_bar and exit_index >= peak_bar
         if overlaps:
-            reason = None
-            if status == "open":
-                reason = "open_position_marked_not_realized"
-            elif fully_inside and net is not None:
-                reason = None
-            elif not fully_inside:
+            if not endpoints_inside:
                 reason = "crosses_segment_boundary"
-            else:
+            elif status == "open":
+                reason = "open_position_marked_not_realized"
+            elif status == "unknown":
+                reason = "unknown_trade_status"
+            elif net is None:
                 reason = "net_pnl_unavailable"
+            else:
+                reason = None
             related.append(
                 TradeReference(
                     trade_id=trade_id,
@@ -176,11 +176,12 @@ def _attribution(
             "trades_spanning_other_periods",
             "other_account_equity_changes",
         ]
-        if missing_net_pnl:
-            parts.append(f"{missing_net_pnl}_trade_net_pnl_unavailable")
         if not related or all(not trade.included_in_contribution for trade in related):
             parts.append("no_closed_trades_fully_within_segment")
         residual_reason = "; ".join(parts)
+    missing_evidence_reason = (
+        f"{missing_net_pnl}_trade_net_pnl_unavailable" if missing_net_pnl else None
+    )
 
     interval_change = cash_change = position_change = None
     account_reason = None
@@ -199,11 +200,12 @@ def _attribution(
     else:
         account_reason = "account_history_out_of_range"
     return AttributionEvidence(
-        status="reconciled" if reconciled else "partial",
+        status="partial" if not reconciled or missing_net_pnl else "reconciled",
         attributed_pnl=attributed,
         residual_pnl=residual,
         residual_reason=residual_reason,
         cost_basis=COST_BASIS,
+        missing_evidence_reason=missing_evidence_reason,
         account_interval_change=interval_change,
         account_cash_change=cash_change,
         account_position_value_change=position_change,
@@ -245,7 +247,11 @@ def drawdown_segments(
             )
         else:
             fraction = amount / peak
-        episode_end = recovery_bar if recovery_bar is not None else trough_bar
+        episode_end = (
+            recovery_bar
+            if recovery_bar is not None
+            else len(observations.equity_curve) - 1
+        )
         skipped = sum(
             1
             for bar in range(peak_bar, episode_end + 1)

@@ -66,6 +66,8 @@ def render_interpretation(payload: dict[str, Any]) -> str:
                                 "可核對貢獻": attribution.get("attributed_pnl"),
                                 "殘差": attribution.get("residual_pnl"),
                                 "殘差原因": attribution.get("residual_reason"),
+                                "缺失證據": attribution.get("missing_evidence_reason")
+                                or "none",
                                 "成本口徑": attribution["cost_basis"],
                                 "缺口": segment.get("gap_reason") or "none",
                             }

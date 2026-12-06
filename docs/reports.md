@@ -453,17 +453,25 @@ The drawdown provider selects running-peak to next-recovery (or end-of-data)
 episodes, ranks them by absolute amount descending then earliest peak, and caps
 the response at three segments. Missing or non-finite equity values are skipped;
 a segment may therefore bridge an observation gap, which is flagged with
-`gap_bridged` and a `gap_reason`. Such an interval does not establish a
-continuous observed equity path. Each segment carries typed peak/trough/recovery
+`gap_bridged` and a `gap_reason`. For an unrecovered episode the gap scan covers
+the rest of the saved observations even though the reported period stays
+peak-to-trough. Such an interval does not establish a continuous observed equity
+path. Each segment carries typed peak/trough/recovery
 bar references with saved timestamps when recorded and `null` otherwise, a
 closed observation period with an explicit accounting basis, and a bounded
 contribution block. Attribution sums
 only the net P&L of closed trades whose entry and exit bars are both inside the
 peak-to-trough interval; trade `net_pnl` already includes recorded fees, so no
-fee is subtracted again. Open and boundary-spanning trades appear as related-only
-references and are never allocated the whole trade. The remaining equity change
-is an explicit residual with reasons (open mark-to-market, other periods, other
-equity changes, or unavailable net P&L), never silently assigned to trades.
+fee is subtracted again. Related-only references separate endpoint containment
+from status: trades whose endpoints cross the interval use
+`crosses_segment_boundary`, open positions use
+`open_position_marked_not_realized`, and contained trades with an unknown status
+use `unknown_trade_status`. Contained closed trades without a finite `net_pnl`
+are excluded from the contribution and counted in `missing_evidence_reason`;
+that reason is reported even when the residual is zero, and the attribution is
+then `partial`. The remaining equity change is an explicit residual with reasons
+(open mark-to-market, other periods, other account equity changes, or no fully
+contained contributing trades), never silently assigned to trades.
 When account history is present, the saved interval changes in equity, cash and
 position asset value are reported alongside the residual; legacy or volume-mode
 results state
