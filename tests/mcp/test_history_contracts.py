@@ -740,6 +740,7 @@ def test_statistics_output_schema_documents_result_semantics(tmp_path: Path) -> 
         "effective_trials",
         "raw_attempted",
         "single_complete_grid",
+        "not a measured zero",
         "correlated trials",
         "selected training scope",
     ):

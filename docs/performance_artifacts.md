@@ -302,10 +302,14 @@ off-diagonal correlation gives the paper's implied independent trial count
 (`N = rho + (1 - rho) M`, Bailey and López de Prado 2014, Appendix A.3),
 capped to `[1, M]`: negative average correlation would extrapolate above the
 recorded attempts, so the reported `effective_trials` never exceeds `M`.
-Recorded attempts, trials with a finite Sharpe, comparable trials and the
-implied count are reported separately. A trial that is missing, constant,
-unaligned or otherwise not comparable keeps its reason and count in
-`excluded_trials` and makes the DSR unavailable; the search size is never
+Recorded attempts, trials with a finite saved Sharpe, trials with aligned
+returns, and the implied count are reported separately. A trial whose saved
+Sharpe is null is excluded with `saved_sharpe_missing` even when its equity
+could recompute a Sharpe; a missing, constant, unaligned or otherwise not
+comparable trial keeps its reason and count in `excluded_trials` and makes the
+DSR unavailable. A refusal before evaluation (non-Sharpe objective,
+non-maximizing direction or over the trial bound) reports the two counts as
+null with `not_evaluated`, not as measured zeros. The search size is never
 inferred from the page or `top_k`. See the
 [single-run statistics contract](statistics_analysis.md#有效獨立試驗數與-dsr-母體)
 for the refusal reasons, computation bounds and measured calibration.

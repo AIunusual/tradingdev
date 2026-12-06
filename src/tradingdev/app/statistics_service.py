@@ -223,6 +223,11 @@ _NEXT = {
         "Inspect the trial's saved equity series; a zero-dispersion or "
         "single-observation trial has no Sharpe ratio to place in the search."
     ),
+    "saved_sharpe_missing": (
+        "The saved trial has no finite sharpe_ratio, so it did not enter the "
+        "selection. Re-publish the optimization or inspect the saved trial "
+        "metrics; the DSR population must match the selection."
+    ),
     "unaligned_trial_returns": (
         "Use trials saved on the same observation grid as the selected training "
         "scope; correlations require aligned return series."
@@ -756,8 +761,8 @@ class StatisticsService:
                 bundle,
                 source_hash,
                 trial_ids,
-                available=0,
-                comparable=0,
+                available=None,
+                comparable=None,
                 excluded={"not_evaluated": len(trial_ids)},
             )
             return _unavailable(refusal[0], source, refusal[1]), None, population
@@ -778,6 +783,16 @@ class StatisticsService:
                     f"{trial_id}: {exc.code}: {exc}",
                 )
                 continue
+            saved = trial.performance.values.get(selection.objective)
+            if saved is None or isinstance(saved, bool):
+                # A null saved objective never entered the selection. Its
+                # equity may still yield a finite Sharpe, but including that
+                # recomputation would make the DSR population disagree with
+                # the selection it is supposed to deflate.
+                excluded["saved_sharpe_missing"] += 1
+                first_problem = first_problem or ("saved_sharpe_missing", trial_id)
+                continue
+            available += 1
             if _read_settings(trial) != settings:
                 excluded["settings_differ"] += 1
                 first_problem = first_problem or ("trial_basis_differs", trial_id)
@@ -816,7 +831,6 @@ class StatisticsService:
                 excluded["undefined_trial_sharpe"] += 1
                 first_problem = first_problem or ("undefined_trial_sharpe", trial_id)
                 continue
-            available += 1
             trial_returns_series, problem = _daily_returns(trial, settings, trial_id)
             if problem is not None:
                 reason = str(problem["reason"])
@@ -1093,8 +1107,8 @@ def _search_population(
     source_hash: str,
     trial_ids: list[str],
     *,
-    available: int,
-    comparable: int,
+    available: int | None,
+    comparable: int | None,
     excluded: dict[str, int],
 ) -> SearchPopulation:
     """Bind the verified grid, selected scope and trial coverage into one record."""

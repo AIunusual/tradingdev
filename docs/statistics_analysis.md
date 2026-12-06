@@ -75,19 +75,25 @@ trial 的對齊日超額報酬序列估計平均相關，再依 Bailey 與 Lópe
 manifest hash 另存於同一母體紀錄。排名頁、`top_k` 與事後挑選不參與。回覆同時保留：
 
 - `raw_attempted`：實際嘗試的網格位置數。
-- `available_trials`：有有限 Sharpe 的 trial 數。
+- `available_trials`：有有限**保存** Sharpe 的 trial 數。保存值為 `null` 的 trial
+  即使權益可重算出 Sharpe，也不計入，並以 `saved_sharpe_missing` 排除。
 - `comparable_trials`：報酬序列可對齊並進入相關估計的 trial 數。
 - `effective_trials`：上式得到的實數 `N`，用於 DSR 門檻。
 - `excluded_trials`：每個不可比較 trial 的原因與計數；不默默刪除、補零，也不把
   未知當成 0 或 1。
 
+非 Sharpe 目標、minimize 或超過 1000 trials 時，服務在評估任何 trial 前就拒絕；
+此時 `available_trials` 與 `comparable_trials` 為 `null`，`excluded_trials` 為
+`{"not_evaluated": M}`。這兩個 `null` 表示「未評估」，不是測量到的 0：同一個保存
+run 仍可能有有限 Sharpe 與對齊報酬。
+
 相關估計要求所有 trial 與選定範圍使用同一凍結基礎：模式、本金、成本（由執行
 manifest 的 execution context 固定）、頻率、年化、無風險利率、`return_std_ddof`
-與觀察格點。缺 Sharpe、常數序列、缺日期、未對齊、無觀察值與不可比較的 trial
-保留原因並使 DSR 不可用；母體不完整時不估計。第一版邊界：至少 20 個共同日觀察、
-最多 1000 個 trial，且 trial 數不得多於共同觀察數；超過時回報
-`search_population_too_large` 或 `search_exceeds_observations`。單一 trial 可用，
-`average_correlation` 為 `null`、`effective_trials` 為 1，DSR 等於 PSR。
+與觀察格點。保存 Sharpe 為 `null`、重算 Sharpe 不可用、常數序列、缺日期、未對齊、
+無觀察值與不可比較的 trial 保留原因並使 DSR 不可用；母體不完整時不估計。第一版
+邊界：至少 20 個共同日觀察、最多 1000 個 trial，且 trial 數不得多於共同觀察數；
+超過時回報 `search_population_too_large` 或 `search_exceeds_observations`。單一
+trial 可用，`average_correlation` 為 `null`、`effective_trials` 為 1，DSR 等於 PSR。
 
 選擇本身以保存的目標值核驗；重算的 trial Sharpe 只用於分散與門檻。兩者不一致
 代表保存證據本身不一致，服務不會自動修復或改選。若選定範圍本身的報酬序列不可用

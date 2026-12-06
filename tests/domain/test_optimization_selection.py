@@ -37,6 +37,18 @@ def test_a_complete_population_needs_no_exclusions() -> None:
     assert population.kind == "single_complete_grid"
 
 
+def test_an_unevaluated_population_uses_null_counts() -> None:
+    population = _population(
+        available_trials=None,
+        comparable_trials=None,
+        excluded_trials={"not_evaluated": 3},
+    )
+
+    assert population.available_trials is None
+    assert population.comparable_trials is None
+    assert population.excluded_trials == {"not_evaluated": 3}
+
+
 @pytest.mark.parametrize(
     ("overrides", "message"),
     [
@@ -44,6 +56,10 @@ def test_a_complete_population_needs_no_exclusions() -> None:
         (
             {"available_trials": 2, "comparable_trials": 3},
             "Comparable trials exceed available trials",
+        ),
+        (
+            {"available_trials": None, "comparable_trials": 2},
+            "Comparable trials need an available count",
         ),
         (
             {"comparable_trials": 2, "excluded_trials": {"gap": 0}},
@@ -54,13 +70,19 @@ def test_a_complete_population_needs_no_exclusions() -> None:
             {"comparable_trials": 2, "excluded_trials": {}},
             "Excluded trials do not account for every trial",
         ),
+        (
+            {"available_trials": None, "comparable_trials": None},
+            "Excluded trials do not account for every trial",
+        ),
     ],
     ids=[
         "available-above-scopes",
         "comparable-above-available",
+        "comparable-without-available",
         "zero-exclusion",
         "empty-axis",
         "unaccounted-trial",
+        "unevaluated-without-exclusions",
     ],
 )
 def test_inconsistent_population_counts_are_rejected(

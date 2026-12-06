@@ -48,6 +48,8 @@ from tradingdev.domain.statistics._validation import positive_int, real_array
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
+    import numpy.typing as npt
+
 
 MIN_TRIAL_OBSERVATIONS = 20
 MAX_TRIAL_COUNT = 1000
@@ -152,13 +154,12 @@ def estimate_effective_trials(
 
     Raises:
         ValueError: If ``raw_attempted`` is not a positive built-in integer,
-            a series is not numeric, or more series are supplied than
-            ``raw_attempted``.
+            a series is not numeric, is not one-dimensional, or more series
+            are supplied than ``raw_attempted``.
     """
     raw = positive_int(raw_attempted, "raw_attempted")
     series = [
-        real_array(values, f"trial returns {position}")
-        for position, values in enumerate(trial_returns)
+        _series(values, position) for position, values in enumerate(trial_returns)
     ]
     supplied = len(series)
     if supplied > raw:
@@ -262,6 +263,24 @@ def estimate_effective_trials(
         average_correlation=average,
         effective_trials=effective,
     )
+
+
+def _series(values: Iterable[float], position: int) -> npt.NDArray[np.float64]:
+    """One trial's returns as a one-dimensional float array.
+
+    A generator has no ``dtype`` and ``np.asarray`` would treat it as one
+    object element. Materialize iterables without a dtype first; keep
+    dtype-bearing inputs so ``real_array`` still sees their original values
+    for the boolean check. A two-dimensional trial would otherwise make
+    ``vstack`` produce more rows than the supplied trial count.
+    """
+    materialized = (
+        values if getattr(values, "dtype", None) is not None else list(values)
+    )
+    array = real_array(materialized, f"trial returns {position}")
+    if array.ndim != 1:
+        raise ValueError(f"trial returns {position} must be one-dimensional")
+    return array
 
 
 def _unavailable(

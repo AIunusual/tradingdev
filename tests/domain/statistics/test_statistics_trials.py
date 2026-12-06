@@ -186,6 +186,25 @@ class TestEffectiveTrials:
                 raw_attempted=1,
             )
 
+    def test_generator_trial_series_is_materialized(self) -> None:
+        # A generator satisfies Iterable[Iterable[float]] but has no dtype;
+        # it must not be read as one object element.
+        result = estimate_effective_trials(
+            [(value for value in [0.01, -0.02, 0.03] * 7)],
+            raw_attempted=1,
+        )
+
+        assert isinstance(result, EffectiveTrials)
+        assert result.observations == 21
+        assert result.effective_trials == 1.0
+
+    def test_two_dimensional_trial_series_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="one-dimensional"):
+            estimate_effective_trials(
+                [np.array([[0.01] * 20, [0.02] * 20])],
+                raw_attempted=1,
+            )
+
     def test_boolean_returns_raise(self) -> None:
         with pytest.raises(ValueError, match="must be numbers"):
             estimate_effective_trials(

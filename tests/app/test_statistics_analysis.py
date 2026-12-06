@@ -1170,22 +1170,21 @@ def test_constant_trial_equity_keeps_its_exclusion_reason(
     assert outcome.unavailable.reason == "undefined_trial_sharpe"
     population = outcome.population
     assert population is not None
-    assert population.available_trials == population.comparable_trials == 2
+    assert population.available_trials == 3
+    assert population.comparable_trials == 2
     assert population.excluded_trials == {"undefined_trial_sharpe": 1}
     assert population.objective_available == 3
 
 
-def test_missing_saved_sharpe_is_counted_and_refused(
+def test_missing_saved_sharpe_is_refused_with_finite_equity(
     storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
 ) -> None:
     workspace, store, service = storage
-    timestamps = _timestamps(30)
     _publish(
         workspace,
         store,
         optimization=True,
         trial_values={"trial/0/train": {"total_pnl": 30.0, "sharpe_ratio": None}},
-        trial_equity={"trial/0/train": [1000.0] * len(timestamps)},
     )
     response = StatisticsAnalysisResponse.model_validate(
         service.analyze("run", "trial/1/train")
@@ -1193,12 +1192,17 @@ def test_missing_saved_sharpe_is_counted_and_refused(
 
     outcome = response.inference.dsr
     assert outcome.unavailable is not None
-    assert outcome.unavailable.reason == "undefined_trial_sharpe"
+    # The equity yields a finite Sharpe, but the saved objective is null. The
+    # trial never entered the selection, so it must not enter the DSR either.
+    assert outcome.unavailable.reason == "saved_sharpe_missing"
+    assert outcome.unavailable.detail == "trial/0/train"
     population = outcome.population
     assert population is not None
     assert population.objective_available == 2
     assert population.objective_unavailable == 1
-    assert population.excluded_trials == {"undefined_trial_sharpe": 1}
+    assert population.available_trials == 2
+    assert population.comparable_trials == 2
+    assert population.excluded_trials == {"saved_sharpe_missing": 1}
 
 
 def test_incomplete_search_objective_is_refused(
@@ -1239,6 +1243,8 @@ def test_non_sharpe_objective_is_refused_with_the_population(
     population = outcome.population
     assert population is not None
     assert population.objective == "total_pnl"
+    assert population.available_trials is None
+    assert population.comparable_trials is None
     assert population.excluded_trials == {"not_evaluated": 3}
 
 
@@ -1258,6 +1264,8 @@ def test_sharpe_minimization_is_not_the_dsr_selection(
     population = outcome.population
     assert population is not None
     assert population.direction == "minimize"
+    assert population.available_trials is None
+    assert population.comparable_trials is None
     assert population.excluded_trials == {"not_evaluated": 3}
 
 
@@ -1363,6 +1371,8 @@ def test_search_population_over_the_trial_bound_is_refused(
     population = outcome.population
     assert population is not None
     assert population.raw_attempted == count
+    assert population.available_trials is None
+    assert population.comparable_trials is None
     assert population.excluded_trials == {"not_evaluated": count}
 
 
