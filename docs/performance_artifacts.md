@@ -299,7 +299,9 @@ and an aligned daily excess-return series on the frozen execution basis: mode,
 capital, fees, slippage, frequency, annualisation, risk-free rate,
 `return_std_ddof` and the observation grid. The equal-weighted average
 off-diagonal correlation gives the paper's implied independent trial count
-(`N = rho + (1 - rho) M`, Bailey and López de Prado 2014, Appendix A.3).
+(`N = rho + (1 - rho) M`, Bailey and López de Prado 2014, Appendix A.3),
+capped to `[1, M]`: negative average correlation would extrapolate above the
+recorded attempts, so the reported `effective_trials` never exceeds `M`.
 Recorded attempts, trials with a finite Sharpe, comparable trials and the
 implied count are reported separately. A trial that is missing, constant,
 unaligned or otherwise not comparable keeps its reason and count in

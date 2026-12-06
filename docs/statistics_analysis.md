@@ -67,6 +67,8 @@ trial 的對齊日超額報酬序列估計平均相關，再依 Bailey 與 Lópe
   `rho = (sum_ij rho_ij - M) / (M(M-1))`。
 - 有效獨立試驗數 `N = rho + (1 - rho) M`。`rho = 1`（完全相同）給 `N = 1`，
   `rho = 0` 給 `N = M`。這是兩個端點之間的插值，不是報酬共同因子數。
+  `rho < 0` 時公式會超過 `M`；實作把結果限制在 `[1, M]`，因此
+  `effective_trials` 永遠落在 `[1, M]`，不會超過原始嘗試數。
 
 母體固定自執行 manifest 的網格與已核驗的選定訓練範圍：參數軸、選擇目標、方向、
 選定範圍與計畫／嘗試／完成數進入 `population.grid_digest`；`source_hash` 與
