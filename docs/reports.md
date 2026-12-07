@@ -464,9 +464,9 @@ only the net P&L of closed trades whose entry and exit bars are both inside the
 peak-to-trough interval; trade `net_pnl` already includes recorded fees, so no
 fee is subtracted again. Related-only references separate endpoint containment
 from status: trades whose endpoints cross the interval use
-`crosses_segment_boundary`, open positions use
-`open_position_marked_not_realized`, and contained trades with an unknown status
-use `unknown_trade_status`. Contained closed trades without a finite `net_pnl`
+`crosses_segment_boundary` regardless of status, while contained open positions
+use `open_position_marked_not_realized` and contained trades with an unknown
+status use `unknown_trade_status`. Contained closed trades without a finite `net_pnl`
 are excluded from the contribution and counted in `missing_evidence_reason`;
 that reason is reported even when the residual is zero, and the attribution is
 then `partial`. The remaining equity change is an explicit residual with reasons

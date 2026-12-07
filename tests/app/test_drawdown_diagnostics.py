@@ -529,6 +529,7 @@ def test_diagnostics_tool_description_states_evidence_limits(
         "eight related trade references",
         "gap flag",
         "closed trades whose entry and exit bars",
+        "open-position reason is for contained trades",
     ):
         assert phrase in description
 
