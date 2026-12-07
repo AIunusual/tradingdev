@@ -784,10 +784,9 @@ def test_unavailable_return_ratios_report_the_applicable_basis(
     response = StatisticsAnalysisResponse.model_validate(service.analyze("run"))
     result = response.summary.result
     assert result is not None
-    assert result["sharpe_ratio"] is None
-    assert result["return_information_ratio"] is None
-    unavailable = result["unavailable"]
-    assert isinstance(unavailable, dict)
+    assert result.sharpe_ratio is None
+    assert result.return_information_ratio is None
+    unavailable = result.unavailable
     assert unavailable["sharpe_ratio"] == reason
     assert unavailable["return_information_ratio"] == reason
     assert response.inference.psr.unavailable is not None
