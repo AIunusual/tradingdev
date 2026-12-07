@@ -855,6 +855,41 @@ def test_statistics_schema_states_both_ratio_bases(tmp_path: Path) -> None:
     assert "may be null" in description
 
 
+def test_statistics_schema_documents_only_implemented_behaviour(tmp_path: Path) -> None:
+    """The published prose must not promise reasons or refusals the service omits."""
+    workspace = WorkspacePaths(tmp_path / "workspace")
+    store = SQLiteStore(workspace)
+    server = MCPServer("statistics-schema-accuracy-test")
+    runs.register_statistics(
+        server, StatisticsService(workspace=workspace, store=store)
+    )
+
+    async def check() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        tools = {tool.name: tool for tool in await server.list_tools()}
+        schema = tools["analyze_run_statistics"].output_schema
+        assert schema is not None
+        response = _success_response(schema)
+        return (
+            schema,
+            _record_schema(schema, response, "summary"),
+            _record_schema(schema, response, "breakeven"),
+        )
+
+    schema, summary, breakeven = asyncio.run(check())
+    # The two frozen inputs can be null without an entry in unavailable.
+    unavailable = summary["properties"]["unavailable"]["description"]
+    assert "init_cash" in unavailable
+    assert "periods_per_year" in unavailable
+    # avg_loss is a magnitude, not a signed mean.
+    assert "absolute" in breakeven["properties"]["avg_loss"]["description"]
+    # The DSR objective gate belongs to the population change, not this contract.
+    response = _success_response(schema)
+    inference = _resolve(schema, response["properties"]["inference"])
+    dsr = inference["properties"]["dsr"]["description"]
+    assert "non-Sharpe" not in dsr
+    assert "objective" not in dsr
+
+
 def _validate_advertised(
     schema: dict[str, Any], node: dict[str, Any], value: Any
 ) -> None:

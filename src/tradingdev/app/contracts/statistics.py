@@ -84,8 +84,10 @@ class PerformanceSummaryRecord(ContractModel):
     """Independent descriptive summary on the run's original capital basis.
 
     Values are recomputed from the saved observations with the run's frozen
-    settings; they are not the engine's saved metrics. A null value always has
-    a reason code in ``unavailable`` and guidance in ``metric_guidance``.
+    settings; they are not the engine's saved metrics. A null computed metric
+    always has a reason code in ``unavailable`` and guidance in
+    ``metric_guidance``. ``init_cash`` and ``periods_per_year`` are frozen
+    inputs rather than computed metrics, so they may be null without a code.
     """
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
@@ -180,8 +182,9 @@ class PerformanceSummaryRecord(ContractModel):
     )
     unavailable: dict[str, str] = Field(
         description=(
-            "Metric name to reason code for each null field; look the code up "
-            "in metric_guidance for the next step and source."
+            "Reason code for each null computed metric; look the code up in "
+            "metric_guidance for the next step and source. init_cash and "
+            "periods_per_year are frozen inputs and may be null without a code."
         )
     )
 
@@ -196,10 +199,17 @@ class BreakevenSummaryRecord(ContractModel):
         description="Mean P&L of winning records; null when there is no winner."
     )
     avg_loss: float | None = Field(
-        description="Mean P&L of losing records; null when there is no loser."
+        description=(
+            "Mean absolute P&L of losing records: losses are negated before "
+            "averaging, so this is a positive magnitude. Null when there is no "
+            "loser."
+        )
     )
     payoff_ratio: float | None = Field(
-        description="avg_win / |avg_loss|; null when either side is absent."
+        description=(
+            "avg_win / avg_loss, both positive magnitudes; null when either "
+            "side is absent."
+        )
     )
     breakeven_win_rate: float | None = Field(
         description=(
@@ -355,10 +365,11 @@ class InferenceSection(ContractModel):
     dsr: InferenceOutcome[DSRRecord] = Field(
         description=(
             "Deflated Sharpe for the selected training scope of one verified "
-            "complete grid. A null hurdle or trial dispersion has a reason in "
-            "unavailable and guidance in metric_guidance. Test returns, other "
-            "training scopes and non-Sharpe objectives are refused, and correlated "
-            "trials can still bias the correction."
+            "optimization record, using the recorded attempt count as the trial "
+            "count. A null hurdle or trial dispersion has a reason in unavailable "
+            "and guidance in metric_guidance. Test returns and training scopes "
+            "other than the selected one are refused, and correlated trials can "
+            "still bias the correction."
         )
     )
     limitations: list[str]
@@ -393,8 +404,10 @@ class StatisticsAnalysisResponse(ContractModel):
     summary: StatisticsOutcome[PerformanceSummaryRecord] = Field(
         description=(
             "Descriptive summary recomputed from the saved observations on the "
-            "original capital basis. A null metric keeps its reason in the block's "
-            "unavailable map; these are not the engine's saved metrics."
+            "original capital basis. A null computed metric keeps its reason in "
+            "the block's unavailable map; the frozen inputs init_cash and "
+            "periods_per_year may be null without one. These are not the "
+            "engine's saved metrics."
         )
     )
     breakeven: StatisticsOutcome[BreakevenSummaryRecord] = Field(

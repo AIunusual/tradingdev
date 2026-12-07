@@ -62,6 +62,8 @@ MCP 用戶端可從工具清單的 `analyze_run_statistics.outputSchema` 查到�
 
 個別指標為 `null` 時，從所在結果或交易群組的
 `unavailable[指標名]` 取得原因碼，再查同一回覆的 `metric_guidance[原因碼]`。
+`init_cash` 與 `periods_per_year` 是凍結輸入而非計算指標，可能為 `null` 而沒有原因碼
+（volume 模式沒有本金基準；未宣告年化時年化為 `null`）。
 例如零交易時，損益兩平勝率是 `null`（`no_trades`），交易成本仍可為零。
 成交金額或其衍生比率溢位時，只有損益兩平區塊回報 `non_finite_result`。DSR 的年化門檻溢位時，
 僅 `hurdle_annualised` 為 `null`，以每期門檻算出的機率仍可用。
