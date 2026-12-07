@@ -6,6 +6,12 @@ from pydantic import Field, JsonValue
 
 from tradingdev.app.contracts.common import ContractModel, ErrorResponse
 from tradingdev.domain.backtest.execution_records import AccountState, ExecutionRecord
+from tradingdev.domain.performance.trade_cases import (
+    CaseBar,
+    CaseFill,
+    CaseRejection,
+    CaseSelection,
+)
 
 
 class HistoryQueryError(ErrorResponse):
@@ -144,3 +150,56 @@ class RunAccountHistoryResponse(HistoryLedgerResponse):
     states: list[AccountState]
     valuation_basis: Literal["bar_close"]
     timestamp_semantics: Literal["bar_timestamp_end_of_bar_state"]
+
+
+class HistoryCaseSummary(ContractModel):
+    """One bounded saved case, without its bars until a case is requested."""
+
+    case_id: str
+    kind: str
+    trade_id: int | None
+    direction: Literal["long", "short"] | None
+    anchor_bar_index: int
+    entry_bar_index: int | None
+    exit_bar_index: int | None
+    entry_in_window: bool
+    exit_in_window: bool
+    window_start_index: int
+    bar_count: int
+    fills: list[CaseFill]
+    rejections: list[CaseRejection]
+
+
+class HistoryCaseBars(ContractModel):
+    """The saved bars of the one requested case; join it by ``case_id``."""
+
+    case_id: str
+    bars: list[CaseBar]
+
+
+class RunCasesResponse(ContractModel):
+    """Saved execution cases, their selection rule and explicit availability.
+
+    The identity fields mirror ``HistoryScopeIdentity`` without paging: the
+    number of cases is bounded by the saved selection, not by caller limits.
+    """
+
+    success: Literal[True]
+    run_id: str
+    scope: str
+    manifest_hash: str | None
+    mode: Literal["signal", "volume"]
+    parameters: dict[str, JsonValue]
+    parameter_provenance: str
+    parameters_complete: bool
+    calendar_timezone: Literal["UTC"] = "UTC"
+    availability: Literal["available", "unavailable", "not_selected"]
+    source: Literal["saved_execution"] = "saved_execution"
+    reason: str | None = None
+    detail: str | None = None
+    case_count: int = 0
+    empty_reason: Literal["no_trades"] | None = None
+    selection: CaseSelection | None = None
+    cases: list[HistoryCaseSummary] = Field(default_factory=list)
+    case: HistoryCaseBars | None = None
+    next_step: str | None = None

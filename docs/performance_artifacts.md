@@ -81,7 +81,11 @@ The optional trace hook is saved beside `strategy_parameters` for a full backtes
 each walk-forward fold frame, each fixed-comparison candidate, each optimization
 training trial and the optimization's selected `test` evaluation. For bundled
 ML strategies it is recorded for both automatic and named geometry; other
-strategies that do not implement the hook retain their existing metadata. These
+strategies that do not implement the hook retain their existing metadata. A trace
+that cannot be stored as JSON is omitted from the saved metadata, which records
+`rolling_trace_omitted: "unserializable"` instead; the completed backtest is still
+published, and the saved trade cases treat that scope by their own availability
+rules rather than by the omitted trace. These
 bundled strategies require training and support walk-forward execution only;
 the hook on the other paths does not expand their supported modes. A supported
 comparison candidate is a backtest in its own right, so its `full` scope can
@@ -195,6 +199,11 @@ These use VectorBT generic accounting, not exchange wallet, perpetual-contract
 margin, liquidation or funding accounting. A negative position denotes short
 base-asset quantity; it is not a stock share count. Market fields are the original
 bar, so a daily record cannot supply intraday bid/ask prices.
+
+Bounded execution cases are a separate `trade_cases.json` artifact, not part of
+`observations.json`: they copy only the bars around selected events, so every
+metric reply keeps its size. Their format, selection rule and integrity checks are
+defined in [Saved Trade Cases](run_artifacts.md#saved-trade-cases).
 
 The metadata's `observations` block declares availability and valuation/time
 semantics. Old JSON missing these optional fields loads as `null` (`not_recorded`);

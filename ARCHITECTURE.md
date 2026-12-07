@@ -262,7 +262,12 @@ CLI 透過 ArtifactService 保存，均共用儲存 adapters。SQLite 保存索�
 
 RunService 查詢 run 與指標，ArtifactService 探索與讀取檔案。Dashboard 使用已保存的
 PipelineResult；最佳化沒有此 pickle。讀取依保存路徑，不用目前 YAML 重建查找鍵，
-也不自動重用以前的回測。格式與查詢入口見[執行產物契約](docs/run_artifacts.md)。
+也不自動重用以前的回測。有 pipeline 的 signal 模式執行（回測、walk-forward 與比較子結果、
+CLI 儲存）另由 `domain/performance/trade_cases.py` 擷取有限案例；最佳化發布只有績效產物，
+不產生案例。`adapters/storage/trade_cases.py` 負責在 run 的 publication guard 內發布，
+發布與完整性語意由儲存契約維護。歷史查詢與報告讀該檔案並與保存的觀察值交叉核對，
+不重跑策略。格式與查詢入口見
+[執行產物契約](docs/run_artifacts.md)、[保存案例](docs/run_artifacts.md#saved-trade-cases)。
 
 `ArtifactService.read_download` 透過 storage adapter 核對已登錄確認單、報告、
 研究 ZIP 與 `PlateauStore` 登錄之參數平臺 JSON 的固定路徑、雜湊及實際回傳 bytes；
@@ -333,7 +338,7 @@ Leaderboard 保存候選參數、訊號指紋與評估條件，依 domain 指標
 report CLI 共用此路徑。
 HTML 的 ML 章節與回測證據分開呈現，不推定模型與 run 的來源關聯。排行榜後續替換不改變
 已發布報告；未選取 ML 時不加入 ML 區塊。新產生報告採用包含研究解讀與診斷的
-模板 24，報告身分會隨內容與模板更新；已保存報告不改寫。
+現行模板，報告身分會隨內容與模板更新；已保存報告不改寫。
 這些報告另行登錄為 SQLite artifacts；選取、呈現與保存契約見[報告文件](docs/reports.md)。
 
 ## 績效計算與對話摘要
@@ -451,7 +456,7 @@ Codex CLI 專用入口由 `adapters/clients/` 驅動 app-server，轉譯可見�
 
 ### 歷史查詢與報告組裝
 
-TradeHistoryService 從已核驗 JSON 與 manifest 提供參數、交易、委託及帳戶查詢，
+TradeHistoryService 從已核驗 JSON 與 manifest 提供參數、交易、委託、帳戶及已保存案例查詢，
 保留 scope、來源與分頁身分；不能用配對交易補造缺失委託，或將聚合 fold 變成權益序列。
 Signal 的原生 order attempts 與帳戶紀錄由共用執行記錄模型保存，使用 generic accounting，
 不宣稱是交易所錢包、保證金或資金費率帳本。

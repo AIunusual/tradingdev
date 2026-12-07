@@ -41,6 +41,7 @@ _READ_ONLY_TOOLS = {
     "get_run_equity",
     "get_run_executions",
     "get_run_account_history",
+    "get_run_cases",
     "get_report_sections",
     "get_research_notes",
     "get_strategy_representatives",

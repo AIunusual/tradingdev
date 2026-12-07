@@ -164,6 +164,7 @@ backtest:
         "strategy_source",
         "performance_json",
         "observations_json",
+        "trade_cases",
     }
     assert artifacts["config_snapshot"]["metadata"]["config_hash"] == run["config_hash"]
     assert artifacts["strategy_source"]["metadata"]["source_path"] == str(

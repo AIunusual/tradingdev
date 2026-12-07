@@ -44,6 +44,10 @@ from tradingdev.app.trade_history_service import (
 )
 from tradingdev.domain.diagnostics import DiagnosticContext
 from tradingdev.domain.execution import ManifestError
+from tradingdev.domain.performance.trade_cases import (
+    TradeCaseArtifacts,
+    verify_trade_cases,
+)
 from tradingdev.domain.presentation.ledger import build_ledger
 from tradingdev.domain.presentation.reports import (
     REPORT_RECIPES,
@@ -390,6 +394,22 @@ class ReportService:
                             "account_history_count": _record_count(
                                 scope["observations"], "account_history"
                             ),
+                            "case_count": len(scope["cases"]["cases"]),
+                            "case_status": scope["cases"]["status"],
+                            "case_reason": scope["cases"]["reason"],
+                        }
+                        for scope in run["scopes"]
+                    }
+                    for run in payload["runs"]
+                },
+                "cases": {
+                    run["identity"]["run_id"]: {
+                        scope["scope_id"]: {
+                            "status": scope["cases"]["status"],
+                            "reason": scope["cases"]["reason"],
+                            "empty_reason": scope["cases"]["empty_reason"],
+                            "case_count": len(scope["cases"]["cases"]),
+                            "kinds": [case["kind"] for case in scope["cases"]["cases"]],
                         }
                         for scope in run["scopes"]
                     }
@@ -484,8 +504,15 @@ class ReportService:
                 )
             scopes: list[dict[str, Any]] = []
             config = loaded.manifest.config_copy() if loaded.manifest else None
+            case_evidence = self._history.load_cases(run_id)
+            if case_evidence is not None:
+                try:
+                    verify_trade_cases(case_evidence, loaded.observations)
+                except ValueError as exc:
+                    raise HistoryReadError("case_evidence_invalid", str(exc)) from exc
             for scope_id, scope in bundle.scopes.items():
                 entry = {"scope_id": scope_id, **scope.model_dump(mode="json")}
+                entry["cases"] = _case_payload(case_evidence, scope_id)
                 benchmark = bundle.benchmarks.get(scope_id)
                 entry["benchmark"] = (
                     None if benchmark is None else benchmark.model_dump(mode="json")
@@ -625,6 +652,34 @@ def _encode(value: dict[str, Any]) -> bytes:
 
 def _error(code: str, message: str) -> dict[str, Any]:
     return {"success": False, "code": code, "error": message}
+
+
+def _case_payload(
+    artifacts: TradeCaseArtifacts | None, scope_id: str
+) -> dict[str, Any]:
+    """Keep an absent artifact distinct from a scope that saved no cases."""
+    bundle = None if artifacts is None else artifacts.scopes.get(scope_id)
+    if bundle is None:
+        return {
+            "status": "unavailable",
+            "reason": "case_artifact_missing"
+            if artifacts is None
+            else "case_scope_missing",
+            "detail": None,
+            "empty_reason": None,
+            "selection": None,
+            "cases": [],
+        }
+    return {
+        "status": bundle.status,
+        "reason": bundle.reason,
+        "detail": bundle.detail,
+        "empty_reason": bundle.empty_reason,
+        "selection": None
+        if bundle.selection is None
+        else bundle.selection.model_dump(mode="json"),
+        "cases": [case.model_dump(mode="json") for case in bundle.cases],
+    }
 
 
 def _record_count(observations: dict[str, Any] | None, field: str) -> int | None:

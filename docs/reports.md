@@ -14,9 +14,9 @@ Saved ML candidates can instead be selected with `ml_entry_ids`, either alone or
 alongside one of the run/comparison selectors. Select 1–50 distinct entry IDs from
 recorded evaluations or leaderboard results; never infer a model-to-run relationship.
 The ML block and its presentation are absent when no ML evidence is selected.
-Newly generated reports include interpretation and diagnostic fields under template
-version 24, so their identity differs from earlier templates even without ML.
-Previously saved reports are not rewritten.
+Newly generated reports include interpretation, diagnostic and saved-case fields
+under template version 25, so their identity differs from earlier templates even
+without ML. Previously saved reports are not rewritten.
 Alternatively, pass `comparison_job_id` with no `run_ids` (CLI:
 `--comparison-job-id`, exclusive with repeatable `--run-id`). The parent must be
 terminal with a complete ledger. This selector includes every approved candidate;
@@ -120,9 +120,9 @@ Up to 20 plain-text title/text notes
 replace computed values or inject HTML. The client selects information and writes
 interpretation; the server renders tables, charts and document structure.
 
-Report schema 3 / template 24 uses two navigation levels within one offline HTML
+Report schema 4 / template 25 uses two navigation levels within one offline HTML
 file when at least one detail section (`settings`, `metrics`, `benchmark`,
-`equity`, `ledger`, or `trades`) is selected. The overview compares every loaded
+`equity`, `ledger`, `trades`, or `cases`) is selected. The overview compares every loaded
 run/scope, including effective parameters, date coverage, train/test role,
 principal saved metrics, and the baseline symbol, its buy-and-hold return and the
 strategy's excess return over it.
@@ -154,7 +154,7 @@ selected `provenance` and `limitations` sections appear directly in the main vie
 The overview, if selected, stays first; other sections keep their requested order.
 Unknown result hashes leave the main view visible rather than opening empty details.
 The standard recipe is `overview`, `research`, `settings`, `metrics`,
-`benchmark`, `equity`, `ledger`, `trades`, `limitations`, `provenance`;
+`benchmark`, `equity`, `ledger`, `trades`, `cases`, `limitations`, `provenance`;
 comparison is `overview`, `research`, `metrics`, `benchmark`, `equity`,
 `provenance`; trades is `overview`, `research`, `ledger`, `trades`, `provenance`.
 The `ml_research` recipe contains `ml`. ML evidence stays in the main view and is
@@ -178,7 +178,8 @@ unchanged. Existing reports retain their original versions and remain untouched.
 Section selection determines the optional presentation without pruning the loaded
 or embedded data. Every HTML report embeds the complete loaded payload as JSON,
 including all scopes of the requested runs, saved metrics, trades, equity,
-execution configuration and selected ML evidence, even for `sections=[]`.
+bounded saved cases, execution configuration and selected ML evidence, even for
+`sections=[]`.
 Omitting a section does not remove its underlying data from the HTML; recipients
 of the file can still read that embedded data.
 
@@ -263,7 +264,7 @@ overlay is omitted. The
 baseline is not selected by the client: there is no request parameter for it,
 and the same market always yields the same reference. An undefined asset class
 or an unusable baseline is reported with its reason and never as a zero return.
-The schema 3 manifest has a `benchmarks` mapping keyed first by run ID and then
+The schema 4 manifest has a `benchmarks` mapping keyed first by run ID and then
 by scope ID. Each entry summarizes `status`, baseline `id` and `symbol`,
 `asset_class`, `source`, `dataset_id`, `reason` and `coverage`. Scopes without
 saved benchmark evidence are omitted, so a run can have an empty mapping.
@@ -271,6 +272,12 @@ These manifest entries contain discovery and coverage summaries; the HTML's
 embedded scope payload retains the complete benchmark evidence, including
 costs, metric values, timestamps, returns and equity series, even when the
 benchmark section is not selected.
+
+The schema 4 manifest also carries a `cases` mapping keyed first by run ID and
+then by scope ID, with `status`, `reason`, `empty_reason`, `case_count` and the
+saved `kinds`. It records case availability for every loaded scope independently
+of section selection: omitting the `cases` section hides the charts and tables but
+does not remove this manifest entry or the embedded evidence.
 
 Reports generated from results saved before benchmark evidence existed say so
 explicitly; they are not recomputed from current market data. Walk-forward
@@ -312,12 +319,31 @@ recorded. A matching check does not validate the strategy, market quotes or exch
 accounting, and close records do not invent missing debt values.
 The `trades` section is supplementary paired-trade PnL rather than the reconciliation
 ledger; a reversal can close one paired trade and open another in a single fill.
+The `cases` section renders the bounded execution cases saved with the run: an
+offline SVG candlestick chart with signal and fill marks kept apart, plus a text
+table of the same bars. The chart's price axis spans the saved highs, lows and
+fill prices, so a fill that slipped outside the bar range stays visible. Each
+mark sits on the bar that recorded it: the strategy decision on the bar whose
+close produced it, and a signal-driven fill on the following bar. Stop and
+take-profit fills follow their own rules and may land on the signal bar. Prices,
+fees and slippage come from the saved execution; the report never downloads market
+data or reruns the strategy. When cases are
+available the section states the selection rule, the case and window caps, the
+kinds actually observed, and that the excerpt is not a complete behaviour or
+performance sample; a scope whose selected cases are empty shows only the
+no-trades notice, and an unavailable scope shows its reason instead. A run without
+saved cases states that the evidence is unavailable instead of drawing a
+reconstruction. A cited case artifact that fails the checks in the
+[Saved Trade Cases](run_artifacts.md#saved-trade-cases) contract - its digest or
+its recorded bars, fills, rejections and trade references - blocks generation
+instead of publishing inconsistent evidence, like any other corrupt source.
 
 All saved scopes are validated, including sources of omitted sections. Scalar
 observations and aggregate fold statistics remain distinct. Missing or corrupt
 sources fail generation. The report names selected/omitted sections rather than
 claiming every suggested section is present. Included record tables expose all
-records and local CSV export; SVG equity and drawdown charts
+records and local CSV export; the bounded cases excerpt renders as an HTML chart
+and table without a separate export. SVG equity, drawdown and case charts
 and scripts are embedded for offline use. UTC times, units, unavailable reasons,
 provenance and known overlap/interpretation limits are supplied by the backend.
 Static record tables are embedded as semantic HTML inside `noscript` elements.

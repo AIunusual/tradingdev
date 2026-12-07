@@ -26,6 +26,7 @@ from tradingdev.adapters.storage.filesystem import (
 )
 from tradingdev.adapters.storage.performance import PerformanceStore
 from tradingdev.adapters.storage.sqlite import SQLiteStore, get_sqlite_store
+from tradingdev.adapters.storage.trade_cases import TradeCaseStore
 from tradingdev.app.contracts.common import DEFAULT_PAGE_LIMIT, Page
 from tradingdev.app.contracts.research import ArtifactIdentity
 from tradingdev.app.pagination import paginate
@@ -36,6 +37,10 @@ from tradingdev.app.run_lineage import (
 from tradingdev.domain.backtest.pipeline_result import PipelineResult
 from tradingdev.domain.execution import ManifestError
 from tradingdev.domain.performance.artifacts import bundles_from_pipeline
+from tradingdev.domain.performance.trade_cases import (
+    cases_from_pipeline,
+    verify_trade_cases,
+)
 from tradingdev.shared.utils.cache import cache_dir, compute_cache_key
 
 
@@ -228,13 +233,39 @@ class ArtifactService:
         )
         run_id = f"cli_{key}_{uuid4().hex}"
         performance = bundles_from_pipeline(run_id, pipeline, metrics)
+        dataset_id = (
+            sha256_file(processed_path)
+            if processed_path.exists()
+            else sha256_text(str(processed_path))
+        )
+        case_store = TradeCaseStore(self._workspace, self._store)
+        backtest = config_payload.get("backtest", {})
+        cases = cases_from_pipeline(
+            run_id,
+            pipeline,
+            strategy_id=strategy_id,
+            revision_id=source.revision_id,
+            source_hash=source.source_hash,
+            dataset_id=dataset_id,
+            symbol=backtest.get("symbol") if isinstance(backtest, dict) else None,
+            timeframe=backtest.get("timeframe") if isinstance(backtest, dict) else None,
+            scope_parameters={
+                scope_id: scope.parameters
+                for scope_id, scope in performance.performance.scopes.items()
+            },
+        )
+        verify_trade_cases(cases, performance.observations)
         directory = cache_dir()
         cache_path = directory / f"{run_id}.pkl"
         performance_store = PerformanceStore(self._workspace, self._store)
         with performance_store.publication(
             performance,
             metrics,
-            [self._workspace.runs / run_id / "manifest.json", cache_path],
+            [
+                self._workspace.runs / run_id / "manifest.json",
+                cache_path,
+                case_store.path(run_id),
+            ],
         ) as existing:
             if existing:
                 return cache_path
@@ -247,11 +278,6 @@ class ArtifactService:
 
             config_hash = sha256_text(
                 yaml.safe_dump(config_payload, sort_keys=False, allow_unicode=True)
-            )
-            dataset_id = (
-                sha256_file(processed_path)
-                if processed_path.exists()
-                else sha256_text(str(processed_path))
             )
             self._store.create_run(
                 run_id=run_id,
@@ -291,4 +317,5 @@ class ArtifactService:
                 },
             )
             PerformanceStore(self._workspace, self._store).publish(performance)
+            case_store.publish(cases)
         return cache_path
