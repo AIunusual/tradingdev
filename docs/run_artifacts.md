@@ -1047,8 +1047,9 @@ artifact is registered. Recovery refuses a run whose marker survives without a
 registered artifact, and a repeat publication that supplies the same cases repairs
 the omission. Legacy runs never wrote the marker, so they keep their existing
 behaviour. The CLI save path (`cache_pipeline_result`) publishes the case artifact
-directly after verifying it and writes no marker; re-running the same save
-recreates the artifact.
+directly after verifying it and writes no marker. Each CLI save creates a new run
+with its own identifier, so repeating a save adds a new run; it does not restore
+an earlier run's missing artifact.
 
 ## Ranking Saved Run Scopes
 
