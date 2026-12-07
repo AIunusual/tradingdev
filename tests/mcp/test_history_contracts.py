@@ -85,6 +85,7 @@ def _publish(
     missing_entry: bool = False,
     timestamps: bool = True,
     settings: dict[str, Any] | None = None,
+    equity_curve: list[float] | None = None,
 ) -> None:
     params = {"fast": 12, "slow": 26, "nested": {"signal": 9}}
     config = {
@@ -146,15 +147,19 @@ def _publish(
             },
         }
     )
+    values = [1000.0, 1010.0, 1015.0] if equity_curve is None else equity_curve
+    curve: list[float | None] = [*values]
     observations = ScopeObservations(
         init_cash=1000.0,
-        equity_curve=[1000.0, 1010.0, 1015.0],
-        returns=[0.0, 0.01, 0.004950495],
-        timestamps=[
-            "2024-01-01T00:00:00Z",
-            "2024-01-02T00:00:00Z",
-            "2024-01-03T00:00:00Z",
-        ]
+        equity_curve=curve,
+        returns=[
+            0.0,
+            *[
+                (later - earlier) / earlier
+                for earlier, later in zip(values, values[1:], strict=False)
+            ],
+        ],
+        timestamps=[f"2024-01-{day:02d}T00:00:00Z" for day in range(1, len(values) + 1)]
         if timestamps
         else None,
         trades=[
@@ -850,6 +855,13 @@ def test_statistics_schema_states_both_ratio_bases(tmp_path: Path) -> None:
     assert "may be null" in description
 
 
+def _validate_advertised(
+    schema: dict[str, Any], node: dict[str, Any], value: Any
+) -> None:
+    """Validate a returned block against the schema the client was given."""
+    Draft202012Validator({**node, "$defs": schema["$defs"]}).validate(value)
+
+
 def test_saved_backtest_exposes_both_ratios_through_the_registered_tool(
     tmp_path: Path,
 ) -> None:
@@ -873,12 +885,18 @@ def test_saved_backtest_exposes_both_ratios_through_the_registered_tool(
     }
     _publish(workspace, store, settings=settings)
 
-    async def check() -> dict[str, Any]:
-        return await _call(
+    async def check() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        tools = {tool.name: tool for tool in await server.list_tools()}
+        schema = tools["analyze_run_statistics"].output_schema
+        assert schema is not None
+        payload = await _call(
             server, "analyze_run_statistics", {"run_id": "run", "scope": "full"}
         )
+        node = _record_schema(schema, _success_response(schema), "summary")
+        return payload, schema, node
 
-    response = StatisticsAnalysisResponse.model_validate(asyncio.run(check()))
+    payload, schema, node = asyncio.run(check())
+    response = StatisticsAnalysisResponse.model_validate(payload)
     summary = response.summary.result
     assert response.summary.status == "available"
     assert summary is not None
@@ -906,6 +924,42 @@ def test_saved_backtest_exposes_both_ratios_through_the_registered_tool(
     assert summary.closed_trades.unavailable["profit_factor"] == "unbounded"
     assert summary.closed_trades.total_trades == 1
     assert summary.total_pnl == 15.0
+    _validate_advertised(schema, node, payload["summary"]["result"])
+
+
+def test_flat_equity_advertises_nullable_ratios_with_their_reason(
+    tmp_path: Path,
+) -> None:
+    """An absent ratio must be a declared null, not an undeclared value."""
+    workspace = WorkspacePaths(tmp_path / "workspace")
+    store = SQLiteStore(workspace)
+    server = MCPServer("statistics-null-ratio-test")
+    runs.register_statistics(
+        server, StatisticsService(workspace=workspace, store=store)
+    )
+    _publish(workspace, store, equity_curve=[1000.0] * 5)
+
+    async def check() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        tools = {tool.name: tool for tool in await server.list_tools()}
+        schema = tools["analyze_run_statistics"].output_schema
+        assert schema is not None
+        payload = await _call(
+            server, "analyze_run_statistics", {"run_id": "run", "scope": "full"}
+        )
+        node = _record_schema(schema, _success_response(schema), "summary")
+        return payload, schema, node
+
+    payload, schema, node = asyncio.run(check())
+    response = StatisticsAnalysisResponse.model_validate(payload)
+    summary = response.summary.result
+    assert response.summary.status == "available"
+    assert summary is not None
+    assert summary.sharpe_ratio is None
+    assert summary.return_information_ratio is None
+    assert summary.unavailable["sharpe_ratio"] == "zero_denominator"
+    assert summary.unavailable["return_information_ratio"] == "zero_denominator"
+    assert summary.total_pnl == 0.0
+    _validate_advertised(schema, node, payload["summary"]["result"])
 
 
 def test_unavailable_summary_block_keeps_the_published_fields(tmp_path: Path) -> None:
@@ -931,16 +985,22 @@ def test_unavailable_summary_block_keeps_the_published_fields(tmp_path: Path) ->
         },
     )
 
-    async def check() -> tuple[dict[str, Any], dict[str, Any]]:
+    async def check() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], Any]:
         tools = {tool.name: tool for tool in await server.list_tools()}
         schema = tools["analyze_run_statistics"].output_schema
         assert schema is not None
+        response_schema = _success_response(schema)
         payload = await _call(
             server, "analyze_run_statistics", {"run_id": "run", "scope": "full"}
         )
-        return payload, _record_schema(schema, _success_response(schema), "summary")
+        return (
+            payload,
+            schema,
+            _record_schema(schema, response_schema, "summary"),
+            _resolve(schema, response_schema["properties"]["summary"]),
+        )
 
-    payload, node = asyncio.run(check())
+    payload, schema, node, outcome = asyncio.run(check())
     response = StatisticsAnalysisResponse.model_validate(payload)
     assert response.summary.status == "unavailable"
     assert response.summary.result is None
@@ -950,3 +1010,4 @@ def test_unavailable_summary_block_keeps_the_published_fields(tmp_path: Path) ->
     assert set(node["properties"]) == set(PerformanceSummaryRecord.model_fields)
     assert "sharpe_ratio" in node["properties"]
     assert "return_information_ratio" in node["properties"]
+    _validate_advertised(schema, outcome, payload["summary"])
