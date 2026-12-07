@@ -332,8 +332,8 @@ Leaderboard 保存候選參數、訊號指紋與評估條件，依 domain 指標
 `ReportService` 將選取內容固定於獨立 ML 報告，或附加到 run／固定比較報告；MCP 與
 report CLI 共用此路徑。
 HTML 的 ML 章節與回測證據分開呈現，不推定模型與 run 的來源關聯。排行榜後續替換不改變
-已發布報告；未選取 ML 時不加入 ML 區塊。新產生報告採用包含研究解讀與診斷的
-模板 24，報告身分會隨內容與模板更新；已保存報告不改寫。
+已發布報告；未選取 ML 時不加入 ML 區塊。新產生報告採用包含研究解讀、
+門檻診斷與具型別回撤證據的模板 25，報告身分會隨內容與模板更新；已保存報告不改寫。
 這些報告另行登錄為 SQLite artifacts；選取、呈現與保存契約見[報告文件](docs/reports.md)。
 
 ## 績效計算與對話摘要
@@ -406,8 +406,14 @@ Bootstrap 內部的 `comparison.align_returns` 拒絕非有限報酬後取標籤
 測試也可直接注入 provider tuple。不是把 Maverick 套件當成 domain 基類。
 
 深度診斷應保留 provider／版本、證據、不可用原因與限制，先加入可重現的離線測試。
-目前 evidence 是具單位的數值指標；若需時間區段、交易索引或情境分類，應擴充正式
-證據模型並同步更新 HTML、工具 schema 與測試，而非把新事實藏在 LLM 文字中。
+`MetricEvidence` 可攜帶具型別的 `DrawdownSegmentEvidence`；`DiagnosticContext` 攜帶
+run／scope、資料身分與模式，各 provider 回傳的 `DiagnosticResult` 再附加算法版本。
+MCP 與 ReportService 共用同一個 `DiagnosticService` 實例與 provider tuple，
+替換 provider 時兩端同時生效。
+`DrawdownContributionDiagnostics` 是與門檻規則並存的可替換 provider，只做保存資料的
+會計／路徑描述，不加入 OHLCV、市場制度或因果分析，也不授權新回測。
+區段選取、損益歸屬、缺值降級、容量上限與交付格式見
+[報告與診斷契約](docs/reports.md#research-interpretation-and-diagnostic-providers)。
 行情型態／波動診斷若需要 OHLCV，須另以固定資料身分載入並驗證對齊後加入 context；
 目前 context 沒有承諾原始行情。資料不足回報 unavailable，不由 provider 隱式抓取行情或回測。
 規則或契約改變須更新 provider／報告版本；既有報告及封存保持原樣。

@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from tradingdev.adapters.presentation.html import details_html, escape
+from tradingdev.adapters.presentation.html import details_html, escape, pairs_html
 
 
 def render_interpretation(payload: dict[str, Any]) -> str:
@@ -35,6 +35,48 @@ def render_interpretation(payload: dict[str, Any]) -> str:
             )
             + "</p>"
         )
+    body += "<section id='saved-drawdown-evidence'><h2>保存資料的回撤區段證據</h2>"
+    for run in payload["runs"]:
+        for scope in run["scopes"]:
+            for result in scope["diagnostics"]:
+                for finding in result.get("findings", []):
+                    for item in finding.get("evidence", []):
+                        segment = item.get("segment")
+                        if segment is None:
+                            continue
+                        attribution = segment["attribution"]
+                        body += (
+                            f"<h3>{escape(run['identity']['run_id'])} / "
+                            f"{escape(scope['scope_id'])} / "
+                            f"{escape(segment['segment_id'])}</h3>"
+                        )
+                        body += pairs_html(
+                            {
+                                "狀態": segment["status"],
+                                "peak bar": segment["peak"]["bar_index"],
+                                "trough bar": segment["trough"]["bar_index"],
+                                "recovery bar": segment["recovery"]["bar_index"]
+                                if segment.get("recovery")
+                                else "unavailable",
+                                "回撤金額": segment["amount"],
+                                "回撤比例": segment["fraction"]
+                                if segment.get("fraction") is not None
+                                else segment.get("fraction_unavailable_reason"),
+                                "會計口徑": segment["period"]["basis"],
+                                "可核對貢獻": attribution.get("attributed_pnl"),
+                                "殘差": attribution.get("residual_pnl"),
+                                "殘差原因": attribution.get("residual_reason"),
+                                "缺失證據": attribution.get("missing_evidence_reason")
+                                or "none",
+                                "成本口徑": attribution["cost_basis"],
+                                "缺口": segment.get("gap_reason") or "none",
+                            }
+                        )
+                        body += (
+                            "<p class='muted'>這是已保存資料的會計／路徑描述，"
+                            "不是虧損原因或改善有效的證明；建議未經確認不授權新實驗。</p>"
+                        )
+    body += "</section>"
     body += "<details><summary>診斷來源、指標依據與適用限制</summary>"
     for run in payload["runs"]:
         for scope in run["scopes"]:

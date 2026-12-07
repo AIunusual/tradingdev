@@ -21,7 +21,7 @@ from tradingdev.app.contracts.reports import (
     ReportResponse,
     ReportSectionCatalog,
 )
-from tradingdev.app.diagnostic_service import DiagnosticService, RunDiagnostics
+from tradingdev.app.diagnostic_service import RunDiagnostics  # noqa: TC001
 
 if TYPE_CHECKING:
     from mcp.server import MCPServer
@@ -45,14 +45,21 @@ def register(
     def get_run_diagnostics(
         run_id: str, scope: str | None = None
     ) -> RunDiagnostics | ErrorResponse:
-        """Inspect bounded heuristic findings with saved metric evidence and limits.
+        """Inspect bounded findings with typed saved evidence and limits.
 
-        Omitted scope selects the saved default; aggregate scopes are explicitly
-        unavailable. Suggestions are untested experiments, not causes or approval.
-        Market regimes/volatility sensitivity are not measured by this provider.
-        Read relevant trades/equity before making more specific claims.
+        Omitted scope uses saved default; aggregates unavailable.
+        One provider keeps fixed metric thresholds; another reports peak-to-trough
+        drawdown segments with bar/trade refs, contribution, residual and
+        unavailable reasons. At most three segments and eight related trade
+        references per segment are returned. A segment may bridge missing
+        equity observations and carries a gap flag; the interval is not a
+        continuous observed path. Attributed PnL uses only closed trades whose
+        entry and exit bars are both inside peak-to-trough; open-position reason
+        is for contained trades. Contributions are accounting/path notes, not causes.
+        Suggestions are untested; no execution authorized. No regime/volatility
+        diagnosis. Read trades/equity.
         """
-        return DiagnosticService(history).get(run_id, scope)
+        return reports.diagnostics.get(run_id, scope)
 
     @mcp.tool(annotations=read_only)
     def find_runs(

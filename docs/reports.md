@@ -14,8 +14,9 @@ Saved ML candidates can instead be selected with `ml_entry_ids`, either alone or
 alongside one of the run/comparison selectors. Select 1–50 distinct entry IDs from
 recorded evaluations or leaderboard results; never infer a model-to-run relationship.
 The ML block and its presentation are absent when no ML evidence is selected.
-Newly generated reports include interpretation and diagnostic fields under template
-version 24, so their identity differs from earlier templates even without ML.
+Newly generated reports include interpretation, threshold diagnostics and typed
+drawdown evidence under template version 25, so their identity differs from
+earlier templates even without ML.
 Previously saved reports are not rewritten.
 Alternatively, pass `comparison_job_id` with no `run_ids` (CLI:
 `--comparison-job-id`, exclusive with repeatable `--run-id`). The parent must be
@@ -120,7 +121,7 @@ Up to 20 plain-text title/text notes
 replace computed values or inject HTML. The client selects information and writes
 interpretation; the server renders tables, charts and document structure.
 
-Report schema 3 / template 24 uses two navigation levels within one offline HTML
+Report schema 3 / template 25 uses two navigation levels within one offline HTML
 file when at least one detail section (`settings`, `metrics`, `benchmark`,
 `equity`, `ledger`, or `trades`) is selected. The overview compares every loaded
 run/scope, including effective parameters, date coverage, train/test role,
@@ -443,15 +444,63 @@ adaptation, not an installed Maverick server or its complete analysis engine.
 The adapter and distributed license identify the source and changes. Native
 TradingDev data remains authoritative; providers receive the original scope and
 observations so later diagnostics can use more than these aggregate metrics.
+A second, independent provider (`drawdown_contribution`, algorithm version
+`drawdown-contribution-1`) reads the same saved equity, timestamp, trade and
+account observations. It remains a separate result beside the Maverick rules;
+the heuristic thresholds are never converted into a causal policy.
 
-Each response retains provider/version, findings, metric evidence, suggested
-checks, evaluated rules, unavailable rules and limitations. The inherited
-thresholds are heuristic review prompts, not user risk limits or causal evidence.
-Missing metrics are not zero; aggregate folds are unavailable; portfolio-return
-rules do not apply to volume mode. Trade counts mean closed trades and are not
-normalized by research duration. Kelly/risk-reward checks lack a corresponding
-saved metric and are explicitly unavailable. No finding is not a suitability
-verdict. The provider does not diagnose market regimes or volatility sensitivity.
+The drawdown provider selects running-peak to next-recovery (or end-of-data)
+episodes, ranks them by absolute amount descending then earliest peak, and caps
+the response at three segments. Missing or non-finite equity values are skipped;
+a segment may therefore bridge an observation gap, which is flagged with
+`gap_bridged` and a `gap_reason`. For an unrecovered episode the gap scan covers
+the rest of the saved observations even though the reported period stays
+peak-to-trough. Such an interval does not establish a continuous observed equity
+path. Each segment carries typed peak/trough/recovery
+bar references with saved timestamps when recorded and `null` otherwise, a
+closed observation period with an explicit accounting basis, and a bounded
+contribution block. Attribution sums
+only the net P&L of closed trades whose entry and exit bars are both inside the
+peak-to-trough interval; trade `net_pnl` already includes recorded fees, so no
+fee is subtracted again. Related-only references separate endpoint containment
+from status: trades whose endpoints cross the interval use
+`crosses_segment_boundary` regardless of status, while contained open positions
+use `open_position_marked_not_realized` and contained trades with an unknown
+status use `unknown_trade_status`. Contained closed trades without a finite `net_pnl`
+are excluded from the contribution and counted in `missing_evidence_reason`;
+that reason is reported even when the residual is zero, and the attribution is
+then `partial`. The remaining equity change is an explicit residual with reasons
+(open mark-to-market, other periods, other account equity changes, or no fully
+contained contributing trades), never silently assigned to trades.
+When account history is present, the saved interval changes in equity, cash and
+position asset value are reported alongside the residual; legacy or volume-mode
+results state
+`account_history_unavailable` or `unsupported_volume_accounting`. Volume mode
+uses cumulative P&L basis and keeps the drawdown fraction unavailable rather
+than dividing by an unstable denominator. A finite zero drawdown uses
+`unit="fraction"` only when portfolio-mode peak equity is positive; volume mode
+or non-positive equity uses `unit="pnl"` and says the fraction is not
+applicable. A finite zero amount is distinct from `unavailable`; absent or
+too-short equity produces `unavailable`, not zero. A non-positive peak inside a
+segment likewise keeps the fraction unavailable with reason
+`non_positive_peak_equity` and reports the amount with `unit="pnl"`.
+At most eight related trade references are returned per segment. The aggregate
+includes qualifying trades omitted by that cap, so the full contribution cannot
+be independently recomputed from the capped references alone.
+
+Each response retains provider/version, run/scope, saved data identity, algorithm
+version, findings, typed metric evidence, suggested checks, evaluated rules,
+unavailable rules and limitations. The inherited thresholds are heuristic review
+prompts, not user risk limits or causal evidence. Missing metrics are not zero;
+aggregate folds are unavailable; portfolio-return rules do not apply to volume
+mode. Trade counts mean closed trades and are not normalized by research duration.
+Kelly/risk-reward checks lack a corresponding saved metric and are explicitly
+unavailable. No finding is not a suitability verdict. Neither provider diagnoses
+market regimes or volatility sensitivity, fetches market data, or starts a run.
+Evidence shows what was observed; suggested checks are untested and do not
+authorize execution. Reports with template 25 render the typed segment table and
+the full diagnostic JSON in the self-contained HTML; older saved reports and
+research ZIPs keep their original bytes and template version.
 
 The normal MCP delivery supplies `analysis` to `generate_report`: `summary`,
 `observations`, `hypotheses_and_limits`, `next_steps`, and `references` containing
