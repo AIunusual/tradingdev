@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import ConfigDict, Field, JsonValue
+from pydantic import ConfigDict, Field
 
 from tradingdev.app.contracts.common import ContractModel, ErrorResponse
 
@@ -63,40 +63,130 @@ class TradeSummaryRecord(ContractModel):
     total_trades: int
     winning_trades: int
     losing_trades: int
-    net_pnl: float
-    win_rate: float | None
-    profit_factor: float | None
-    unavailable: dict[str, str]
+    net_pnl: float = Field(
+        description="Sum of this group's already-net P&L; costs are not re-applied."
+    )
+    win_rate: float | None = Field(
+        description="winning_trades / total_trades; null when the group is empty."
+    )
+    profit_factor: float | None = Field(
+        description=(
+            "Gross profit / gross loss. Null without trades, without losses "
+            "(unbounded) or without a finite value; see unavailable."
+        )
+    )
+    unavailable: dict[str, str] = Field(
+        description="Metric name to reason code for each null field in this group."
+    )
 
 
 class PerformanceSummaryRecord(ContractModel):
-    """Independent descriptive summary on the run's original capital basis."""
+    """Independent descriptive summary on the run's original capital basis.
+
+    Values are recomputed from the saved observations with the run's frozen
+    settings; they are not the engine's saved metrics. A null computed metric
+    always has a reason code in ``unavailable`` and guidance in
+    ``metric_guidance``. ``init_cash`` and ``periods_per_year`` are frozen
+    inputs rather than computed metrics, so they may be null without a code.
+    """
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     start: str
     end: str
     n_bars: int
-    n_days: int
-    n_months: int
-    init_cash: float | None
+    n_days: int = Field(
+        description="UTC days with an observation; missing days are not filled."
+    )
+    n_months: int = Field(
+        description="UTC months with an observation; missing months are not filled."
+    )
+    init_cash: float | None = Field(
+        description=(
+            "Original capital from the saved settings; null for volume mode, "
+            "whose P&L baseline is 0."
+        )
+    )
     frequency: str
-    periods_per_year: float | None
-    risk_free_rate: float
-    total_pnl: float
-    observed_equity_change: float
-    total_return: float | None
-    max_drawdown: float | None
+    periods_per_year: float | None = Field(
+        description="Annualisation from the saved settings; null when absent."
+    )
+    risk_free_rate: float = Field(
+        description=(
+            "Annual risk-free rate from the saved settings, used only by "
+            "sharpe_ratio as the per-day rate (1+r)^(1/periods_per_year)-1."
+        )
+    )
+    total_pnl: float = Field(
+        description=(
+            "Net P&L from the original capital, including any loss before the "
+            "first observation; costs are already included. Not the same as "
+            "observed_equity_change."
+        )
+    )
+    observed_equity_change: float = Field(
+        description=(
+            "Last minus first saved equity; excludes the move from original "
+            "capital to the first observation and is not total_pnl."
+        )
+    )
+    total_return: float | None = Field(
+        description="total_pnl / init_cash; null for volume mode or no capital."
+    )
+    max_drawdown: float | None = Field(
+        description=(
+            "Largest peak-to-trough decline as a nonnegative fraction of the "
+            "running peak, including the capital baseline."
+        )
+    )
     max_drawdown_amount: float
-    daily_pnl_mean: float | None
-    daily_pnl_std: float | None
-    monthly_pnl_mean: float | None
-    monthly_pnl_std: float | None
-    sharpe_ratio: float | None
-    return_information_ratio: float | None
-    closed_trades: TradeSummaryRecord
-    marked_trades: TradeSummaryRecord
-    unavailable: dict[str, str]
+    daily_pnl_mean: float | None = Field(
+        description=(
+            "Mean UTC-day P&L over observed days with ddof=0; null when the "
+            "declared frequency is coarser than daily or unrecognised."
+        )
+    )
+    daily_pnl_std: float | None = Field(
+        description="Standard deviation of the same UTC-day P&L with ddof=0."
+    )
+    monthly_pnl_mean: float | None = Field(
+        description="Mean UTC-month P&L over observed months with ddof=0."
+    )
+    monthly_pnl_std: float | None = Field(
+        description="Standard deviation of the same UTC-month P&L with ddof=0."
+    )
+    sharpe_ratio: float | None = Field(
+        description=(
+            "Annualised ratio of the mean daily excess return to its sample "
+            "standard deviation (ddof=1), scaled by sqrt(periods_per_year). The "
+            "daily excess return subtracts this run's risk_free_rate; compare "
+            "with return_information_ratio, which does not."
+        )
+    )
+    return_information_ratio: float | None = Field(
+        description=(
+            "Annualised ratio of the mean daily return to its sample standard "
+            "deviation (ddof=1), scaled by sqrt(periods_per_year). It uses the "
+            "same daily returns without subtracting the risk-free rate, so it "
+            "differs from sharpe_ratio whenever risk_free_rate is not 0."
+        )
+    )
+    closed_trades: TradeSummaryRecord = Field(
+        description="Executed closed records only; open positions are excluded."
+    )
+    marked_trades: TradeSummaryRecord = Field(
+        description=(
+            "Every saved record, including open positions at their saved mark "
+            "without invented exit costs."
+        )
+    )
+    unavailable: dict[str, str] = Field(
+        description=(
+            "Reason code for each null computed metric; look the code up in "
+            "metric_guidance for the next step and source. init_cash and "
+            "periods_per_year are frozen inputs and may be null without a code."
+        )
+    )
 
 
 class BreakevenSummaryRecord(ContractModel):
@@ -105,21 +195,62 @@ class BreakevenSummaryRecord(ContractModel):
     total_trades: int
     winning_trades: int
     losing_trades: int
-    avg_win: float | None
-    avg_loss: float | None
-    payoff_ratio: float | None
-    breakeven_win_rate: float | None
+    avg_win: float | None = Field(
+        description="Mean P&L of winning records; null when there is no winner."
+    )
+    avg_loss: float | None = Field(
+        description=(
+            "Mean absolute P&L of losing records: losses are negated before "
+            "averaging, so this is a positive magnitude. Null when there is no "
+            "loser."
+        )
+    )
+    payoff_ratio: float | None = Field(
+        description=(
+            "avg_win / avg_loss, both positive magnitudes; null when either "
+            "side is absent."
+        )
+    )
+    breakeven_win_rate: float | None = Field(
+        description=(
+            "Win rate whose expected payoff is zero, 1 / (1 + payoff_ratio); "
+            "null when payoff_ratio is unavailable."
+        )
+    )
     win_rate: float | None
-    win_rate_edge: float | None
-    years: float
-    traded_notional: float
+    win_rate_edge: float | None = Field(
+        description="win_rate - breakeven_win_rate; null when either is absent."
+    )
+    years: float = Field(
+        description=(
+            "Elapsed UTC time between the first and last observation divided by "
+            "365.25 days, not periods_per_year."
+        )
+    )
+    traded_notional: float = Field(
+        description=(
+            "Sum of size_quote at entry and exit prices; open trades contribute "
+            "entry notional only."
+        )
+    )
     annual_traded_notional: float
-    annual_turnover: float | None
+    annual_turnover: float | None = Field(
+        description=(
+            "annual_traded_notional / init_cash; null for volume mode, which has "
+            "no capital basis."
+        )
+    )
     total_cost: float
     annual_cost: float
-    cost_per_turnover: float | None
-    annual_cost_drag: float | None
-    unavailable: dict[str, str]
+    cost_per_turnover: float | None = Field(
+        description="total_cost / traded_notional; null when notional is not positive."
+    )
+    annual_cost_drag: float | None = Field(
+        description="annual_cost / init_cash; null without a capital basis."
+    )
+    unavailable: dict[str, str] = Field(
+        description="Metric name to reason code for each null field in this block."
+    )
 
 
 class InferenceConfig(ContractModel):
@@ -141,33 +272,66 @@ class InferenceConfig(ContractModel):
 class SharpeIntervalRecord(ContractModel):
     """Annualised Sharpe interval and the resampling it used."""
 
-    sharpe: float
-    lower: float
-    upper: float
+    sharpe: float = Field(
+        description=(
+            "Annualised point estimate of the same daily excess-return Sharpe "
+            "reported by summary.sharpe_ratio."
+        )
+    )
+    lower: float = Field(description="Lower percentile bound, annualised.")
+    upper: float = Field(description="Upper percentile bound, annualised.")
     confidence: float
     block_size: int
     reps: int
-    valid_reps: int
+    valid_reps: int = Field(
+        description="Resamples that produced a finite Sharpe and entered the bounds."
+    )
 
 
 class PSRRecord(ContractModel):
     """IID probabilistic Sharpe against a zero per-period hurdle."""
 
-    psr: float
-    benchmark_sr: float
+    psr: float = Field(
+        description=(
+            "Probability that the true per-period Sharpe exceeds benchmark_sr, "
+            "using the normal iid variance assumption."
+        )
+    )
+    benchmark_sr: float = Field(
+        description="Per-period benchmark Sharpe; always 0 in this analysis."
+    )
 
 
 class DSRRecord(ContractModel):
     """Selection-corrected PSR over a verified training search population."""
 
-    dsr: float
-    psr_vs_zero: float
-    hurdle_annualised: float | None
+    dsr: float = Field(
+        description=(
+            "Deflated Sharpe probability for the selected training scope after "
+            "correcting for the verified search size."
+        )
+    )
+    psr_vs_zero: float = Field(
+        description="Undeflated PSR against a zero per-period benchmark."
+    )
+    hurdle_annualised: float | None = Field(
+        description=(
+            "Annualised selection hurdle. Null when it overflows; the probability "
+            "still uses the finite per-period hurdle."
+        )
+    )
     n_trials: int
     trial_sharpe_std_annualised: float | None
     trial_scope_count: int
-    search_population: Literal["selected_training_scope"]
-    unavailable: dict[str, str]
+    search_population: Literal["selected_training_scope"] = Field(
+        description=(
+            "The population is the selected training scope only, never a ranking "
+            "page, top_k or test returns."
+        )
+    )
+    unavailable: dict[str, str] = Field(
+        description="Metric name to reason code for each null field in this block."
+    )
 
 
 class InferenceOutcome[T](ContractModel):
@@ -185,28 +349,27 @@ class InferenceOutcome[T](ContractModel):
 class InferenceSection(ContractModel):
     """Each inference is independently available or unavailable."""
 
-    interval: InferenceOutcome[dict[str, JsonValue]] = Field(
+    interval: InferenceOutcome[SharpeIntervalRecord] = Field(
         description=(
-            "interval result keys: sharpe, lower, upper, confidence, block_size, "
-            "reps and valid_reps. config carries the fixed seed, reps, block size "
-            "and effective observations for the stationary bootstrap."
+            "Stationary-bootstrap percentile interval for the daily excess-return "
+            "Sharpe; config carries the fixed seed, reps, block size and effective "
+            "observations."
         )
     )
-    psr: InferenceOutcome[dict[str, JsonValue]] = Field(
+    psr: InferenceOutcome[PSRRecord] = Field(
         description=(
-            "psr result keys: psr and benchmark_sr. The benchmark is zero per "
-            "period and the normal iid variance assumption is used; config "
-            "carries the periodic Sharpe inputs."
+            "Probabilistic Sharpe against a zero per-period benchmark under the "
+            "normal iid assumption; config carries the periodic Sharpe inputs."
         )
     )
-    dsr: InferenceOutcome[dict[str, JsonValue]] = Field(
+    dsr: InferenceOutcome[DSRRecord] = Field(
         description=(
-            "dsr result keys: dsr, psr_vs_zero, hurdle_annualised, n_trials, "
-            "trial_sharpe_std_annualised, trial_scope_count, search_population "
-            "and unavailable. A null annualised hurdle or trial dispersion has "
-            "a reason in unavailable and guidance in metric_guidance. "
-            "DSR is computed only for the selected training "
-            "scope; correlated trials may under- or over-correct the hurdle."
+            "Deflated Sharpe for the selected training scope of one verified "
+            "optimization record, using the recorded attempt count as the trial "
+            "count. A null hurdle or trial dispersion has a reason in unavailable "
+            "and guidance in metric_guidance. Test returns and training scopes "
+            "other than the selected one are refused, and correlated trials can "
+            "still bias the correction."
         )
     )
     limitations: list[str]
@@ -237,17 +400,17 @@ class StatisticsAnalysisResponse(ContractModel):
         )
     )
     # Descriptions are part of the advertised outputSchema so MCP clients can
-    # interpret the bounded JSON objects without reading repository files.
-    summary: StatisticsOutcome[dict[str, JsonValue]] = Field(
+    # interpret the bounded result objects without reading repository files.
+    summary: StatisticsOutcome[PerformanceSummaryRecord] = Field(
         description=(
-            "Result keys: total_pnl is net P&L from original capital; "
-            "observed_equity_change is last minus first observation and is not "
-            "total_pnl. closed_trades are executed closed records; marked_trades "
-            "include open positions at saved marks without invented exit costs. "
-            "unavailable maps metric names to reason codes; null means unavailable."
+            "Descriptive summary recomputed from the saved observations on the "
+            "original capital basis. A null computed metric keeps its reason in "
+            "the block's unavailable map; the frozen inputs init_cash and "
+            "periods_per_year may be null without one. These are not the "
+            "engine's saved metrics."
         )
     )
-    breakeven: StatisticsOutcome[dict[str, JsonValue]] = Field(
+    breakeven: StatisticsOutcome[BreakevenSummaryRecord] = Field(
         description=(
             "Costs are the saved trade fee sum. Traded notional uses size_quote, "
             "entry_price, exit_price and status; open trades contribute entry "
