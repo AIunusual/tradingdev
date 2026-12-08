@@ -344,6 +344,7 @@ def test_confirmation_delivery_contract_covers_shared_original_and_private_copy(
         "link that same verified original",
         "encode special path characters",
         "A missing, partial or hash-changed file is a delivery failure",
+        "stop while waiting for confirmation",
     ):
         assert phrase in artifact, phrase
     for phrase in (

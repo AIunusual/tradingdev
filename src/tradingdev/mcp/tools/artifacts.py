@@ -51,7 +51,7 @@ def register(
     ) -> ArtifactDownload | ErrorResponse:
         """Get an HTTP URL for confirmation/report HTML, research ZIP or plateau JSON.
 
-        Use producer artifact ID/hash (or get_artifact metadata). Verifies bytes
+        Use artifact ID/hash (or get_artifact metadata). Verifies bytes
         at issuance and each GET; at most 64 MiB. Never reruns.
         Link download_url unchanged; explain 15-minute bearer access.
         download_expires_at is Unix time. Restart invalidates links;
@@ -125,7 +125,7 @@ def register(
         that exact path with these paged reads before you link that same verified
         original. Link only a readable file; encode special path characters,
         never an inaccessible server path.
-        A missing, partial or hash-changed file is a delivery failure: stop
+        A missing, partial or hash-changed file is a delivery failure: stop while
         waiting for confirmation and retry from offset=0 with the same identity.
         Without host file delivery/verification, report the limitation; text
         pages are not an attachment.
