@@ -333,6 +333,7 @@ def test_confirmation_delivery_contract_covers_shared_original_and_private_copy(
     assert "delivery retries do not change plan state or expiry" in instructions
     assert "shared original" in instructions
     assert "private server path" in instructions
+    assert "preserve its destination (encode special path characters)" in instructions
 
     tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
     artifact = " ".join((tools["get_artifact"].description or "").split())
@@ -341,12 +342,14 @@ def test_confirmation_delivery_contract_covers_shared_original_and_private_copy(
         "pass its sha256 as expected_sha256 on every page",
         "concatenate the UTF-8 text unchanged",
         "link that same verified original",
+        "encode special path characters",
         "A missing, partial or hash-changed file is a delivery failure",
     ):
         assert phrase in artifact, phrase
     for phrase in (
         "choose delivery by what the reader can actually open",
         "verify that exact file with get_artifact",
+        "encode special path characters",
         "For a private server path, page from offset=0",
     ):
         assert phrase in download, phrase
