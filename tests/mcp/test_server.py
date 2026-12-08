@@ -367,11 +367,21 @@ def test_confirmation_delivery_contract_covers_shared_original_and_private_copy(
         assert phrase in plan_contract, phrase
     for phrase in (
         "共用路徑可讀",
+        "確認單登錄的 SHA-256",
         "核對原檔",
         "無法取得完整檔案或檔案內容已變更",
         "重試交付維持原計畫狀態與期限",
+        "tests/mcp/test_execution_plans.py",
+        "重試時計畫狀態與期限不變",
     ):
         assert phrase in requirement, phrase
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    for phrase in (
+        "核對原檔的已登錄 SHA-256",
+        "重試不會延長計畫有效期",
+        "docs/execution_plans.md#execution-plans-and-confirmation-documents",
+    ):
+        assert phrase in readme, phrase
 
 
 def test_preparation_schema_separates_code_checks_from_historical_execution(
