@@ -212,3 +212,81 @@ def test_alignment_reports_a_benchmark_with_no_shared_bars() -> None:
     stamps, closes, missing = aligned_closes(evidence, other)
     assert len(stamps) == 0 and len(closes) == 0
     assert missing == 1
+
+
+SHARED_INSTANT = pd.Timestamp("2024-01-02T00:00:00.000001Z")
+"""One instant both sides of issue #318 hold at their own resolution."""
+
+
+@pytest.mark.parametrize(
+    ("benchmark", "scope"),
+    [
+        pytest.param(
+            pd.DatetimeIndex(
+                [SHARED_INSTANT, SHARED_INSTANT + pd.Timedelta(1, "ns")]
+            ).as_unit("ns"),
+            pd.DatetimeIndex(
+                [SHARED_INSTANT, pd.Timestamp("2500-01-01T00:00:00Z")]
+            ).as_unit("us"),
+            id="microsecond-scope",
+        ),
+        pytest.param(
+            pd.DatetimeIndex(
+                [SHARED_INSTANT, pd.Timestamp("2500-01-01T00:00:00Z")]
+            ).as_unit("us"),
+            pd.DatetimeIndex(
+                [SHARED_INSTANT, SHARED_INSTANT + pd.Timedelta(1, "ns")]
+            ).as_unit("ns"),
+            id="nanosecond-scope",
+        ),
+    ],
+)
+def test_alignment_pairs_equal_instants_across_stored_resolutions(
+    benchmark: pd.DatetimeIndex, scope: pd.DatetimeIndex
+) -> None:
+    """Issue #318: neither direction may widen the other side out of range."""
+    evidence = _evidence(benchmark, [101.0, 202.0])
+    stamps, closes, missing = aligned_closes(evidence, scope)
+    assert stamps.tolist() == [SHARED_INSTANT]
+    assert closes.tolist() == [101.0]
+    # The bar the baseline cannot represent is reported, never filled.
+    assert missing == 1
+
+
+def test_a_price_one_nanosecond_away_is_never_paired() -> None:
+    later = SHARED_INSTANT + pd.Timedelta(1, "ns")
+    evidence = _evidence(pd.DatetimeIndex([later]).as_unit("ns"), [202.0])
+    stamps, closes, missing = aligned_closes(
+        evidence, pd.DatetimeIndex([SHARED_INSTANT]).as_unit("us")
+    )
+    assert len(stamps) == 0 and closes.tolist() == []
+    assert missing == 1
+
+
+def test_alignment_keeps_the_scope_order_of_the_shared_bars() -> None:
+    benchmark = pd.DatetimeIndex(
+        pd.to_datetime(["2024-01-03", "2024-01-01", "2024-01-02"], utc=True)
+    ).as_unit("us")
+    evidence = _evidence(benchmark, [30.0, 10.0, 20.0])
+    scope = pd.DatetimeIndex(
+        pd.to_datetime(["2024-01-02", "2024-01-01", "2024-01-03"], utc=True)
+    ).as_unit("ns")
+    stamps, closes, missing = aligned_closes(evidence, scope)
+    assert stamps.tolist() == scope.tolist()
+    assert closes.tolist() == [20.0, 10.0, 30.0]
+    assert missing == 0
+
+
+def test_alignment_refuses_mixed_timezone_awareness() -> None:
+    evidence = _evidence(pd.DatetimeIndex(pd.to_datetime(["2024-01-01"])), [10.0])
+    aware = pd.DatetimeIndex(pd.to_datetime(["2024-01-01"], utc=True))
+    with pytest.raises(ValueError, match="timezone-aware"):
+        aligned_closes(evidence, aware)
+
+
+def test_alignment_refuses_closes_that_do_not_match_its_bars() -> None:
+    evidence = _evidence(
+        pd.DatetimeIndex(pd.to_datetime(["2024-01-01", "2024-01-02"])), [10.0]
+    )
+    with pytest.raises(ValueError, match="do not align"):
+        aligned_closes(evidence, pd.DatetimeIndex(pd.to_datetime(["2024-01-01"])))

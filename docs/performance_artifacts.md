@@ -332,11 +332,15 @@ the liquidation policy. Previously saved baselines keep their original values
 and recorded exit policy; readers do not recalculate them under today's policy.
 Bars align on shared UTC timestamps only:
 `coverage` reports `scope_bars`, `aligned_bars`, `missing_bars` and `complete`,
-and a missing bar is never back-filled. An unavailable baseline carries a
+and a missing bar is never back-filled. Alignment compares the exact UTC
+instant, so a baseline and a scope stored at different timestamp resolutions
+still pair the bars they share. Precision only limits which instants can be
+represented: a price one nanosecond away belongs to another bar and is never
+substituted. An unavailable baseline carries a
 reason and no values, so it is never read as a zero return. Baseline
-acquisition and metric-calculation failures do not fail the strategy run: the
-run still completes and saves, and the baseline is recorded as `unavailable`
-with its reason. A baseline is captured when the run executes. When the benchmark symbol equals the traded
+acquisition, alignment and metric-calculation failures do not fail the strategy
+run: the run still completes and saves, and the baseline is recorded as
+`unavailable` with its reason. A baseline is captured when the run executes. When the benchmark symbol equals the traded
 symbol, the already loaded frame is reused. Its `source` records the requested
 provider, not independent verification of an existing cache's provenance.
 `market_type` records the effective provider setting and is null for adapters

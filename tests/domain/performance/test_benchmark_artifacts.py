@@ -43,13 +43,15 @@ def _config(*, init_cash: float | None) -> dict[str, Any]:
     }
 
 
-def _strategy_result(*, init_cash: float | None) -> BacktestResult:
-    equity = np.array([1000.0, 1010.0, 1020.0])
+def _strategy_result(
+    *, init_cash: float | None, stamps: pd.DatetimeIndex = STAMPS
+) -> BacktestResult:
+    equity = np.linspace(1000.0, 1020.0, len(stamps))
     analysis = calculate_metrics_from_simulation(
         equity,
         [],
         init_cash=1000.0,
-        timestamps=STAMPS,
+        timestamps=stamps,
         periods_per_year=8760.0,
         frequency="1h",
     )
@@ -57,7 +59,7 @@ def _strategy_result(*, init_cash: float | None) -> BacktestResult:
         metrics=analysis.metrics,
         equity_curve=equity,
         returns=analysis.returns,
-        timestamps=STAMPS.to_numpy(),
+        timestamps=stamps.to_numpy(),
         trades=[],
         init_cash=init_cash,
         mode="signal",
@@ -66,9 +68,12 @@ def _strategy_result(*, init_cash: float | None) -> BacktestResult:
 
 
 def _pipeline(
-    evidence: BenchmarkEvidence, *, init_cash: float | None = 1000.0
+    evidence: BenchmarkEvidence,
+    *,
+    init_cash: float | None = 1000.0,
+    stamps: pd.DatetimeIndex = STAMPS,
 ) -> tuple[PipelineResult, dict[str, Any]]:
-    result = _strategy_result(init_cash=init_cash)
+    result = _strategy_result(init_cash=init_cash, stamps=stamps)
     return (
         PipelineResult(
             mode="simple",
@@ -173,6 +178,48 @@ def test_missing_baseline_bars_are_counted_and_never_back_filled() -> None:
     assert len(benchmark.timestamps or []) == 2
 
 
+def test_stored_resolution_mismatch_still_publishes_the_scope() -> None:
+    """Issue #318: a microsecond baseline beside a nanosecond scope."""
+    shared = pd.Timestamp("2024-01-02T00:00:00.000001Z")
+    baseline = pd.DatetimeIndex([shared, pd.Timestamp("2500-01-01T00:00:00Z")]).as_unit(
+        "us"
+    )
+    scope = pd.DatetimeIndex([shared, shared + pd.Timedelta(1, "ns")]).as_unit("ns")
+    pipeline, projection = _pipeline(
+        _available([100.0, 999.0], stamps=baseline), stamps=scope
+    )
+    artifacts = bundles_from_pipeline("run-precision", pipeline, projection)
+    benchmark = artifacts.performance.benchmarks["full"]
+    assert benchmark.status == "available"
+    assert benchmark.coverage is not None
+    assert benchmark.coverage.scope_bars == 2
+    assert benchmark.coverage.aligned_bars == 1
+    assert benchmark.coverage.missing_bars == 1
+    # Only the shared instant is priced: neither the 1 ns neighbour nor the
+    # baseline's year-2500 bar is substituted for it.
+    assert benchmark.timestamps == ["2024-01-02T00:00:00.000001+00:00"]
+    assert benchmark.equity_curve is not None and len(benchmark.equity_curve) == 1
+    # The strategy's own result is published unchanged.
+    assert artifacts.performance.scopes["full"].values["total_pnl"] == 20.0
+
+
+def test_baseline_without_shared_instants_records_why_and_still_publishes() -> None:
+    baseline = pd.DatetimeIndex(
+        pd.to_datetime(["2025-06-01T00:00", "2025-06-02T00:00"], utc=True)
+    )
+    pipeline, projection = _pipeline(_available([100.0, 110.0], stamps=baseline))
+    artifacts = bundles_from_pipeline("run-no-overlap", pipeline, projection)
+    benchmark = artifacts.performance.benchmarks["full"]
+    assert benchmark.status == "unavailable"
+    assert benchmark.reason == "no_shared_observations"
+    assert benchmark.values == {}
+    assert benchmark.coverage is not None
+    assert benchmark.coverage.aligned_bars == 0
+    assert benchmark.coverage.missing_bars == 3
+    assert benchmark.coverage.complete is False
+    assert artifacts.performance.scopes["full"].values["total_pnl"] == 20.0
+
+
 def test_undefined_asset_class_keeps_an_explicit_reason() -> None:
     evidence = BenchmarkEvidence(
         status="undefined",
@@ -255,6 +302,23 @@ def test_metric_failure_degrades_to_unavailable_instead_of_failing_the_run(
     # The aligned coverage survives, so the reader still sees what was compared.
     assert benchmark.coverage is not None
     assert benchmark.coverage.aligned_bars == 3
+
+
+def test_alignment_failure_degrades_to_unavailable_instead_of_failing_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _fail(*_: Any, **__: Any) -> Any:
+        raise ValueError("Benchmark and scope timestamps must both be timezone-aware")
+
+    monkeypatch.setattr("tradingdev.domain.performance.artifacts.aligned_closes", _fail)
+    pipeline, projection = _pipeline(_available([100.0, 110.0, 121.0]))
+    artifacts = bundles_from_pipeline("run-i", pipeline, projection)
+    benchmark = artifacts.performance.benchmarks["full"]
+    assert benchmark.status == "unavailable"
+    assert benchmark.reason == "benchmark_alignment_failed"
+    assert benchmark.values == {}
+    assert benchmark.equity_curve is None
+    assert artifacts.performance.scopes["full"].values["total_pnl"] == 20.0
 
 
 def test_unrepresentable_benchmark_does_not_abort_strategy_publication() -> None:

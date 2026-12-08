@@ -110,6 +110,14 @@ def test_invalid_benchmark_execution_has_an_explanatory_label() -> None:
     assert "未識別原因" not in html
 
 
+def test_alignment_failure_has_an_explanatory_label() -> None:
+    """Issue #318: a refused alignment stays readable in the saved report."""
+    benchmark = _available(status="unavailable", reason="benchmark_alignment_failed")
+    html = _benchmark(_scope(benchmark=benchmark))
+    assert "基準與回測 K 線的時間戳無法對齊" in html
+    assert "未識別原因" not in html
+
+
 def test_benchmark_details_do_not_repeat_the_full_series() -> None:
     count = 1000
     stamps = _bars(count)

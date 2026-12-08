@@ -645,7 +645,14 @@ def _benchmark_scope(
     if timestamps is None:
         return _absent_benchmark(evidence, "unavailable", "missing_timestamps")
     index = pd.DatetimeIndex(pd.to_datetime(timestamps, utc=True))
-    aligned_index, closes, missing = aligned_closes(evidence, index)
+    try:
+        aligned_index, closes, missing = aligned_closes(evidence, index)
+    except ValueError as exc:
+        # Alignment is supplementary evidence: a refused pairing must not cost
+        # the completed run its artifact (issue #318).
+        return _absent_benchmark(
+            evidence, "unavailable", "benchmark_alignment_failed", detail=str(exc)
+        )
     coverage = {
         "scope_bars": len(index),
         "aligned_bars": len(aligned_index),
