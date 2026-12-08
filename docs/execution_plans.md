@@ -174,22 +174,31 @@ For HTTP delivery, call `get_artifact_download` with the descriptor's artifact I
 and `sha256` as `expected_sha256`, then present its `download_url` unchanged.
 The [reading artifact delivery contract](run_artifacts.md#reading-artifact-delivery)
 defines verification, expiry, refresh and deployment requirements.
-Clients may link `server_path` only when that exact path is accessible to the user;
-stdio or HTTP transport alone does not establish file access. Otherwise use the
-host's file/attachment mechanism if HTTP delivery is unavailable. For MCP text
-retrieval, call `get_artifact` with the descriptor's artifact ID, `include_content=true`
-and its `sha256` as `expected_sha256` on every page, starting at zero. Follow
-`content_page.next_offset` until null, preserve the concatenated UTF-8 text exactly,
-and verify the saved file's bytes against the descriptor's hash. A partial page or
-model-reconstructed HTML is not delivery. The artifact tool documents paging bounds
-and failures; a changed/missing file requires inspecting the saved plan, not silently
-accepting new content or submitting a job.
+
+When the short link is unavailable or cannot be opened, call `get_artifact` with
+the descriptor's artifact ID, `include_content=true` and its `sha256` as
+`expected_sha256` on every page, starting at zero. Follow `content_page.next_offset`
+until null and preserve the concatenated UTF-8 text exactly; a partial page or
+model-reconstructed HTML is not delivery. The target depends on file access. A
+verified shared original is sufficient: when `server_path` is known readable by the
+user, those hash-bound reads verify that exact file and it is delivered and linked
+as-is, without a copy. A private server path requires a complete verified copy:
+save the bytes through the host's file/attachment mechanism and verify the saved
+bytes against the descriptor hash before linking that copy. Link `server_path`
+only when that exact path is accessible to the user; stdio or HTTP transport alone
+does not establish file access. The artifact tool documents paging bounds and
+failures.
 
 Present one readable HTML link, preserving the exact destination and encoding
 special path characters. Once a client copy is delivered, omit the inaccessible
-server path. If no readable document can be delivered, explain the limitation and
-stop without claiming the document is readable or requesting approval. Neither
-MCP text retrieval nor a valid Markdown path proves a human can open the file.
+server path. If the complete file cannot be obtained, or its bytes no longer match
+the descriptor, explain the delivery failure and stop while the plan remains
+`ready`, waiting for confirmation; do not claim the document is readable or request
+approval. Inspect the saved plan instead of silently accepting new content or
+submitting a job. Delivery retries keep the plan state and expiry unchanged: read
+again from offset zero with the same artifact ID and hash. A retry is not approval,
+does not start a job, and does not refresh the one-hour deadline. Neither MCP text
+retrieval nor a valid Markdown path proves a human can open the file.
 
 Full confirmation text remains in the saved plan; it is not copied into ordinary
 tool responses. The short summary starts with the model's
