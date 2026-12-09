@@ -162,7 +162,8 @@ def test_lookup_guidance_uses_saved_artifacts_and_waits_for_choice(
     assert "research_report_manifest" in listing
     assert "research_report_html" in listing
     assert "get_artifact" in listing
-    assert "multi-run" in listing
+    flat_listing = " ".join(listing.split())
+    assert "scope may be unknown" in flat_listing
     assert "metadata.run_ids" in listing
 
     reading = descriptions["get_artifact"]
@@ -178,6 +179,35 @@ def test_lookup_guidance_uses_saved_artifacts_and_waits_for_choice(
     assert "one or more runs" in lookup_doc
     assert "metadata.run_ids" in lookup_doc
     assert "never regenerate" in report_doc
+
+
+def test_lookup_guidance_covers_unknown_report_scope(
+    tmp_path: Path,
+) -> None:
+    workspace = WorkspacePaths(tmp_path / "workspace")
+    store = SQLiteStore(workspace)
+    server = _server(workspace, store)
+    descriptions = {
+        tool.name: tool.description or "" for tool in asyncio.run(server.list_tools())
+    }
+    root = Path(__file__).parents[2]
+    report_doc = (root / "docs" / "reports.md").read_text(encoding="utf-8")
+    lookup_doc = (root / "docs" / "run_artifacts.md").read_text(encoding="utf-8")
+
+    listing = descriptions["list_artifacts"]
+    flat_listing = " ".join(listing.split())
+    assert "scope may be unknown" in flat_listing
+    assert "also without it" in flat_listing
+    assert "metadata.run_ids" in listing
+
+    flat_report_doc = " ".join(report_doc.split())
+    assert "Do not infer the saved report's scope from the request" in flat_report_doc
+    assert "regardless of whether the scope is known" in flat_report_doc
+    assert "metadata.run_ids" in report_doc
+
+    assert "including when the scope is unknown" in lookup_doc
+    assert "without a run filter" in lookup_doc
+    assert "metadata.run_ids" in lookup_doc
 
 
 def test_registered_report_identity_and_hash_verify_http_delivery(

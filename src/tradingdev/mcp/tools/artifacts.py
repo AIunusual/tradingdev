@@ -84,9 +84,9 @@ def register(
         Exact filters precede paging; order is created_at descending, artifact_id
         ascending. total counts matches; follow next_offset. Restart at offset=0 after
         inventory changes because pages do not retain a cross-call snapshot.
-        For report versions, page 'research_report_manifest' or
-        'research_report_html'; match run_id, or for multi-run page without
-        it; compare metadata.run_ids via get_artifact.
+        For reports, page 'research_report_manifest' or
+        'research_report_html' by run_id and also without it; scope may be
+        unknown; compare metadata.run_ids via get_artifact.
         """
         return service.list_artifacts_page(
             run_id=run_id, artifact_type=artifact_type, offset=offset, limit=limit
