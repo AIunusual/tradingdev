@@ -149,9 +149,9 @@ def test_lookup_guidance_uses_saved_artifacts_and_waits_for_choice(
     descriptions = {
         tool.name: tool.description or "" for tool in asyncio.run(server.list_tools())
     }
-    report_doc = (Path(__file__).parents[2] / "docs" / "reports.md").read_text(
-        encoding="utf-8"
-    )
+    root = Path(__file__).parents[2]
+    report_doc = (root / "docs" / "reports.md").read_text(encoding="utf-8")
+    lookup_doc = (root / "docs" / "run_artifacts.md").read_text(encoding="utf-8")
 
     sections = descriptions["get_report_sections"]
     assert "previously published" in sections
@@ -174,6 +174,8 @@ def test_lookup_guidance_uses_saved_artifacts_and_waits_for_choice(
     assert "run_id=None" in report_doc
     assert "metadata.run_ids" in report_doc
     assert "wait for the user's choice" in report_doc
+    assert "one or more runs" in lookup_doc
+    assert "metadata.run_ids" in lookup_doc
     assert "never regenerate" in report_doc
 
 
