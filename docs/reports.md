@@ -435,8 +435,8 @@ file. Reads do not repair or regenerate the report.
 
 ## Finding a previously published report version
 
-One run can have several general performance reports. Each publication keeps its
-own immutable `report_id`, `report:<report_id>:html` and
+One run can have several general performance reports, and one report can cover
+several runs. Each publication keeps its own immutable `report_id`, `report:<report_id>:html` and
 `report:<report_id>:manifest` artifacts. An identical request reuses an intact
 registered report; a request with different content creates another version and
 never replaces an earlier one. The manifest records `sections`,
@@ -444,9 +444,14 @@ never replaces an earlier one. The manifest records `sections`,
 analysis, so earlier versions can be distinguished from saved evidence alone.
 
 When a request refers to a report the user saw before ("the earlier one", "the one
-with only settings"), do not call `generate_report`. Discover every page of
+with only settings"), do not call `generate_report`. For a single-run report,
+discover every page of
 `list_artifacts(run_id=..., artifact_type="research_report_manifest")` and the
-matching `research_report_html` rows. Read each manifest with paged
+matching `research_report_html` rows. A report covering several runs is registered
+with `run_id=None`, so that filter cannot find it: also page
+`list_artifacts(artifact_type="research_report_manifest")` without a run filter,
+read each artifact's `metadata.run_ids` with `get_artifact`, and keep the rows whose
+saved `run_ids` contain the requested runs. Read each matching manifest with paged
 `get_artifact(include_content=true, expected_sha256=...)`, using the first page's
 `content_sha256` on every following page, and concatenate all pages before parsing
 the JSON. Compare the saved `sections`, `template_version`, commentary and

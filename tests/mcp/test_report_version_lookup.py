@@ -163,12 +163,16 @@ def test_lookup_guidance_uses_saved_artifacts_and_waits_for_choice(
     assert "research_report_manifest" in listing
     assert "research_report_html" in listing
     assert "get_artifact" in listing
+    assert "multi-run" in listing
+    assert "metadata.run_ids" in listing
 
     reading = descriptions["get_artifact"]
     assert "saved report manifest" in reading
     assert "expected_sha256" in reading
 
     assert "Finding a previously published report version" in report_doc
+    assert "run_id=None" in report_doc
+    assert "metadata.run_ids" in report_doc
     assert "wait for the user's choice" in report_doc
     assert "never regenerate" in report_doc
 
@@ -345,3 +349,58 @@ def test_artifact_read_failure_paths_are_explicit(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match="SHA-256"):
         service.read_download("blob", "not-a-hash")
+
+
+def test_multi_run_report_is_found_by_unfiltered_manifest_lookup(
+    tmp_path: Path,
+) -> None:
+    workspace = WorkspacePaths(tmp_path / "workspace")
+    store = SQLiteStore(workspace)
+    reports = ReportService(workspace=workspace, store=store)
+    _save((workspace, store, reports))
+    _save((workspace, store, reports), run_id="run-b")
+    made = reports.generate_report(["run", "run-b"], sections=["settings"])
+    assert made["success"] is True
+    report_id = made["report_id"]
+    manifest_id = f"report:{report_id}:manifest"
+    artifacts_before = len(store.list_artifacts())
+    server = _server(workspace, store)
+
+    scoped = _call(
+        server,
+        "list_artifacts",
+        run_id="run",
+        artifact_type="research_report_manifest",
+    )
+    assert all(item["artifact_id"] != manifest_id for item in scoped["items"])
+
+    items: list[dict[str, Any]] = []
+    offset = 0
+    while True:
+        page = _call(
+            server,
+            "list_artifacts",
+            artifact_type="research_report_manifest",
+            offset=offset,
+        )
+        items.extend(page["items"])
+        if page["next_offset"] is None:
+            break
+        offset = page["next_offset"]
+    found = [item for item in items if item["artifact_id"] == manifest_id]
+    assert len(found) == 1
+    assert found[0]["run_id"] is None
+
+    record = _call(server, "get_artifact", artifact_id=manifest_id)
+    assert record["success"] is True
+    assert record["artifact"]["metadata"]["run_ids"] == ["run", "run-b"]
+    manifest = _manifest(server, manifest_id, found[0]["sha256"])
+    assert manifest["run_ids"] == ["run", "run-b"]
+    assert manifest["sections"] == ["settings"]
+
+    html = _call(server, "get_artifact", artifact_id=f"report:{report_id}:html")
+    assert html["success"] is True
+    assert html["artifact"]["sha256"] == made["sha256"]
+
+    assert len(store.list_artifacts()) == artifacts_before
+    assert JobStore(workspace=workspace, store=store).list_all_jobs() == []
