@@ -149,6 +149,10 @@ def test_failed_discovery_response_is_rejected(candidate: ContractSnapshot) -> N
         check_snapshot(candidate)
 
 
+def test_initial_total_budget_covers_its_measured_parts() -> None:
+    assert BUDGETS["initial_total"] == BUDGETS["instructions"] + BUDGETS["model_tools"]
+
+
 def test_growth_budget_counts_utf8_bytes_without_truncation(
     candidate: ContractSnapshot,
 ) -> None:
@@ -157,6 +161,24 @@ def test_growth_budget_counts_utf8_bytes_without_truncation(
         check_snapshot(candidate)
     assert candidate.instructions.endswith("指")
     assert len(candidate.instructions) < BUDGETS["instructions"]
+
+
+def test_tool_description_overflow_fails_at_the_model_tools_budget(
+    candidate: ContractSnapshot,
+) -> None:
+    sizes = check_snapshot(candidate)["checked_utf8_bytes"]
+    room = BUDGETS["model_tools"] - sizes["model_tools"]
+    tool = next(item for item in candidate.tools if item["name"] == "get_artifact")
+    original = tool["description"]
+    overflow = "指" * (room // 3 + 1)
+    assert len(overflow) <= room < len(overflow.encode("utf-8"))
+    tool["description"] = original + overflow
+    with pytest.raises(
+        ValueError, match=r"model_tools: \d+ UTF-8 bytes exceeds model_tools budget"
+    ):
+        check_snapshot(candidate)
+    tool["description"] = original
+    check_snapshot(candidate)
 
 
 def test_selected_reference_growth_is_bounded(candidate: ContractSnapshot) -> None:
