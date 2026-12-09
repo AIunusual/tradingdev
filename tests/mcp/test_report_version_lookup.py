@@ -168,6 +168,8 @@ def test_lookup_guidance_uses_saved_artifacts_and_waits_for_choice(
     reading = descriptions["get_artifact"]
     assert "saved report manifest" in reading
     assert "expected_sha256" in reading
+    assert "including the first" in reading
+    assert "mid-read changes" in reading
 
     assert "Finding a previously published report version" in report_doc
     assert "run_id=None" in report_doc
