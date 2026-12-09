@@ -433,6 +433,37 @@ the download from the dashboard and display an error. A failed generation also
 clears the previous download, so an integrity error cannot fall back to a stale
 file. Reads do not repair or regenerate the report.
 
+## Finding a previously published report version
+
+One run can have several general performance reports. Each publication keeps its
+own immutable `report_id`, `report:<report_id>:html` and
+`report:<report_id>:manifest` artifacts; a new `generate_report` request creates a
+new version and never replaces an earlier one. The manifest records `sections`,
+`omitted_sections`, `template_version`, `run_ids`, `content_sha256`, commentary and
+analysis, so earlier versions can be distinguished from saved evidence alone.
+
+When a request refers to a report the user saw before ("the earlier one", "the one
+with only settings"), do not call `generate_report`. Discover every page of
+`list_artifacts(run_id=..., artifact_type="research_report_manifest")` and the
+matching `research_report_html` rows. Read each manifest with paged
+`get_artifact(include_content=true, expected_sha256=...)`, using the first page's
+`content_sha256` on every following page, and concatenate all pages before parsing
+the JSON. Compare the saved `sections`, `template_version`, commentary and
+publication time with the user's identifying conditions. If more than one version
+matches, list the differences that let the user tell them apart and
+wait for the user's choice; never pick one silently or regenerate a substitute.
+
+Deliver the selected version with `get_artifact_download` using its registered HTML
+artifact ID and `sha256` from `list_artifacts` or `get_artifact`, then verify the
+returned bytes against that SHA-256. For a client copy, page `get_artifact` with
+`expected_sha256` on every read and verify the concatenated saved bytes. If the
+original sources (`performance.json`, `observations.json` or the strategy revision)
+become unreadable later, an intact registered HTML is still delivered;
+never regenerate it. A changed or missing HTML fails with an explicit artifact error and
+no content, without falling back to the manifest, another version or a fresh
+report. Lookup and delivery must never start a backtest, publish a report or
+rewrite original files and versions.
+
 ## Research interpretation and diagnostic providers
 
 `get_run_diagnostics(run_id, scope)` reads verified saved results without fetching

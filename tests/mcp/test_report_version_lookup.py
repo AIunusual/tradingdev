@@ -1,0 +1,274 @@
+"""Saved performance report versions are found and delivered without regeneration."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import tempfile
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import httpx
+from mcp_types import CallToolResult
+from tests.app.test_report_service import _save
+from tests.mcp.http_harness import http_plan_server
+
+from tradingdev.adapters.storage.filesystem import WorkspacePaths
+from tradingdev.adapters.storage.sqlite import SQLiteStore
+from tradingdev.app.artifact_service import ArtifactService
+from tradingdev.app.job_store import JobStore
+from tradingdev.app.report_service import ReportService
+from tradingdev.app.trade_history_service import TradeHistoryService
+from tradingdev.mcp.strict_server import StrictMCPServer
+from tradingdev.mcp.tools import artifacts as artifact_tools
+from tradingdev.mcp.tools import history as history_tools
+
+if TYPE_CHECKING:
+    import pytest
+    from mcp.server import MCPServer
+
+
+def _server(workspace: WorkspacePaths, store: SQLiteStore) -> MCPServer:
+    server = StrictMCPServer("report-version-lookup")
+    artifact_tools.register(server, ArtifactService(workspace=workspace, store=store))
+    history_tools.register(
+        server,
+        TradeHistoryService(workspace=workspace, store=store),
+        ReportService(workspace=workspace, store=store),
+    )
+    return server
+
+
+def _call(server: MCPServer, name: str, **arguments: Any) -> dict[str, Any]:
+    async def run() -> dict[str, Any]:
+        result = await server.call_tool(name, arguments)
+        assert isinstance(result, CallToolResult)
+        assert result.structured_content is not None
+        payload = result.structured_content
+        assert isinstance(payload, dict)
+        response = payload.get("result", payload)
+        assert isinstance(response, dict)
+        return response
+
+    return asyncio.run(run())
+
+
+def _seed(
+    workspace: WorkspacePaths, store: SQLiteStore
+) -> tuple[ReportService, dict[str, Any], dict[str, Any]]:
+    reports = ReportService(workspace=workspace, store=store)
+    _save((workspace, store, reports))
+    first = reports.generate_report(["run"], sections=["overview", "settings"])
+    second = reports.generate_report(["run"], sections=["settings"])
+    assert first["success"] and second["success"]
+    assert first["report_id"] != second["report_id"]
+    return reports, first, second
+
+
+def _manifest(
+    server: MCPServer, manifest_id: str, registered_sha256: str
+) -> dict[str, Any]:
+    chunks: list[str] = []
+    offset = 0
+    expected: str | None = None
+    while True:
+        arguments: dict[str, Any] = {
+            "artifact_id": manifest_id,
+            "include_content": True,
+            "offset": offset,
+        }
+        if expected is not None:
+            arguments["expected_sha256"] = expected
+        page = _call(server, "get_artifact", **arguments)
+        assert page["success"] is True
+        chunks.append(page["content"])
+        info = page["content_page"]
+        expected = info["content_sha256"]
+        if info["next_offset"] is None:
+            assert page["artifact"]["sha256"] == registered_sha256
+            break
+        offset = info["next_offset"]
+    manifest = json.loads("".join(chunks))
+    assert isinstance(manifest, dict)
+    return manifest
+
+
+def test_mcp_finds_both_saved_versions_and_their_differences(tmp_path: Path) -> None:
+    workspace = WorkspacePaths(tmp_path / "workspace")
+    store = SQLiteStore(workspace)
+    _, first, second = _seed(workspace, store)
+    artifacts_before = len(store.list_artifacts("run"))
+    server = _server(workspace, store)
+
+    manifests = _call(
+        server,
+        "list_artifacts",
+        run_id="run",
+        artifact_type="research_report_manifest",
+    )
+    html_pages = _call(
+        server, "list_artifacts", run_id="run", artifact_type="research_report_html"
+    )
+    assert manifests["total"] == 2 and html_pages["total"] == 2
+
+    found: dict[tuple[str, ...], str] = {}
+    for row in manifests["items"]:
+        manifest = _manifest(server, row["artifact_id"], row["sha256"])
+        assert manifest["run_ids"] == ["run"]
+        assert manifest["report_id"] == manifest["content_sha256"]
+        found[tuple(manifest["sections"])] = manifest["report_id"]
+    assert set(found) == {("overview", "settings"), ("settings",)}
+    assert found[("overview", "settings")] == first["report_id"]
+    assert found[("settings",)] == second["report_id"]
+
+    html_ids = {row["artifact_id"] for row in html_pages["items"]}
+    assert f"report:{first['report_id']}:html" in html_ids
+    assert f"report:{second['report_id']}:html" in html_ids
+    differences = {key: ("overview" in key) for key in found}
+    assert differences[("overview", "settings")] is True
+    assert differences[("settings",)] is False
+
+    assert len(store.list_artifacts("run")) == artifacts_before
+    assert JobStore(workspace=workspace, store=store).list_all_jobs() == []
+
+
+def test_lookup_guidance_uses_saved_artifacts_and_waits_for_choice() -> None:
+    workspace = WorkspacePaths(Path(tempfile.mkdtemp()) / "workspace")
+    store = SQLiteStore(workspace)
+    server = _server(workspace, store)
+    descriptions = {
+        tool.name: tool.description or "" for tool in asyncio.run(server.list_tools())
+    }
+    report_doc = (Path(__file__).parents[2] / "docs" / "reports.md").read_text(
+        encoding="utf-8"
+    )
+
+    sections = descriptions["get_report_sections"]
+    assert "previously published" in sections
+    assert "list_artifacts" in sections and "get_artifact" in sections
+    assert "wait for the user's choice" in sections
+    assert "do not call generate_report" in sections
+
+    listing = descriptions["list_artifacts"]
+    assert "research_report_manifest" in listing
+    assert "research_report_html" in listing
+    assert "get_artifact" in listing
+
+    reading = descriptions["get_artifact"]
+    assert "saved report manifest" in reading
+    assert "expected_sha256" in reading
+
+    assert "Finding a previously published report version" in report_doc
+    assert "wait for the user's choice" in report_doc
+    assert "never regenerate" in report_doc
+
+
+def test_registered_report_identity_and_hash_verify_http_delivery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check() -> None:
+        async with (
+            http_plan_server(monkeypatch) as runtime,
+            runtime.connect() as client,
+        ):
+            workspace = WorkspacePaths(runtime.root / "workspace")
+            store = SQLiteStore(workspace)
+            _, first, _ = _seed(workspace, store)
+            listed = await client.call(
+                "list_artifacts",
+                run_id="run",
+                artifact_type="research_report_html",
+            )
+            matching = [
+                row
+                for row in listed["items"]
+                if row["artifact_id"] == first["artifact_id"]
+            ]
+            assert len(matching) == 1
+            row = matching[0]
+            assert row["sha256"] == first["sha256"]
+
+            result = await client.call(
+                "get_artifact_download",
+                artifact_id=row["artifact_id"],
+                expected_sha256=row["sha256"],
+            )
+            assert result["success"] is True
+            async with httpx.AsyncClient() as reader:
+                response = await reader.get(result["download_url"])
+                assert response.status_code == 200
+                content = response.content
+            assert hashlib.sha256(content).hexdigest() == row["sha256"]
+            assert content == Path(first["path"]).read_bytes()
+
+            # Losing the original saved sources must not affect the intact report.
+            for source in store.list_artifacts("run"):
+                if source["artifact_type"] in {"performance_json", "observations_json"}:
+                    Path(source["path"]).rename(f"{source['path']}.unavailable")
+            refreshed = await client.call(
+                "get_artifact_download",
+                artifact_id=row["artifact_id"],
+                expected_sha256=row["sha256"],
+            )
+            assert refreshed["success"] is True
+            async with httpx.AsyncClient() as reader:
+                after = await reader.get(refreshed["download_url"])
+                assert after.status_code == 200 and after.content == content
+            assert runtime.context.service.jobs.list_all_jobs() == []
+
+    asyncio.run(check())
+
+
+def test_changed_saved_html_is_refused_by_registered_download(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def check() -> None:
+        async with (
+            http_plan_server(monkeypatch) as runtime,
+            runtime.connect() as client,
+        ):
+            workspace = WorkspacePaths(runtime.root / "workspace")
+            store = SQLiteStore(workspace)
+            _, first, _ = _seed(workspace, store)
+            path = Path(first["path"])
+            path.write_bytes(path.read_bytes() + b"<!-- changed -->")
+            rejected = await client.call(
+                "get_artifact_download",
+                artifact_id=first["artifact_id"],
+                expected_sha256=first["sha256"],
+            )
+            assert rejected["success"] is False
+            assert rejected["code"] == "artifact_delivery_invalid"
+            assert "download_url" not in rejected
+            assert "bytes changed" in rejected["error"]
+            assert runtime.context.service.jobs.list_all_jobs() == []
+
+    asyncio.run(check())
+
+
+def test_paged_manifest_copy_rejects_changed_bytes(tmp_path: Path) -> None:
+    workspace = WorkspacePaths(tmp_path / "workspace")
+    store = SQLiteStore(workspace)
+    _, _, second = _seed(workspace, store)
+    server = _server(workspace, store)
+    manifest_id = f"report:{second['report_id']}:manifest"
+    first_page = _call(
+        server, "get_artifact", artifact_id=manifest_id, include_content=True
+    )
+    assert first_page["success"] is True
+    observed = first_page["content_page"]["content_sha256"]
+    record = store.get_artifact(manifest_id)
+    assert record is not None
+    path = Path(record["path"])
+    assert path.exists()
+    path.write_bytes(b"{}")
+    rejected = _call(
+        server,
+        "get_artifact",
+        artifact_id=manifest_id,
+        include_content=True,
+        expected_sha256=observed,
+    )
+    assert rejected["success"] is False
+    assert rejected["code"] == "artifact_content_changed"
