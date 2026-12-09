@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -125,16 +124,26 @@ def test_mcp_finds_both_saved_versions_and_their_differences(tmp_path: Path) -> 
     html_ids = {row["artifact_id"] for row in html_pages["items"]}
     assert f"report:{first['report_id']}:html" in html_ids
     assert f"report:{second['report_id']}:html" in html_ids
-    differences = {key: ("overview" in key) for key in found}
-    assert differences[("overview", "settings")] is True
-    assert differences[("settings",)] is False
+    matching = [key for key in found if "settings" in key]
+    assert len(matching) == 2
+    distinguishing = {"overview" in key for key in matching}
+    assert distinguishing == {True, False}
 
+    missing = _call(
+        server,
+        "get_artifact",
+        artifact_id="report:" + "0" * 64 + ":manifest",
+        include_content=True,
+    )
+    assert missing["success"] is False and missing["code"] == "artifact_not_found"
     assert len(store.list_artifacts("run")) == artifacts_before
     assert JobStore(workspace=workspace, store=store).list_all_jobs() == []
 
 
-def test_lookup_guidance_uses_saved_artifacts_and_waits_for_choice() -> None:
-    workspace = WorkspacePaths(Path(tempfile.mkdtemp()) / "workspace")
+def test_lookup_guidance_uses_saved_artifacts_and_waits_for_choice(
+    tmp_path: Path,
+) -> None:
+    workspace = WorkspacePaths(tmp_path / "workspace")
     store = SQLiteStore(workspace)
     server = _server(workspace, store)
     descriptions = {
@@ -242,6 +251,16 @@ def test_changed_saved_html_is_refused_by_registered_download(
             assert rejected["code"] == "artifact_delivery_invalid"
             assert "download_url" not in rejected
             assert "bytes changed" in rejected["error"]
+
+            path.unlink()
+            missing = await client.call(
+                "get_artifact_download",
+                artifact_id=first["artifact_id"],
+                expected_sha256=first["sha256"],
+            )
+            assert missing["success"] is False
+            assert missing["code"] == "artifact_delivery_invalid"
+            assert "download_url" not in missing
             assert runtime.context.service.jobs.list_all_jobs() == []
 
     asyncio.run(check())

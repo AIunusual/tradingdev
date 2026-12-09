@@ -437,8 +437,9 @@ file. Reads do not repair or regenerate the report.
 
 One run can have several general performance reports. Each publication keeps its
 own immutable `report_id`, `report:<report_id>:html` and
-`report:<report_id>:manifest` artifacts; a new `generate_report` request creates a
-new version and never replaces an earlier one. The manifest records `sections`,
+`report:<report_id>:manifest` artifacts. An identical request reuses an intact
+registered report; a request with different content creates another version and
+never replaces an earlier one. The manifest records `sections`,
 `omitted_sections`, `template_version`, `run_ids`, `content_sha256`, commentary and
 analysis, so earlier versions can be distinguished from saved evidence alone.
 
@@ -457,8 +458,8 @@ Deliver the selected version with `get_artifact_download` using its registered H
 artifact ID and `sha256` from `list_artifacts` or `get_artifact`, then verify the
 returned bytes against that SHA-256. For a client copy, page `get_artifact` with
 `expected_sha256` on every read and verify the concatenated saved bytes. If the
-original sources (`performance.json`, `observations.json` or the strategy revision)
-become unreadable later, an intact registered HTML is still delivered;
+original saved sources (`performance.json` or `observations.json`) become
+unreadable later, an intact registered HTML is still delivered;
 never regenerate it. A changed or missing HTML fails with an explicit artifact error and
 no content, without falling back to the manifest, another version or a fresh
 report. Lookup and delivery must never start a backtest, publish a report or
