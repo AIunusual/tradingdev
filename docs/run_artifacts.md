@@ -659,7 +659,9 @@ characters and hash its original bytes, while retaining only the requested
 page. `content_sha256` identifies the bytes observed by that read; it is not a
 claim that the file still matches the registered `artifact.sha256`. Send the
 first page's `content_sha256` as `expected_sha256` on subsequent requests to
-reject changed content. Reading pages does not rewrite files or normalize JSON.
+reject content changing mid-read. When verifying that a saved file still matches
+its registration, pass the registered `artifact.sha256` as `expected_sha256` on
+every page, including the first. Reading pages does not rewrite files or normalize JSON.
 
 Missing/unreadable files, invalid UTF-8 anywhere in the file, changed content and
 invalid paging requests fail explicitly rather than returning partial evidence.

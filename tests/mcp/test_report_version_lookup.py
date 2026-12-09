@@ -70,20 +70,19 @@ def _manifest(
 ) -> dict[str, Any]:
     chunks: list[str] = []
     offset = 0
-    expected: str | None = None
     while True:
-        arguments: dict[str, Any] = {
-            "artifact_id": manifest_id,
-            "include_content": True,
-            "offset": offset,
-        }
-        if expected is not None:
-            arguments["expected_sha256"] = expected
-        page = _call(server, "get_artifact", **arguments)
-        assert page["success"] is True
+        page = _call(
+            server,
+            "get_artifact",
+            artifact_id=manifest_id,
+            include_content=True,
+            offset=offset,
+            expected_sha256=registered_sha256,
+        )
+        assert page["success"] is True, page
         chunks.append(page["content"])
         info = page["content_page"]
-        expected = info["content_sha256"]
+        assert info["content_sha256"] == registered_sha256
         if info["next_offset"] is None:
             assert page["artifact"]["sha256"] == registered_sha256
             break
@@ -351,6 +350,23 @@ def test_artifact_read_failure_paths_are_explicit(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match="SHA-256"):
         service.read_download("blob", "not-a-hash")
+
+
+def test_manifest_lookup_rejects_change_before_the_first_page(tmp_path: Path) -> None:
+    workspace = WorkspacePaths(tmp_path / "workspace")
+    store = SQLiteStore(workspace)
+    _, _, second = _seed(workspace, store)
+    manifest_id = f"report:{second['report_id']}:manifest"
+    record = store.get_artifact(manifest_id)
+    assert record is not None
+    path = Path(record["path"])
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["commentary"] = [{"title": "changed", "text": "tampered before read"}]
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    server = _server(workspace, store)
+    with pytest.raises(AssertionError, match="artifact_content_changed"):
+        _manifest(server, manifest_id, str(record["sha256"]))
 
 
 def test_multi_run_report_is_found_by_unfiltered_manifest_lookup(
