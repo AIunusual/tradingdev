@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import httpx
+import pytest
 from mcp_types import CallToolResult
 from tests.app.test_report_service import _save
 from tests.mcp.http_harness import http_plan_server
@@ -24,7 +25,6 @@ from tradingdev.mcp.tools import artifacts as artifact_tools
 from tradingdev.mcp.tools import history as history_tools
 
 if TYPE_CHECKING:
-    import pytest
     from mcp.server import MCPServer
 
 
@@ -291,3 +291,57 @@ def test_paged_manifest_copy_rejects_changed_bytes(tmp_path: Path) -> None:
     )
     assert rejected["success"] is False
     assert rejected["code"] == "artifact_content_changed"
+
+
+def test_artifact_read_failure_paths_are_explicit(tmp_path: Path) -> None:
+    workspace = WorkspacePaths(tmp_path / "workspace")
+    store = SQLiteStore(workspace)
+    service = ArtifactService(workspace=workspace, store=store)
+    text = workspace.root / "note.txt"
+    text.write_text("hello", encoding="utf-8")
+    binary = workspace.root / "blob.bin"
+    binary.write_bytes(b"\xff\xfe")
+    directory = workspace.root / "folder"
+    directory.mkdir()
+    for artifact_id, path in (
+        ("note", text),
+        ("blob", binary),
+        ("folder", directory),
+    ):
+        store.create_artifact(
+            artifact_id=artifact_id,
+            run_id=None,
+            artifact_type="fixture",
+            path=path,
+            sha256=hashlib.sha256(path.read_bytes()).hexdigest()
+            if path.is_file()
+            else None,
+        )
+
+    metadata = service.get_artifact("note")
+    assert metadata["success"] is True and "content" not in metadata
+    assert service.get_artifact("note", offset=1)["code"] == "invalid_artifact_request"
+    assert (
+        service.get_artifact("note", expected_sha256="0" * 64)["code"]
+        == "invalid_artifact_request"
+    )
+    assert (
+        service.get_artifact("note", include_content=True, offset=-1)["code"]
+        == "invalid_artifact_request"
+    )
+
+    text.unlink()
+    assert (
+        service.get_artifact("note", include_content=True)["code"]
+        == "artifact_file_missing"
+    )
+    assert (
+        service.get_artifact("blob", include_content=True)["code"]
+        == "artifact_not_text"
+    )
+    assert (
+        service.get_artifact("folder", include_content=True)["code"]
+        == "artifact_file_unreadable"
+    )
+    with pytest.raises(ValueError, match="SHA-256"):
+        service.read_download("blob", "not-a-hash")
