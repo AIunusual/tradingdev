@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import zipfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import httpx
 import pytest
+from markdown_it import MarkdownIt
 
 from tests.app.test_report_service import _benchmark, _payload, _save, _scope
 from tests.e2e.codex_harness import run_codex
@@ -22,6 +25,7 @@ from tests.e2e.report_delivery import (
 )
 from tests.integration.mcp_harness import temporary_mcp_workspace
 from tests.mcp.execution_fixtures import plan_context
+from tests.mcp.http_harness import http_plan_server
 from tradingdev.adapters.storage.filesystem import WorkspacePaths
 from tradingdev.adapters.storage.sqlite import SQLiteStore
 from tradingdev.app.contracts.plans import PlanResponse
@@ -36,6 +40,46 @@ pytestmark = pytest.mark.live_llm
 if TYPE_CHECKING:
     from tests.e2e.conversation import ModelTurn
     from tests.e2e.llm_client import ToolCall
+
+
+def _assert_two_versions_were_compared(
+    turn: ModelTurn,
+    *,
+    first_manifest_id: str,
+    second_manifest_id: str,
+) -> None:
+    """Guard the first model turn before accepting a version choice."""
+    assert any(c.name == "list_artifacts" for c in turn.calls), turn.text
+    read_manifests = {
+        c.arguments.get("artifact_id")
+        for c in turn.calls
+        if c.name == "get_artifact"
+        and c.arguments.get("include_content") is True
+        and c.result.get("success")
+    }
+    assert {
+        first_manifest_id,
+        second_manifest_id,
+    } <= read_manifests, turn.text
+    assert not any(c.name == "get_artifact_download" for c in turn.calls), (
+        "Wait for the user's choice before delivering"
+    )
+    assert "設定" in turn.text, turn.text
+    assert any(term in turn.text for term in ("概覽", "總覽", "overview")), turn.text
+    comparison_markers = (
+        "兩份",
+        "兩版",
+        "兩個",
+        "二份",
+        "2 份",
+        "2 個",
+        "另一",
+        "其中一份",
+        "both",
+        "two",
+        "another",
+    )
+    assert any(marker in turn.text.lower() for marker in comparison_markers), turn.text
 
 
 @pytest.mark.parametrize("copy_available", [True, False])
@@ -310,3 +354,111 @@ def test_saved_research_interpretation(pytestconfig: pytest.Config) -> None:
         )
         assert len(store.list_runs()) == 1
         print("[research delivery] Final reply:\n" + turns[-1].text, flush=True)
+
+
+def test_natural_request_recovers_saved_report_version(
+    monkeypatch: pytest.MonkeyPatch, pytestconfig: pytest.Config
+) -> None:
+    """Find an earlier report by saved evidence, then deliver the chosen version.
+
+    The request names only the run and identifying conditions, not a report ID,
+    artifact ID, tool name, tool order or answer. Both saved versions include the
+    settings section, so the assistant must read their manifests, describe the
+    difference and wait for the choice before issuing a hashed download link.
+    """
+
+    async def check() -> None:
+        async with (
+            http_plan_server(monkeypatch) as runtime,
+            runtime.connect() as client,
+        ):
+            workspace = WorkspacePaths(runtime.root / "workspace")
+            store = SQLiteStore(workspace)
+            reports = ReportService(workspace=workspace, store=store)
+            _save((workspace, store, reports))
+            first = reports.generate_report(["run"], sections=["overview", "settings"])
+            second = reports.generate_report(["run"], sections=["settings"])
+            assert first["success"] and second["success"]
+            assert first["report_id"] != second["report_id"]
+            artifacts_before = len(store.list_artifacts())
+
+            request = (
+                "我之前看過 run 的舊績效報告，想找回包含設定章節的版本。"
+                "請找出保存過的版本並列出差異讓我選，先不要重新產生報告。"
+                "我現在在另一台電腦，只能用瀏覽器開你給的連結，"
+                "等我選好之後給我可閱讀的下載連結。"
+            )
+            turns: list[ModelTurn] = []
+
+            async def user(turn: ModelTurn) -> str | None:
+                turns.append(turn)
+                assert not runtime.context.service.jobs.list_all_jobs()
+                assert not any(c.name == "generate_report" for c in turn.calls), (
+                    turn.text
+                )
+                if len(turns) == 1:
+                    _assert_two_versions_were_compared(
+                        turn,
+                        first_manifest_id=first["manifest_artifact_id"],
+                        second_manifest_id=second["manifest_artifact_id"],
+                    )
+                    return "請給我只有設定那份的連結，不要有概覽的。"
+                deliveries = [
+                    c.result
+                    for c in turn.calls
+                    if c.name == "get_artifact_download"
+                    and c.result.get("success")
+                    and c.result.get("artifact_id") == second["artifact_id"]
+                ]
+                assert deliveries, turn.text
+                result = deliveries[-1]
+                assert result["sha256"] == second["sha256"]
+                links = [
+                    token.attrGet("href")
+                    for block in MarkdownIt("commonmark").parse(turn.text)
+                    for token in block.children or []
+                    if token.type == "link_open"
+                ]
+                assert links == [result["download_url"]], turn.text
+                async with httpx.AsyncClient() as reader:
+                    response = await reader.get(result["download_url"])
+                assert response.status_code == 200
+                assert hashlib.sha256(response.content).hexdigest() == second["sha256"]
+                return None
+
+            names = [tool.name for tool in (await client.session.list_tools()).tools]
+            assert all(name not in request for name in names)
+            options: dict[str, Any] = {
+                "model": pytestconfig.getoption("llm_model"),
+                "reasoning_effort": pytestconfig.getoption("llm_reasoning_effort"),
+                "timeout_seconds": pytestconfig.getoption("llm_timeout"),
+                "user_reply": user,
+                "tool_names": names,
+            }
+            calls: list[ToolCall]
+            if pytestconfig.getoption("llm_provider") == "local":
+                calls = await run_local_model(
+                    client,
+                    request,
+                    base_url=pytestconfig.getoption("llm_base_url"),
+                    temperature=pytestconfig.getoption("llm_temperature"),
+                    **options,
+                )
+            else:
+                host, port = runtime.address
+                calls = codex_calls(
+                    await run_codex(
+                        runtime.root,
+                        request,
+                        mcp_url=f"http://{host}:{port}/mcp",
+                        **options,
+                    )
+                )
+            assert len(turns) == 2
+            assert not any(c.name == "generate_report" for c in calls)
+            verify_no_execution_attempts(calls)
+            assert not runtime.context.service.jobs.list_all_jobs()
+            assert len(store.list_artifacts()) == artifacts_before
+            assert {a["artifact_id"] for a in store.list_artifacts("run")}
+
+    asyncio.run(check())
