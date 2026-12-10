@@ -416,7 +416,7 @@ class TestComparability:
             source = cached_market_path(workspace.processed_data)
             frame = pd.read_parquet(source)
             frame["close"] *= np.linspace(1.0, 1.2, len(frame))
-            frame.to_parquet(source, index=False)
+            seed_market_cache(workspace.processed_data, frame)
         updated = MLService(
             workspace=workspace,
             feature_code_fingerprint="v2" if changed == "feature_code" else "v1",
@@ -732,7 +732,7 @@ class TestParameterSurface:
         _record(service, workspace, dataset_id=first, model_id=_GOOD_MODEL, quality=1.0)
         frame = pd.read_parquet(source)
         frame["close"] *= np.linspace(1.0, 1.2, len(frame))
-        frame.to_parquet(source, index=False)
+        seed_market_cache(workspace.processed_data, frame)
         second = _build(service)
         assert second != first
         _record(
@@ -978,7 +978,7 @@ class TestReturnSampling:
         if gap:
             path = cached_market_path(workspace.processed_data)
             bars = pd.read_parquet(path).drop(index=150)
-            bars.to_parquet(path, index=False)
+            seed_market_cache(workspace.processed_data, bars)
         built = service.build_dataset(
             symbol="BTC/USDT",
             timeframe="1h",
