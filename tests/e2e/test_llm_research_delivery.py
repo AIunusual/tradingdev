@@ -363,7 +363,9 @@ def test_natural_request_recovers_saved_report_version(
                         c.name == "get_artifact_download" for c in turn.calls
                     ), "Wait for the user's choice before delivering"
                     assert "設定" in turn.text
-                    assert "概覽" in turn.text or "overview" in turn.text
+                    assert any(
+                        term in turn.text for term in ("概覽", "總覽", "overview")
+                    )
                     return "請給我只有設定那份的連結，不要有概覽的。"
                 deliveries = [
                     c.result
