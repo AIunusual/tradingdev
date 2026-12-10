@@ -9,9 +9,11 @@ from typing import TYPE_CHECKING, Any
 import pandas as pd
 
 from tradingdev.adapters.storage.filesystem import sha256_file, sha256_text
+from tradingdev.domain.data.cache import CacheContentError
 
 if TYPE_CHECKING:
     from tradingdev.adapters.storage.data_cache import DataCache
+    from tradingdev.domain.data.cache import CacheReceipt
     from tradingdev.domain.data.loader import DataLoader
     from tradingdev.domain.data.requirements import DataRequirement
     from tradingdev.domain.data.schemas import MarketDataRequest
@@ -27,14 +29,22 @@ class DatasetInspection:
         paths: list[Path] = []
         errors: list[str] = []
         queries: list[dict[str, Any]] = []
+        receipts: list[CacheReceipt] = []
         for year in range(request.start_date.year, request.end_date.year + 1):
             try:
                 receipt = cache.receipt(str(year))
                 if receipt is not None:
                     paths.append(cache.processed_path(receipt))
+                    receipts.append(receipt)
                     queries.append(
                         receipt.model_dump(
-                            mode="json", exclude={"identity", "generation", "version"}
+                            mode="json",
+                            exclude={
+                                "identity",
+                                "generation",
+                                "version",
+                                "bars_sha256",
+                            },
                         )
                     )
             except (OSError, ValueError) as error:
@@ -56,13 +66,21 @@ class DatasetInspection:
             "errors": errors,
         }
         frames: list[pd.DataFrame] = []
-        for path in paths:
+        for path, receipt in zip(paths, receipts, strict=True):
             if not path.exists():
                 continue
             try:
-                frames.append(self._loader.load_parquet(path))
+                frame = self._loader.load_parquet(path)
             except Exception as exc:  # noqa: BLE001
                 report["errors"].append(f"{path}: {exc}")
+                continue
+            try:
+                receipt.validate_bars(frame)
+            except CacheContentError as error:
+                # Unverified observations must not be counted as read evidence.
+                report["errors"].append(f"{path}: {error}")
+                continue
+            frames.append(frame)
         if not frames:
             return report
 

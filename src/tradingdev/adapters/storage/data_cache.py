@@ -10,7 +10,12 @@ from uuid import uuid4
 
 from filelock import FileLock
 
-from tradingdev.domain.data.cache import CacheReceipt, DataIdentity
+from tradingdev.domain.data.cache import (
+    CacheReceipt,
+    DataIdentity,
+    bars_fingerprint,
+)
+from tradingdev.domain.data.loader import DataLoader
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -44,6 +49,23 @@ class DataCache:
             raise ValueError("Cache receipt references a missing data generation")
         return receipt
 
+    def load_for_acquisition(
+        self, key: str, *, start: datetime, end: datetime
+    ) -> tuple[pd.DataFrame, Path] | None:
+        """Return a verified reusable generation, or None when a query is required.
+
+        Call under lock. ``CacheContentError`` reports published bars that no
+        longer match their receipt, so the caller can say so before querying the
+        provider again. This never rewrites, re-signs or deletes a generation.
+        """
+        receipt = self.receipt(key)
+        if receipt is None or not receipt.reusable(start, end):
+            return None
+        path = self.processed_path(receipt)
+        frame = DataLoader().load_parquet(path)
+        receipt.validate_bars(frame)
+        return frame, path
+
     def processed_path(self, receipt: CacheReceipt) -> Path:
         return self.processed_dir / f"{receipt.generation}.parquet"
 
@@ -72,6 +94,7 @@ class DataCache:
             query_start=query_start,
             query_end=query_end,
             fetched_at=fetched_at,
+            bars_sha256=bars_fingerprint(frame),
         )
         previous = self.receipt(key)
         if previous is not None and (
