@@ -17,8 +17,13 @@ BUDGETS = {
     "instructions": 11000,
     # Includes typed inputs for saved-grid creation and continuation. Detailed
     # score and evidence semantics live in the output schema and saved pages.
-    "model_tools": 83500,
-    "initial_total": 94500,
+    # Raised from 83500/94500 in #326: `uv run python -m tooling.prompt_contracts`
+    # measured 83059 on main and 83923 on the tree merging #311 and #323, so the
+    # old bound could not hold both artifact contracts at once. The remaining
+    # 3077 bytes are one revision round for wording, not proof that either pull
+    # request fits; each still rebases and remeasures on its own.
+    "model_tools": 87000,
+    "initial_total": 98000,
     "strategy_section": 16000,
     "indicator_reference": 10000,
     "discovery_response": 20000,
