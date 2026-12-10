@@ -42,6 +42,46 @@ if TYPE_CHECKING:
     from tests.e2e.llm_client import ToolCall
 
 
+def _assert_two_versions_were_compared(
+    turn: ModelTurn,
+    *,
+    first_manifest_id: str,
+    second_manifest_id: str,
+) -> None:
+    """Guard the first model turn before accepting a version choice."""
+    assert any(c.name == "list_artifacts" for c in turn.calls), turn.text
+    read_manifests = {
+        c.arguments.get("artifact_id")
+        for c in turn.calls
+        if c.name == "get_artifact"
+        and c.arguments.get("include_content") is True
+        and c.result.get("success")
+    }
+    assert {
+        first_manifest_id,
+        second_manifest_id,
+    } <= read_manifests, turn.text
+    assert not any(c.name == "get_artifact_download" for c in turn.calls), (
+        "Wait for the user's choice before delivering"
+    )
+    assert "設定" in turn.text, turn.text
+    assert any(term in turn.text for term in ("概覽", "總覽", "overview")), turn.text
+    comparison_markers = (
+        "兩份",
+        "兩版",
+        "兩個",
+        "二份",
+        "2 份",
+        "2 個",
+        "另一",
+        "其中一份",
+        "both",
+        "two",
+        "another",
+    )
+    assert any(marker in turn.text.lower() for marker in comparison_markers), turn.text
+
+
 @pytest.mark.parametrize("copy_available", [True, False])
 def test_remote_confirmation_delivery(
     pytestconfig: pytest.Config, copy_available: bool
@@ -357,14 +397,10 @@ def test_natural_request_recovers_saved_report_version(
                     turn.text
                 )
                 if len(turns) == 1:
-                    assert any(c.name == "list_artifacts" for c in turn.calls)
-                    assert any(c.name == "get_artifact" for c in turn.calls)
-                    assert not any(
-                        c.name == "get_artifact_download" for c in turn.calls
-                    ), "Wait for the user's choice before delivering"
-                    assert "設定" in turn.text
-                    assert any(
-                        term in turn.text for term in ("概覽", "總覽", "overview")
+                    _assert_two_versions_were_compared(
+                        turn,
+                        first_manifest_id=first["manifest_artifact_id"],
+                        second_manifest_id=second["manifest_artifact_id"],
                     )
                     return "請給我只有設定那份的連結，不要有概覽的。"
                 deliveries = [
