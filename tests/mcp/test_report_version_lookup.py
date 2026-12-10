@@ -210,6 +210,37 @@ def test_lookup_guidance_covers_unknown_report_scope(
     assert "metadata.run_ids" in lookup_doc
 
 
+def test_lookup_guidance_honors_explicit_report_scope(tmp_path: Path) -> None:
+    workspace = WorkspacePaths(tmp_path / "workspace")
+    store = SQLiteStore(workspace)
+    server = _server(workspace, store)
+    descriptions = {
+        tool.name: tool.description or "" for tool in asyncio.run(server.list_tools())
+    }
+    root = Path(__file__).parents[2]
+    report_doc = (root / "docs" / "reports.md").read_text(encoding="utf-8")
+    lookup_doc = (root / "docs" / "run_artifacts.md").read_text(encoding="utf-8")
+    requirements = (root / "docs" / "requirements" / "results.md").read_text(
+        encoding="utf-8"
+    )
+
+    flat_listing = " ".join(descriptions["list_artifacts"].split())
+    assert "explicit scope" in flat_listing
+    assert "exact equality" in flat_listing
+    assert "containment" in flat_listing
+
+    flat_report_doc = " ".join(report_doc.split())
+    assert "explicitly limits the scope" in flat_report_doc
+    assert "complete saved `run_ids` equal the requested set" in flat_report_doc
+    assert "an A+B report never satisfies a request for only A" in flat_report_doc
+    assert "when the requested scope is unknown" in flat_report_doc
+    assert "Compare the complete saved `run_ids`" in flat_report_doc
+
+    assert "exact equality for an explicitly requested scope" in lookup_doc
+    assert "containment when the scope is unknown" in lookup_doc
+    assert "完全相等" in requirements
+
+
 def test_registered_report_identity_and_hash_verify_http_delivery(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

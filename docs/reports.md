@@ -451,13 +451,17 @@ and the matching `research_report_html` rows, and page
 `list_artifacts(artifact_type="research_report_manifest")` without a run filter.
 The unfiltered lookup is required regardless of whether the scope is known, because
 a multi-run report is registered with `run_id=None` and the run-scoped filter cannot
-find it. Read each unfiltered artifact's `metadata.run_ids` with `get_artifact`, and
-keep the rows whose saved `run_ids` contain the requested runs. Read each matching
-manifest with paged
+find it. Read each unfiltered artifact's `metadata.run_ids` with `get_artifact`.
+When the user explicitly limits the scope (for example "only run A", or an exact
+set of runs), keep only rows whose complete saved `run_ids` equal the requested
+set; an A+B report never satisfies a request for only A. Keep containment when
+the requested scope is unknown: keep rows whose saved `run_ids` contain the
+requested runs. Read each
+matching manifest with paged
 `get_artifact(include_content=true, expected_sha256=...)`, passing the registered
 `artifact.sha256` on every page rather than an unverified first-page digest, and
-concatenate all pages before parsing the JSON. Compare the saved `sections`,
-`template_version`, commentary and
+concatenate all pages before parsing the JSON. Compare the complete saved `run_ids`,
+`sections`, `template_version`, commentary and
 publication time with the user's identifying conditions. If more than one version
 matches, list the differences that let the user tell them apart and
 wait for the user's choice; never pick one silently or regenerate a substitute.
