@@ -526,14 +526,14 @@ Cached-only loads, including ML dataset input, fail with the reason instead of
 using the bars. Inspection reports a mismatch under `errors` and leaves `rows`
 as `null` for that year rather than counting unverified observations.
 
-Two entry points deliberately do not verify content. Bounded sampling reuses a
-fingerprinted generation without checking it, because a bounded sample must not
-load a whole annual generation; a receipt without a fingerprint is still not
-reused there. Inventory and availability answer from receipt metadata alone.
-Neither can distinguish a generation that still matches its receipt from one
-that was changed afterwards, and only the read paths above report that
-difference. Callers that need verified bars use a formal load or a cached-only
-read.
+Two entry points deliberately do not verify content. Bounded sampling reads only
+the bounded rows it needs from a fingerprinted generation and does not hash them,
+because a bounded sample must not load a whole annual generation; a receipt
+without a fingerprint is still not reused there. Inventory and availability
+answer from receipt metadata alone and read no candles. Neither can distinguish a
+generation that still matches its receipt from one that was changed afterwards,
+and only the read paths above report that difference. Callers that need verified
+bars use a formal load or a cached-only read.
 
 The application queries each requested UTC year through its end or acquisition
 time, whichever is earlier. A receipt is reusable only if it records a
