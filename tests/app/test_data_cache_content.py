@@ -18,6 +18,7 @@ import yaml
 from pydantic import ValidationError
 from tests.data_cache import seed_market_cache
 
+from tradingdev.adapters.storage.data_cache import DataCache
 from tradingdev.adapters.storage.filesystem import WorkspacePaths
 from tradingdev.app.data_service import DataService
 from tradingdev.app.dvol_data import DVOLData
@@ -662,3 +663,65 @@ def test_sampling_selection_does_not_materialise_a_dvol_generation(
     receipt = managed.receipt()
     assert receipt is not None
     assert managed.reusable_path() == managed.cache.processed_path(receipt)
+
+
+def test_first_read_after_publication_is_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A change landing between publication and that read must not be returned."""
+    monkeypatch.delenv("TRADINGDEV_DATA_ROOT", raising=False)
+    service = _service(tmp_path)
+    _counting_crawler(monkeypatch, close=100.0)
+    publish = DataCache.publish
+
+    def publish_then_change(self: DataCache, key: str, **kwargs: Any) -> CacheReceipt:
+        receipt = publish(self, key, **kwargs)
+        path = self.processed_path(receipt)
+        frame = pd.read_parquet(path)
+        frame.loc[0, "close"] = 99.0
+        frame.to_parquet(path, index=False)
+        return receipt
+
+    monkeypatch.setattr(DataCache, "publish", publish_then_change)
+    with pytest.raises(CacheContentError, match="no longer matches"):
+        service.load(_config(), _backtest())
+
+
+def test_first_read_of_a_published_dvol_generation_is_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("TRADINGDEV_DATA_ROOT", raising=False)
+    now = pd.Timestamp("2024-01-10", tz=UTC).to_pydatetime()
+    managed = DVOLData(
+        DataConfig(
+            raw_dir=str(tmp_path / "raw"), processed_dir=str(tmp_path / "processed")
+        ),
+        MarketDataRequest(
+            symbol=SYMBOL,
+            timeframe=TIMEFRAME,
+            start_date="2024-01-01",
+            end_date="2024-01-02",
+        ),
+        now_fn=lambda: now,
+    )
+    crawler = Mock(spec=BaseCrawler)
+    crawler.fetch.side_effect = lambda **kwargs: pd.DataFrame(
+        {
+            "timestamp": pd.date_range("2024-01-01", "2024-01-02", freq="D", tz=UTC),
+            "dvol_close": [10.0, 20.0],
+        }
+    )
+    crawler.save_raw.side_effect = lambda frame, path: frame.to_csv(path, index=False)
+    publish = DataCache.publish
+
+    def publish_then_change(self: DataCache, key: str, **kwargs: Any) -> CacheReceipt:
+        receipt = publish(self, key, **kwargs)
+        path = self.processed_path(receipt)
+        frame = pd.read_parquet(path)
+        frame.loc[1, "dvol_close"] = 99.0
+        frame.to_parquet(path, index=False)
+        return receipt
+
+    monkeypatch.setattr(DataCache, "publish", publish_then_change)
+    with pytest.raises(CacheContentError, match="no longer matches"):
+        managed.load(lambda: crawler)

@@ -121,5 +121,10 @@ class DVOLData:
                     fetched_at=self._now_fn(),
                     save_raw=crawler.save_raw,
                 )
-                return DataLoader().load_parquet(self.cache.processed_path(receipt))
+                path = self.cache.processed_path(receipt)
+                published = DataLoader().load_parquet(path)
+                # Verify the bytes that were just written, so the first read
+                # after publication carries the same guarantee as reuse.
+                receipt.validate_bars(published)
+                return published
             return found[0]

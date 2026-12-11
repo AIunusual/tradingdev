@@ -95,7 +95,11 @@ class DataManager:
                         save_raw=self._crawler.save_raw,
                     )
                     path = self.cache.processed_path(receipt)
-                    reusable = (DataLoader().load_parquet(path), path)
+                    frame = DataLoader().load_parquet(path)
+                    # Verify the bytes that were just written, so the first read
+                    # after publication carries the same guarantee as reuse.
+                    receipt.validate_bars(frame)
+                    reusable = (frame, path)
                 frame, path = reusable
                 frames.append(frame)
                 paths.append(path)

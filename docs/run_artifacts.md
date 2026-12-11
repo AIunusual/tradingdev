@@ -531,8 +531,12 @@ remove that year's `<year>.json` pointer, or use a separate data root, and let
 that release query again. This is a format-version boundary, not a compatibility
 layer: the current version does not write a second pointer shape.
 
-Bars are verified where they are read. Formal acquisition verifies a generation
-before reusing it and replaces a generation that no longer matches its receipt.
+Bars are verified where they are read. Formal acquisition verifies every
+generation it returns, not only reused ones: a generation that was just published
+is re-read and checked against its receipt before the run continues, so a change
+that lands between publication and that read is not returned. A generation that
+no longer matches is replaced by a fresh query when it was about to be reused, and
+stops the run with the reason when it was just published.
 Cached-only loads, including ML dataset input, fail with the reason instead of
 using the bars. Inspection reports a mismatch under `errors` and leaves `rows`
 as `null` for that year rather than counting unverified observations.
