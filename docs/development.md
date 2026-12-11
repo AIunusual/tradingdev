@@ -584,8 +584,14 @@ Codex 需要已登入的 CLI 與所選模型存取權；Local 需要已啟動且
 CodeBuddy 使用已登入的 CodeBuddy Code CLI（`codebuddy /login`，國際版 `.ai` 帳號）。
 `check-llm-codebuddy.sh` 已固定 `codebuddy` provider，不要再傳 `codebuddy` 位置參數；
 它預設 model `default-model`、timeout 1800 秒，並只選取
-`test_natural_request_recovers_saved_report_version`；`CODEBUDDY_MODEL`、
-`CODEBUDDY_TIMEOUT`、`CODEBUDDY_SELECTION` 或額外 pytest 選項可覆寫。
+`test_natural_request_recovers_saved_report_version`。`CODEBUDDY_MODEL`、
+`CODEBUDDY_TIMEOUT`、`CODEBUDDY_SELECTION` 或後傳的選項可覆寫預設，例如：
+
+```bash
+./scripts/check-llm-codebuddy.sh --llm-model default-model \
+  -k natural_request_recovers_saved_report_version --llm-timeout 1800
+```
+
 它不支援 `--llm-temperature` 與 `--llm-reasoning-effort`。目前只接通該已保存報告版本情境；
 `-k natural_request` 會選到其他情境並在使用模型前失敗。
 工具不下載模型、不自動切換 provider；所選能力不可用會失敗。

@@ -419,18 +419,46 @@ def test_codebuddy_rejects_unsupported_sampling_options(
     assert not (tmp_path / "model.ran").exists()
 
 
-def test_codebuddy_script_rejects_redundant_provider_argument() -> None:
+def _run_codebuddy_script(*arguments: str) -> subprocess.CompletedProcess[str]:
     root = Path(__file__).resolve().parents[2]
-
-    result = subprocess.run(  # noqa: S603
-        ["/bin/bash", str(root / "scripts/check-llm-codebuddy.sh"), "codebuddy"],
+    return subprocess.run(  # noqa: S603
+        ["/bin/bash", str(root / "scripts/check-llm-codebuddy.sh"), *arguments],
         cwd=root,
         capture_output=True,
         text=True,
         check=False,
-        timeout=30,
+        timeout=120,
     )
+
+
+def test_codebuddy_script_rejects_redundant_provider_argument() -> None:
+    result = _run_codebuddy_script("codebuddy")
 
     assert result.returncode == 2, result.stdout + result.stderr
     assert "already selects" in result.stderr
     assert "file or directory not found" not in result.stderr
+
+
+def test_codebuddy_script_forwards_model_selection_and_timeout() -> None:
+    result = _run_codebuddy_script(
+        "--collect-only",
+        "-q",
+        "--llm-model",
+        "fixture-model",
+        "--llm-timeout",
+        "7",
+        "-k",
+        CODEBUDDY_SCENARIO,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "model=fixture-model" in result.stdout
+    assert "1/76 tests collected" in result.stdout
+
+
+def test_codebuddy_script_forwards_invalid_timeout_to_argparse() -> None:
+    result = _run_codebuddy_script("--collect-only", "--llm-timeout", "not-a-number")
+
+    assert result.returncode == pytest.ExitCode.USAGE_ERROR
+    assert "argument --llm-timeout" in result.stderr
+    assert "invalid float value" in result.stderr

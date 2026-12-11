@@ -14,9 +14,11 @@ Defaults:
   selection: test_natural_request_recovers_saved_report_version
 
 Override defaults with CODEBUDDY_MODEL, CODEBUDDY_TIMEOUT and
-CODEBUDDY_SELECTION. Additional pytest options are passed through and may
-override the default -k selection. Requires 'codebuddy /login' with the
-international (.ai) account.
+CODEBUDDY_SELECTION, or pass the options explicitly:
+  scripts/check-llm-codebuddy.sh --llm-model default-model \
+    -k natural_request_recovers_saved_report_version --llm-timeout 1800
+Later options win. Requires 'codebuddy /login' with the international (.ai)
+account.
 EOF
     exit 0
 fi
