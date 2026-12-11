@@ -498,24 +498,70 @@ default root; config inspection inventories the configured root.
 
 Each root contains `cache-v2/<identity-sha256>/`. Raw CSV and processed Parquet
 files use immutable generation IDs; `<year>.json` in the processed directory
-points to the current generation and records identity, successful query bounds
-and acquisition time. These bounds describe the provider query, not the first
-or last returned candle. Empty successful queries have receipts too. Inspection
-exposes query evidence and observed rows separately. `rows` is `null` when no
-generation can be read; otherwise it counts the loaded annual generations,
-including successful empty ones. This count can be partial when other requested
-years are missing or unreadable. Callers must also inspect `exists` and `errors`;
-a known row count does not establish that every requested year was read or that
-the requested interval has complete observations.
+points to the current generation and records identity, successful query bounds,
+acquisition time and the content fingerprint of the published bars. These bounds
+describe the provider query, not the first or last returned candle. Empty
+successful queries have receipts too. Inspection exposes query evidence and
+observed rows separately. `rows` is `null` when no generation can be read;
+otherwise it counts the loaded annual generations, including successful empty
+ones. This count can be partial when other requested years are missing or
+unreadable. Callers must also inspect `exists` and `errors`; a known row count
+does not establish that every requested year was read or that the requested
+interval has complete observations.
+
+Receipt version 3 records `bars_sha256`, a digest over the published bar values:
+the row count, the column names in order, every value, and the `timestamp`
+column as UTC nanoseconds. The digest describes values, not the Parquet
+encoding, so reading the file back reproduces it. Receipt version 2 recorded
+only the query and no fingerprint. Such a receipt is preserved but is never
+reusable and is not listed as available: the reader cannot tell whether the file
+it points at is the one that query produced. Formal acquisition queries the
+provider again and publishes a version 3 generation; cached-only reads fail and
+name the missing fingerprint. No read path re-signs a file that is already on
+disk.
+
+The pointer is version-bound. A release that only understands version 2 cannot
+parse a version 3 receipt, so once this version has published one, an older
+release pointed at the same root fails on that year instead of reading or
+refreshing it: it parses the pointer before deciding whether to query, and
+publication parses the previous pointer before replacing it. Retained generations
+stay on disk, but the previous pointer does not, so reverting application code
+alone does not restore service. To run an older release against the same root,
+remove that year's `<year>.json` pointer, or use a separate data root, and let
+that release query again. This is a format-version boundary, not a compatibility
+layer: the current version does not write a second pointer shape.
+
+Bars are verified where they are read. A generation is also verified before it
+becomes the active pointer: publication checks the staged Parquet against the
+receipt it is about to publish, so a rejected replacement leaves the previous
+receipt and generation readable and never becomes active. Formal acquisition then
+verifies every generation it returns, not only reused ones: a generation that was
+just published is re-read and checked again before the run continues, so a change
+that lands between publication and that read is not returned. A generation that
+no longer matches is replaced by a fresh query when it was about to be reused, and
+stops the run with the reason when it was just published.
+Cached-only loads, including ML dataset input, fail with the reason instead of
+using the bars. Inspection reports a mismatch under `errors` and leaves `rows`
+as `null` for that year rather than counting unverified observations.
+
+Two entry points deliberately do not verify content. Bounded sampling reads only
+the bounded rows it needs from a fingerprinted generation and does not hash them,
+because a bounded sample must not load a whole annual generation; a receipt
+without a fingerprint is still not reused there. Inventory and availability
+answer from receipt metadata alone and read no candles. Neither can distinguish a
+generation that still matches its receipt from one that was changed afterwards,
+and only the read paths above report that difference. Callers that need verified
+bars use a formal load or a cached-only read.
 
 The application queries each requested UTC year through its end or acquisition
-time, whichever is earlier. A receipt is reusable only if it covers the requested
-year slice and was acquired at least seven days after that slice ended. Recent
-intervals refresh on every load; merely waiting seven days after an earlier
-download does not make it reusable. Future request endpoints fail. Successful
-queries do not prove complete observations or prevent later provider corrections.
-Cached-only reads require reusable evidence and fail without downloading when it
-is absent; empty observations cannot serve as ML input.
+time, whichever is earlier. A receipt is reusable only if it records a
+fingerprint, covers the requested year slice and was acquired at least seven
+days after that slice ended. Recent intervals refresh on every load; merely
+waiting seven days after an earlier download does not make it reusable. Future
+request endpoints fail. Successful queries do not prove complete observations or
+prevent later provider corrections. Cached-only reads require reusable evidence
+and fail without downloading when it is absent; empty observations cannot serve
+as ML input.
 
 A per-identity/year file lock serializes refreshes. The storage adapter stages
 CSV, Parquet and metadata, publishes immutable files, then atomically replaces
@@ -555,6 +601,14 @@ Inspection exposes `query` and `query_reusable` for managed DVOL. An unqueried
 interval has no path or query, unknown row count and `query_reusable: false`;
 a successful empty query has zero rows and its receipt. Explicit local files
 have `null` query fields because no automatic query evidence is claimed.
+Managed generations use the same receipt format as OHLCV, so the content
+fingerprint and the rules for unverifiable receipts apply unchanged: a reusable
+generation that no longer matches its receipt is queried again instead of being
+reused, while a generation that fails the check immediately after publication
+stops the load with the reason. Neither case reports the rows as read evidence.
+Inspection records the reason under `errors`,
+which separates an unreadable file, a changed generation and a receipt without a
+fingerprint.
 Sampling reuses only a receipt for the original requested interval that satisfies
 the reuse policy. Otherwise it fetches bounded selected timestamps into the
 sample directory, leaving source caches unchanged and publishing no evidence

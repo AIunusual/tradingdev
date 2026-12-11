@@ -10,7 +10,12 @@ from uuid import uuid4
 
 from filelock import FileLock
 
-from tradingdev.domain.data.cache import CacheReceipt, DataIdentity
+from tradingdev.domain.data.cache import (
+    CacheReceipt,
+    DataIdentity,
+    bars_fingerprint,
+)
+from tradingdev.domain.data.loader import DataLoader
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -44,6 +49,23 @@ class DataCache:
             raise ValueError("Cache receipt references a missing data generation")
         return receipt
 
+    def load_for_acquisition(
+        self, key: str, *, start: datetime, end: datetime
+    ) -> tuple[pd.DataFrame, Path] | None:
+        """Return a verified reusable generation, or None when a query is required.
+
+        Call under lock. ``CacheContentError`` reports published bars that no
+        longer match their receipt, so the caller can say so before querying the
+        provider again. This never rewrites, re-signs or deletes a generation.
+        """
+        receipt = self.receipt(key)
+        if receipt is None or not receipt.reusable(start, end):
+            return None
+        path = self.processed_path(receipt)
+        frame = DataLoader().load_parquet(path)
+        receipt.validate_bars(frame)
+        return frame, path
+
     def processed_path(self, receipt: CacheReceipt) -> Path:
         return self.processed_dir / f"{receipt.generation}.parquet"
 
@@ -63,8 +85,11 @@ class DataCache:
     ) -> CacheReceipt:
         """Call under lock; a failed refresh never changes the previous pointer.
 
-        Readers can retain old immutable paths after dropping the lock. Published
-        generations are retained; only this attempt's unpublished files are removed.
+        The staged generation is verified against the receipt it will be
+        published with before the pointer switches, so a rejected replacement
+        leaves the previous receipt and generation readable. Readers can retain
+        old immutable paths after dropping the lock. Published generations are
+        retained; only this attempt's unpublished files are removed.
         """
         receipt = CacheReceipt(
             identity=self.identity,
@@ -72,6 +97,7 @@ class DataCache:
             query_start=query_start,
             query_end=query_end,
             fetched_at=fetched_at,
+            bars_sha256=bars_fingerprint(frame),
         )
         previous = self.receipt(key)
         if previous is not None and (
@@ -97,6 +123,10 @@ class DataCache:
                 receipt_stage = Path(processed_temp) / "receipt.json"
                 save_raw(raw, raw_stage)
                 frame.to_parquet(data_stage, index=False)
+                # Verify the bytes that will become this generation before the
+                # pointer switches, so a rejected replacement never becomes
+                # active and the previous receipt stays readable.
+                receipt.validate_bars(DataLoader().load_parquet(data_stage))
                 receipt_stage.write_text(receipt.model_dump_json(), encoding="utf-8")
                 for path in (raw_stage, data_stage, receipt_stage):
                     with path.open("rb") as stream:

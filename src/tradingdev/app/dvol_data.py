@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 import pandas as pd
 
 from tradingdev.adapters.storage.data_cache import DataCache
-from tradingdev.domain.data.cache import CacheReceipt, DataIdentity
+from tradingdev.domain.data.cache import CacheContentError, CacheReceipt, DataIdentity
 from tradingdev.domain.data.loader import DataLoader
 
 if TYPE_CHECKING:
@@ -59,7 +59,33 @@ class DVOLData:
     def receipt(self) -> CacheReceipt | None:
         return self.cache.receipt(self.key)
 
+    def reusable_generation(self) -> tuple[pd.DataFrame, Path] | None:
+        """Return a verified reusable generation, or None when a query is required.
+
+        Published bars must still match their receipt. A changed file is treated
+        as absent evidence and is never re-signed from what is on disk.
+        """
+        receipt = self.receipt()
+        if receipt is None or not receipt.reusable(
+            self.request.start_date,
+            self.request.end_date,
+        ):
+            return None
+        path = self.cache.processed_path(receipt)
+        frame = DataLoader().load_parquet(path)
+        try:
+            receipt.validate_bars(frame)
+        except CacheContentError:
+            return None
+        return frame, path
+
     def reusable_path(self) -> Path | None:
+        """Select a bounded-sampling input from receipt metadata only.
+
+        Bounded sampling must not materialise a whole generation, so this checks
+        only that a fingerprinted receipt covers the request and is settled.
+        ``reusable_generation`` verifies the bars themselves for formal loads.
+        """
         receipt = self.receipt()
         if receipt is None or not receipt.reusable(
             self.request.start_date,
@@ -73,8 +99,8 @@ class DVOLData:
         if request.end_date > self._now_fn():
             raise ValueError("DVOL request includes future timestamps")
         with self.cache.lock(self.key):
-            path = self.reusable_path()
-            if path is None:
+            found = self.reusable_generation()
+            if found is None:
                 crawler = crawler_factory()
                 raw = crawler.fetch(
                     symbol=self.cache.identity.symbol,
@@ -96,4 +122,9 @@ class DVOLData:
                     save_raw=crawler.save_raw,
                 )
                 path = self.cache.processed_path(receipt)
-            return DataLoader().load_parquet(path)
+                published = DataLoader().load_parquet(path)
+                # Verify the bytes that were just written, so the first read
+                # after publication carries the same guarantee as reuse.
+                receipt.validate_bars(published)
+                return published
+            return found[0]

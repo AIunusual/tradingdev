@@ -9,16 +9,19 @@ from typing import TYPE_CHECKING
 import pandas as pd
 
 from tradingdev.adapters.storage.data_cache import DataCache
-from tradingdev.domain.data.cache import DataIdentity
+from tradingdev.domain.data.cache import CacheContentError, DataIdentity
 from tradingdev.domain.data.crawlers.registry import create_crawler
 from tradingdev.domain.data.loader import DataLoader
 from tradingdev.domain.data.processor import DataProcessor
+from tradingdev.shared.utils.logger import setup_logger
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from tradingdev.domain.data.crawlers.base import BaseCrawler
     from tradingdev.domain.data.schemas import DataConfig, MarketDataRequest
+
+logger = setup_logger(__name__)
 
 
 def _now_utc() -> datetime:
@@ -58,10 +61,16 @@ class DataManager:
                 year_end = datetime(year, 12, 31, 23, 59, 59, 999999, tzinfo=UTC)
                 requested_start = max(start, self._request.start_date)
                 requested_end = min(year_end, self._request.end_date)
-                receipt = self.cache.receipt(str(year))
-                if receipt is None or not receipt.reusable(
-                    requested_start, requested_end
-                ):
+                try:
+                    reusable = self.cache.load_for_acquisition(
+                        str(year), start=requested_start, end=requested_end
+                    )
+                except CacheContentError as error:
+                    # Damaged published bars are replaced by a fresh query; the
+                    # anomaly is reported instead of silently reusing the file.
+                    logger.warning("Not reusing %s market cache: %s", year, error)
+                    reusable = None
+                if reusable is None:
                     now = self._now_fn()
                     end = min(year_end, now)
                     raw = self._crawler.fetch(
@@ -85,8 +94,14 @@ class DataManager:
                         fetched_at=self._now_fn(),
                         save_raw=self._crawler.save_raw,
                     )
-                path = self.cache.processed_path(receipt)
-                frames.append(DataLoader().load_parquet(path))
+                    path = self.cache.processed_path(receipt)
+                    frame = DataLoader().load_parquet(path)
+                    # Verify the bytes that were just written, so the first read
+                    # after publication carries the same guarantee as reuse.
+                    receipt.validate_bars(frame)
+                    reusable = (frame, path)
+                frame, path = reusable
+                frames.append(frame)
                 paths.append(path)
         combined = pd.concat(frames, ignore_index=True).sort_values("timestamp")
         return self._trim_to_range(combined), paths[0]
