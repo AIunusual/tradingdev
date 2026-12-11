@@ -331,3 +331,12 @@ def test_execution_plan_workflow_keeps_codex_branch(
     assert revision_id is None
     assert observed["reasoning_effort"] == "high"
     assert [call.name for call in calls] == ["get_strategy"]
+
+
+def test_plan_prompt_requires_clickable_markdown_link() -> None:
+    from tests.e2e.test_llm_execution_plans import _prompt
+
+    prompt = _prompt("optimization", None)
+
+    assert "[確認單](完整路徑)" in prompt
+    assert "不要只貼純文字路徑" in prompt
