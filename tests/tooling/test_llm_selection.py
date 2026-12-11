@@ -417,3 +417,20 @@ def test_codebuddy_rejects_unsupported_sampling_options(
     assert "not supported by --llm-provider codebuddy" in result.stderr
     assert not (tmp_path / "offline.ran").exists()
     assert not (tmp_path / "model.ran").exists()
+
+
+def test_codebuddy_script_rejects_redundant_provider_argument() -> None:
+    root = Path(__file__).resolve().parents[2]
+
+    result = subprocess.run(  # noqa: S603
+        ["/bin/bash", str(root / "scripts/check-llm-codebuddy.sh"), "codebuddy"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "already selects" in result.stderr
+    assert "file or directory not found" not in result.stderr

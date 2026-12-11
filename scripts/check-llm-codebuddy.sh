@@ -6,6 +6,7 @@ if [[ ${1:-} == "-h" || ${1:-} == "--help" ]]; then
     cat <<'EOF'
 Usage: scripts/check-llm-codebuddy.sh [pytest options]
 
+The provider is fixed to codebuddy; do not pass it as a positional argument.
 Run the CodeBuddy-only live LLM check through the isolated MCP bridge.
 Defaults:
   model:     default-model
@@ -18,6 +19,12 @@ override the default -k selection. Requires 'codebuddy /login' with the
 international (.ai) account.
 EOF
     exit 0
+fi
+
+if [[ ${1:-} == "codebuddy" ]]; then
+    echo "scripts/check-llm-codebuddy.sh already selects the codebuddy provider; omit the positional 'codebuddy' argument." >&2
+    echo "Run: scripts/check-llm-codebuddy.sh [pytest options]" >&2
+    exit 2
 fi
 
 model="${CODEBUDDY_MODEL:-default-model}"
