@@ -8,7 +8,7 @@ timestamps and receipt, and require every read path to notice.
 from __future__ import annotations
 
 import json
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from unittest.mock import Mock
 
@@ -20,6 +20,7 @@ from tests.data_cache import seed_market_cache
 
 from tradingdev.adapters.storage.data_cache import DataCache
 from tradingdev.adapters.storage.filesystem import WorkspacePaths
+from tradingdev.app.data_manager import DataManager
 from tradingdev.app.data_service import DataService
 from tradingdev.app.dvol_data import DVOLData
 from tradingdev.domain.backtest.schemas import BacktestConfig
@@ -733,18 +734,27 @@ def test_a_rejected_replacement_never_becomes_the_active_pointer(
 ) -> None:
     """Verification happens before the switch, so the previous receipt survives."""
     monkeypatch.delenv("TRADINGDEV_DATA_ROOT", raising=False)
-    service = _service(tmp_path)
-    _counting_crawler(monkeypatch, close=100.0)
-    today = pd.Timestamp.now(tz=UTC).normalize()
-    recent = BacktestConfig(
-        symbol=SYMBOL,
-        timeframe=TIMEFRAME,
-        start_date=f"{today.year}-01-01",
-        end_date=today.date().isoformat(),
-        init_cash=10000.0,
+    crawler = Mock(spec=BaseCrawler)
+    crawler.fetch.side_effect = lambda **_kwargs: _annual_bars(YEAR, 100.0)
+    crawler.save_raw.side_effect = lambda frame, path: frame.to_csv(path, index=False)
+    manager = DataManager(
+        DataConfig(
+            source="binance_vision",
+            raw_dir=str(tmp_path / "raw"),
+            processed_dir=str(tmp_path / "processed"),
+        ),
+        MarketDataRequest(
+            symbol=SYMBOL,
+            timeframe=TIMEFRAME,
+            start_date=f"{YEAR}-01-01",
+            end_date=f"{YEAR}-01-02",
+        ),
+        crawler=crawler,
+        # Three days after the interval ends, so every load queries again.
+        now_fn=lambda: datetime(YEAR, 1, 5, tzinfo=UTC),
     )
-    first = service.load(_config(), recent)
-    pointer = first.processed_path.parent / f"{today.year}.json"
+    _, published = manager.load()
+    pointer = published.parent / f"{YEAR}.json"
     before = pointer.read_bytes()
 
     original = DataLoader.load_parquet
@@ -758,9 +768,9 @@ def test_a_rejected_replacement_never_becomes_the_active_pointer(
     monkeypatch.setattr(DataLoader, "load_parquet", tamper_staged)
 
     with pytest.raises(CacheContentError, match="no longer matches"):
-        service.load(_config(), recent)
+        manager.load()
     assert pointer.read_bytes() == before, "the rejected generation must not activate"
-    assert first.processed_path.is_file(), "the previous generation stays readable"
-    assert not list(first.processed_path.parent.glob(".pending-*")), (
+    assert published.is_file(), "the previous generation stays readable"
+    assert not list(published.parent.glob(".pending-*")), (
         "the rejected attempt leaves no staged files"
     )
