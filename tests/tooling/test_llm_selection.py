@@ -6,8 +6,10 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from tooling.llm_check import CODEBUDDY_SCENARIO, unsupported_codebuddy_selection
 
 _SUITE = """\
 from pathlib import Path
@@ -22,7 +24,7 @@ def test_offline():
 @pytest.mark.live_llm
 def test_model(pytestconfig):
     provider = pytestconfig.getoption("llm_provider")
-    assert provider in {"codex", "local"}
+    assert provider in {"codex", "local", "codebuddy"}
     Path("model.ran").write_text(provider, encoding="utf-8")
     Path("model_name.ran").write_text(
         repr(pytestconfig.getoption("llm_model")), encoding="utf-8")
@@ -85,7 +87,11 @@ def test_default_run_deselects_live_models_without_skipping(tmp_path: Path) -> N
 
 @pytest.mark.parametrize(
     ("provider", "options"),
-    [("codex", []), ("local", ["--llm-model", "fixture-model"])],
+    [
+        ("codex", []),
+        ("local", ["--llm-model", "fixture-model"]),
+        ("codebuddy", []),
+    ],
 )
 def test_explicit_provider_includes_live_tests(
     tmp_path: Path, provider: str, options: list[str]
@@ -101,6 +107,8 @@ def test_explicit_provider_includes_live_tests(
     )
     if provider == "codex":
         assert (tmp_path / "model_name.ran").read_text() == "'gpt-6.1-sol'"
+    if provider == "codebuddy":
+        assert (tmp_path / "model_name.ran").read_text() == "'default-model'"
 
 
 @pytest.mark.parametrize(
@@ -369,5 +377,43 @@ def test_invalid_codex_settings_fail_before_tests(
         tmp_path, "--llm-provider=codex", *options, overrides=overrides
     )
     assert result.returncode == pytest.ExitCode.USAGE_ERROR
+    assert not (tmp_path / "offline.ran").exists()
+    assert not (tmp_path / "model.ran").exists()
+
+
+def test_codebuddy_guard_only_accepts_the_wired_scenario() -> None:
+    supported = SimpleNamespace(
+        nodeid=f"tests/e2e/test_llm_research_delivery.py::{CODEBUDDY_SCENARIO}",
+        originalname=CODEBUDDY_SCENARIO,
+    )
+    other = SimpleNamespace(
+        nodeid="tests/e2e/test_llm_workflows.py::test_workflows",
+        originalname="test_workflows",
+    )
+
+    assert unsupported_codebuddy_selection([supported]) == []
+    assert unsupported_codebuddy_selection([supported, other]) == [other.nodeid]
+
+
+def test_codebuddy_explicit_model_reaches_selected_tests(tmp_path: Path) -> None:
+    result = _run_selection(
+        tmp_path, "--llm-provider=codebuddy", "--llm-model=fast-model"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "model.ran").read_text(encoding="utf-8") == "codebuddy"
+    assert (tmp_path / "model_name.ran").read_text(encoding="utf-8") == "'fast-model'"
+
+
+@pytest.mark.parametrize(
+    "option",
+    ["--llm-temperature=0.7", "--llm-reasoning-effort=high"],
+    ids=["temperature", "reasoning-effort"],
+)
+def test_codebuddy_rejects_unsupported_sampling_options(
+    tmp_path: Path, option: str
+) -> None:
+    result = _run_selection(tmp_path, "--llm-provider=codebuddy", option)
+    assert result.returncode == pytest.ExitCode.USAGE_ERROR
+    assert "not supported by --llm-provider codebuddy" in result.stderr
     assert not (tmp_path / "offline.ran").exists()
     assert not (tmp_path / "model.ran").exists()

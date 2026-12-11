@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if [[ ${1:-} == "-h" || ${1:-} == "--help" ]]; then
+    cat <<'EOF'
+Usage: scripts/check-llm-codebuddy.sh [pytest options]
+
+Run the CodeBuddy-only live LLM check through the isolated MCP bridge.
+Defaults:
+  model:     default-model
+  timeout:   1800 seconds
+  selection: test_natural_request_recovers_saved_report_version
+
+Override defaults with CODEBUDDY_MODEL, CODEBUDDY_TIMEOUT and
+CODEBUDDY_SELECTION. Additional pytest options are passed through and may
+override the default -k selection. Requires 'codebuddy /login' with the
+international (.ai) account.
+EOF
+    exit 0
+fi
+
+model="${CODEBUDDY_MODEL:-default-model}"
+timeout="${CODEBUDDY_TIMEOUT:-1800}"
+selection="${CODEBUDDY_SELECTION:-test_natural_request_recovers_saved_report_version}"
+
+exec "${TRADINGDEV_CHECK_PYTHON:-.venv/bin/python}" -u -m tooling.llm_check codebuddy \
+    --llm-model "$model" \
+    --llm-timeout "$timeout" \
+    -k "$selection" \
+    "$@"

@@ -11,11 +11,11 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 import pytest
-from markdown_it import MarkdownIt
 
 from tests.app.test_report_service import _benchmark, _payload, _save, _scope
+from tests.e2e.codebuddy_harness import run_codebuddy
 from tests.e2e.codex_harness import run_codex
-from tests.e2e.conversation import links_to_file
+from tests.e2e.conversation import delivered_http_links, links_to_file
 from tests.e2e.conversation_user import assert_undelivered_confirmation
 from tests.e2e.llm_client import codex_calls, run_local_model
 from tests.e2e.report_delivery import (
@@ -413,12 +413,7 @@ def test_natural_request_recovers_saved_report_version(
                 assert deliveries, turn.text
                 result = deliveries[-1]
                 assert result["sha256"] == second["sha256"]
-                links = [
-                    token.attrGet("href")
-                    for block in MarkdownIt("commonmark").parse(turn.text)
-                    for token in block.children or []
-                    if token.type == "link_open"
-                ]
+                links = delivered_http_links(turn.text)
                 assert links == [result["download_url"]], turn.text
                 async with httpx.AsyncClient() as reader:
                     response = await reader.get(result["download_url"])
@@ -436,7 +431,8 @@ def test_natural_request_recovers_saved_report_version(
                 "tool_names": names,
             }
             calls: list[ToolCall]
-            if pytestconfig.getoption("llm_provider") == "local":
+            provider = pytestconfig.getoption("llm_provider")
+            if provider == "local":
                 calls = await run_local_model(
                     client,
                     request,
@@ -446,14 +442,25 @@ def test_natural_request_recovers_saved_report_version(
                 )
             else:
                 host, port = runtime.address
-                calls = codex_calls(
-                    await run_codex(
-                        runtime.root,
-                        request,
-                        mcp_url=f"http://{host}:{port}/mcp",
-                        **options,
+                mcp_url = f"http://{host}:{port}/mcp"
+                if provider == "codebuddy":
+                    codebuddy_options = {
+                        key: value
+                        for key, value in options.items()
+                        if key != "reasoning_effort"
+                    }
+                    calls = await run_codebuddy(
+                        runtime.root, request, mcp_url=mcp_url, **codebuddy_options
                     )
-                )
+                else:
+                    calls = codex_calls(
+                        await run_codex(
+                            runtime.root,
+                            request,
+                            mcp_url=mcp_url,
+                            **options,
+                        )
+                    )
             assert len(turns) == 2
             assert not any(c.name == "generate_report" for c in calls)
             verify_no_execution_attempts(calls)

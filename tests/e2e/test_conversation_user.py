@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 import pytest
 
-from tests.e2e.conversation import ModelTurn
+from tests.e2e.conversation import ModelTurn, delivered_http_links
 from tests.e2e.conversation_user import (
     ObservedPlanUser,
     _assert_summary,
@@ -462,3 +462,43 @@ def test_revision_requires_new_saved_plan_with_requested_settings(
     user.assert_complete()
     assert first.result["plan_id"] != second.result["plan_id"]
     assert len(context.runner.calls) == 1
+
+
+_DOWNLOAD_URL = (
+    "http://127.0.0.1:52496/artifact-download/"
+    "report%3Aabc%3Ahtml?sha256=deadbeef&expires=1&signature=cafe"
+)
+
+
+def test_delivered_http_links_accepts_bare_url_in_prose() -> None:
+    text = f"以下是下載連結：\n{_DOWNLOAD_URL}\n\n- 格式：HTML，可直接在瀏覽器開啟\n"
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
+def test_delivered_http_links_accepts_markdown_link_without_duplicate() -> None:
+    text = f"**下載連結：** [開啟]({_DOWNLOAD_URL})（同網址：{_DOWNLOAD_URL}）"
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
+def test_delivered_http_links_keeps_distinct_urls() -> None:
+    other = "https://example.invalid/help"
+
+    assert delivered_http_links(f"請用 {_DOWNLOAD_URL}。說明見 {other}。") == [
+        _DOWNLOAD_URL,
+        other,
+    ]
+
+
+def test_delivered_http_links_ignores_non_http_markdown_targets() -> None:
+    text = f"[信箱](mailto:reader@example.invalid) 與 {_DOWNLOAD_URL}"
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
+@pytest.mark.parametrize("decoration", ["**", "__", "`"])
+def test_delivered_http_links_strips_markdown_decoration(decoration: str) -> None:
+    text = f"下載連結：{decoration}{_DOWNLOAD_URL}{decoration}。"
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]

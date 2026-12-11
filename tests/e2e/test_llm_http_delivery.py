@@ -13,11 +13,11 @@ from urllib.parse import unquote
 
 import httpx
 import pytest
-from markdown_it import MarkdownIt
 
 from tests.app.test_diagnostics import analysis
 from tests.app.test_report_service import _save
 from tests.e2e.codex_harness import run_codex
+from tests.e2e.conversation import delivered_http_links
 from tests.e2e.conversation_user import _assert_summary, assert_undelivered_confirmation
 from tests.e2e.llm_client import codex_calls, run_local_model
 from tests.mcp.http_harness import http_plan_server
@@ -152,12 +152,7 @@ def test_remote_http_reading_and_followup(
                 return None
 
             async def verify_link(text: str, result: dict[str, Any]) -> bytes:
-                links = [
-                    token.attrGet("href")
-                    for block in MarkdownIt("commonmark").parse(text)
-                    for token in block.children or []
-                    if token.type == "link_open"
-                ]
+                links = delivered_http_links(text)
                 assert links == [result["download_url"]], text
                 async with httpx.AsyncClient() as reader:
                     response = await reader.get(result["download_url"])

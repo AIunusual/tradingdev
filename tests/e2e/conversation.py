@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +23,27 @@ class ModelTurn:
 
 
 UserReply = Callable[[ModelTurn], Awaitable[str | None]]
+
+_HTTP_URL = re.compile(r"https?://[^\s<>\"')\]）】。；，！？、]+", re.IGNORECASE)
+_TRAILING_PUNCTUATION = ".,;:!?"
+_URL_DECORATION = "*_`~"
+
+
+def delivered_http_links(text: str) -> list[str]:
+    """Collect openable HTTP(S) links from a reply in reply order."""
+    links: list[str] = []
+    for block in MarkdownIt("commonmark").parse(text):
+        for token in block.children or []:
+            if token.type != "link_open":
+                continue
+            href = str(token.attrGet("href"))
+            if urlsplit(href).scheme in {"http", "https"}:
+                links.append(href)
+    for match in _HTTP_URL.finditer(text):
+        candidate = match.group(0).rstrip(_TRAILING_PUNCTUATION).strip(_URL_DECORATION)
+        if candidate not in links:
+            links.append(candidate)
+    return links
 
 
 def links_to_file(text: str, path: Path) -> bool:
