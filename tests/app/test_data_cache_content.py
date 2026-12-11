@@ -334,9 +334,10 @@ def test_fingerprint_refuses_bars_it_cannot_describe() -> None:
 
 
 def test_integer_volume_generation_is_readable_without_a_query(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Integer volumes are part of the cacheable format, not an unsupported type."""
+    monkeypatch.delenv("TRADINGDEV_DATA_ROOT", raising=False)
     workspace = WorkspacePaths(tmp_path / "workspace")
     frame = _annual_bars(YEAR, 100.0)
     frame["volume"] = [10, 20, 30] * (len(frame) // 3) + [10] * (len(frame) % 3)
@@ -589,3 +590,75 @@ def test_undescribable_bars_are_reported_as_content_not_a_crash(
     loaded = service.load(_config(), _backtest())
     assert len(fetches) == 2, "formal acquisition re-queries instead of aborting"
     assert loaded.frame["close"].eq(100.0).all()
+
+
+def test_missing_integers_are_a_content_error_not_a_bare_value_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A nullable integer column that lost a value is a format change, not a crash."""
+    monkeypatch.delenv("TRADINGDEV_DATA_ROOT", raising=False)
+    service = _service(tmp_path)
+    fetches = _counting_crawler(monkeypatch, close=100.0)
+    published = service.load(_config(), _backtest())
+
+    frame = pd.read_parquet(published.processed_path)
+    frame["volume"] = pd.array(frame["volume"].tolist(), dtype="Int64")
+    frame.loc[100, "volume"] = pd.NA
+    frame.to_parquet(published.processed_path, index=False)
+    assert str(pd.read_parquet(published.processed_path)["volume"].dtype) == "Int64"
+
+    with pytest.raises(CacheContentError) as caught:
+        _load_cached(service)
+    assert caught.value.status == "mismatch"
+    assert "missing integers" in str(caught.value)
+    assert len(fetches) == 1
+
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        yaml.safe_dump({**_config(), "backtest": _backtest().model_dump(mode="json")}),
+        encoding="utf-8",
+    )
+    market = service.inspect_dataset(config_path)["market"]
+    assert market["rows"] is None
+    assert any("missing integers" in error for error in market["errors"])
+
+    loaded = service.load(_config(), _backtest())
+    assert len(fetches) == 2, "formal acquisition re-queries instead of aborting"
+    assert loaded.frame["close"].eq(100.0).all()
+
+
+def test_sampling_selection_does_not_materialise_a_dvol_generation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bounded sample must not load a whole generation to pick its input."""
+    monkeypatch.delenv("TRADINGDEV_DATA_ROOT", raising=False)
+    now = pd.Timestamp("2024-01-10", tz=UTC).to_pydatetime()
+    managed = DVOLData(
+        DataConfig(
+            raw_dir=str(tmp_path / "raw"), processed_dir=str(tmp_path / "processed")
+        ),
+        MarketDataRequest(
+            symbol=SYMBOL,
+            timeframe=TIMEFRAME,
+            start_date="2024-01-01",
+            end_date="2024-01-02",
+        ),
+        now_fn=lambda: now,
+    )
+    crawler = Mock(spec=BaseCrawler)
+    crawler.fetch.side_effect = lambda **kwargs: pd.DataFrame(
+        {
+            "timestamp": pd.date_range("2024-01-01", "2024-01-02", freq="D", tz=UTC),
+            "dvol_close": [10.0, 20.0],
+        }
+    )
+    crawler.save_raw.side_effect = lambda frame, path: frame.to_csv(path, index=False)
+    managed.load(lambda: crawler)
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("sampling selection must not read published bars")
+
+    monkeypatch.setattr("tradingdev.app.dvol_data.DataLoader.load_parquet", forbidden)
+    receipt = managed.receipt()
+    assert receipt is not None
+    assert managed.reusable_path() == managed.cache.processed_path(receipt)

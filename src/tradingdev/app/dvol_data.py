@@ -80,8 +80,19 @@ class DVOLData:
         return frame, path
 
     def reusable_path(self) -> Path | None:
-        found = self.reusable_generation()
-        return None if found is None else found[1]
+        """Select a bounded-sampling input from receipt metadata only.
+
+        Bounded sampling must not materialise a whole generation, so this checks
+        only that a fingerprinted receipt covers the request and is settled.
+        ``reusable_generation`` verifies the bars themselves for formal loads.
+        """
+        receipt = self.receipt()
+        if receipt is None or not receipt.reusable(
+            self.request.start_date,
+            self.request.end_date,
+        ):
+            return None
+        return self.cache.processed_path(receipt)
 
     def load(self, crawler_factory: Callable[[], BaseCrawler]) -> pd.DataFrame:
         request = self.request

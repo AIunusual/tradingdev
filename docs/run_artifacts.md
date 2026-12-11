@@ -520,6 +520,17 @@ provider again and publishes a version 3 generation; cached-only reads fail and
 name the missing fingerprint. No read path re-signs a file that is already on
 disk.
 
+The pointer is version-bound. A release that only understands version 2 cannot
+parse a version 3 receipt, so once this version has published one, an older
+release pointed at the same root fails on that year instead of reading or
+refreshing it: it parses the pointer before deciding whether to query, and
+publication parses the previous pointer before replacing it. Retained generations
+stay on disk, but the previous pointer does not, so reverting application code
+alone does not restore service. To run an older release against the same root,
+remove that year's `<year>.json` pointer, or use a separate data root, and let
+that release query again. This is a format-version boundary, not a compatibility
+layer: the current version does not write a second pointer shape.
+
 Bars are verified where they are read. Formal acquisition verifies a generation
 before reusing it and replaces a generation that no longer matches its receipt.
 Cached-only loads, including ML dataset input, fail with the reason instead of

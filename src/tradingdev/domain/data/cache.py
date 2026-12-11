@@ -56,6 +56,12 @@ def _encoded_column(values: pd.Series) -> bytes:
     """Encode one numeric column in a layout a Parquet round trip reproduces."""
     dtype = values.dtype
     if pd.api.types.is_integer_dtype(dtype):
+        # int64 has no missing-value representation, so a nullable column that
+        # lost a value cannot be described and must not raise a bare ValueError.
+        if values.isna().any():
+            raise BarsFormatError(
+                f"cached bar column {values.name!r} has missing integers"
+            )
         return b"i" + values.to_numpy(dtype="<i8").tobytes()
     if pd.api.types.is_float_dtype(dtype):
         encoded = values.to_numpy(dtype="<f8", na_value=np.nan).copy()
