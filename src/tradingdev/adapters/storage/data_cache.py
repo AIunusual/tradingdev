@@ -85,8 +85,11 @@ class DataCache:
     ) -> CacheReceipt:
         """Call under lock; a failed refresh never changes the previous pointer.
 
-        Readers can retain old immutable paths after dropping the lock. Published
-        generations are retained; only this attempt's unpublished files are removed.
+        The staged generation is verified against the receipt it will be
+        published with before the pointer switches, so a rejected replacement
+        leaves the previous receipt and generation readable. Readers can retain
+        old immutable paths after dropping the lock. Published generations are
+        retained; only this attempt's unpublished files are removed.
         """
         receipt = CacheReceipt(
             identity=self.identity,
@@ -120,6 +123,10 @@ class DataCache:
                 receipt_stage = Path(processed_temp) / "receipt.json"
                 save_raw(raw, raw_stage)
                 frame.to_parquet(data_stage, index=False)
+                # Verify the bytes that will become this generation before the
+                # pointer switches, so a rejected replacement never becomes
+                # active and the previous receipt stays readable.
+                receipt.validate_bars(DataLoader().load_parquet(data_stage))
                 receipt_stage.write_text(receipt.model_dump_json(), encoding="utf-8")
                 for path in (raw_stage, data_stage, receipt_stage):
                     with path.open("rb") as stream:

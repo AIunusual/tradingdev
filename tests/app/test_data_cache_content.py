@@ -30,6 +30,7 @@ from tradingdev.domain.data.cache import (
     bars_fingerprint,
 )
 from tradingdev.domain.data.crawlers.base import BaseCrawler
+from tradingdev.domain.data.loader import DataLoader
 from tradingdev.domain.data.schemas import DataConfig, MarketDataRequest
 
 if TYPE_CHECKING:
@@ -725,3 +726,41 @@ def test_first_read_of_a_published_dvol_generation_is_verified(
     monkeypatch.setattr(DataCache, "publish", publish_then_change)
     with pytest.raises(CacheContentError, match="no longer matches"):
         managed.load(lambda: crawler)
+
+
+def test_a_rejected_replacement_never_becomes_the_active_pointer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verification happens before the switch, so the previous receipt survives."""
+    monkeypatch.delenv("TRADINGDEV_DATA_ROOT", raising=False)
+    service = _service(tmp_path)
+    _counting_crawler(monkeypatch, close=100.0)
+    today = pd.Timestamp.now(tz=UTC).normalize()
+    recent = BacktestConfig(
+        symbol=SYMBOL,
+        timeframe=TIMEFRAME,
+        start_date=f"{today.year}-01-01",
+        end_date=today.date().isoformat(),
+        init_cash=10000.0,
+    )
+    first = service.load(_config(), recent)
+    pointer = first.processed_path.parent / f"{today.year}.json"
+    before = pointer.read_bytes()
+
+    original = DataLoader.load_parquet
+
+    def tamper_staged(self: DataLoader, path: Path) -> pd.DataFrame:
+        frame = original(self, path)
+        if ".pending-" in str(path):
+            frame.loc[0, "close"] = 99.0
+        return frame
+
+    monkeypatch.setattr(DataLoader, "load_parquet", tamper_staged)
+
+    with pytest.raises(CacheContentError, match="no longer matches"):
+        service.load(_config(), recent)
+    assert pointer.read_bytes() == before, "the rejected generation must not activate"
+    assert first.processed_path.is_file(), "the previous generation stays readable"
+    assert not list(first.processed_path.parent.glob(".pending-*")), (
+        "the rejected attempt leaves no staged files"
+    )

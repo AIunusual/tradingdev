@@ -531,9 +531,12 @@ remove that year's `<year>.json` pointer, or use a separate data root, and let
 that release query again. This is a format-version boundary, not a compatibility
 layer: the current version does not write a second pointer shape.
 
-Bars are verified where they are read. Formal acquisition verifies every
-generation it returns, not only reused ones: a generation that was just published
-is re-read and checked against its receipt before the run continues, so a change
+Bars are verified where they are read. A generation is also verified before it
+becomes the active pointer: publication checks the staged Parquet against the
+receipt it is about to publish, so a rejected replacement leaves the previous
+receipt and generation readable and never becomes active. Formal acquisition then
+verifies every generation it returns, not only reused ones: a generation that was
+just published is re-read and checked again before the run continues, so a change
 that lands between publication and that read is not returned. A generation that
 no longer matches is replaced by a fresh query when it was about to be reused, and
 stops the run with the reason when it was just published.
