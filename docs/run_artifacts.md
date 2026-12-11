@@ -599,9 +599,11 @@ interval has no path or query, unknown row count and `query_reusable: false`;
 a successful empty query has zero rows and its receipt. Explicit local files
 have `null` query fields because no automatic query evidence is claimed.
 Managed generations use the same receipt format as OHLCV, so the content
-fingerprint and the rules for unverifiable receipts apply unchanged: a managed
-DVOL file that no longer matches its receipt is queried again, and its rows are
-not reported as read evidence. Inspection records the reason under `errors`,
+fingerprint and the rules for unverifiable receipts apply unchanged: a reusable
+generation that no longer matches its receipt is queried again instead of being
+reused, while a generation that fails the check immediately after publication
+stops the load with the reason. Neither case reports the rows as read evidence.
+Inspection records the reason under `errors`,
 which separates an unreadable file, a changed generation and a receipt without a
 fingerprint.
 Sampling reuses only a receipt for the original requested interval that satisfies
