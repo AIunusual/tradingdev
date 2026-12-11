@@ -13,6 +13,7 @@ Defaults:
   timeout:   1800 seconds
   selection: test_natural_request_recovers_saved_report_version
 
+Also wired: test_llm_clarifies_ambiguous_reply_then_honors_decline.
 Override defaults with CODEBUDDY_MODEL, CODEBUDDY_TIMEOUT and
 CODEBUDDY_SELECTION, or pass the options explicitly:
   scripts/check-llm-codebuddy.sh --llm-model default-model \

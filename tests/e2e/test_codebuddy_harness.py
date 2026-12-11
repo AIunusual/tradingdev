@@ -5,11 +5,14 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from tests.e2e import codebuddy_harness
+from tests.e2e.llm_client import ToolCall
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -215,3 +218,116 @@ def test_run_codebuddy_drives_two_stream_turns_and_reaps_the_process(
     logged = [json.loads(line) for line in events_path.read_text().splitlines()]
     assert any(event.get("type") == "result" for event in logged)
     assert "[codebuddy] MCP call list_strategies" in capsys.readouterr().out
+
+
+def test_execution_plan_workflow_uses_codebuddy_harness(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.e2e import test_llm_execution_plans as plans
+
+    observed: dict[str, Any] = {}
+    approval = object()
+
+    async def fake_run(root: Any, prompt: str, **kwargs: Any) -> list[ToolCall]:
+        observed.update(root=root, prompt=prompt, **kwargs)
+        return [
+            ToolCall(
+                "submit_execution_decision",
+                {"decision": "decline"},
+                {"code": "confirmation_declined"},
+            )
+        ]
+
+    monkeypatch.setattr(plans, "run_codebuddy", fake_run)
+    options = {
+        "llm_provider": "codebuddy",
+        "llm_model": "default-model",
+        "llm_timeout": 1800,
+    }
+    config = SimpleNamespace(getoption=options.__getitem__)
+    workspace = SimpleNamespace(root="/workspace")
+
+    calls, revision_id = asyncio.run(
+        plans._model_workflow(workspace, config, "optimization", approval)  # type: ignore[arg-type]
+    )
+
+    assert revision_id is None
+    assert observed["root"] == "/workspace"
+    assert observed["user_reply"] is approval
+    assert observed["model"] == "default-model"
+    assert observed["timeout_seconds"] == 1800
+    assert "reasoning_effort" not in observed
+    assert [call.name for call in calls] == ["submit_execution_decision"]
+
+
+def test_execution_plan_codebuddy_walk_forward_seeds_revision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.e2e import test_llm_execution_plans as plans
+
+    observed: dict[str, Any] = {}
+
+    async def fake_run(root: Any, prompt: str, **kwargs: Any) -> list[ToolCall]:
+        observed.update(root=root, prompt=prompt, **kwargs)
+        return []
+
+    async def fake_seed(client: Any) -> str:
+        assert client is not None
+        return "revision-1"
+
+    @asynccontextmanager
+    async def connect() -> Any:
+        yield object()
+
+    monkeypatch.setattr(plans, "run_codebuddy", fake_run)
+    monkeypatch.setattr(plans, "_seed_walk_forward", fake_seed)
+    options = {
+        "llm_provider": "codebuddy",
+        "llm_model": "default-model",
+        "llm_timeout": 1800,
+    }
+    config = SimpleNamespace(getoption=options.__getitem__)
+    workspace = SimpleNamespace(root="/workspace", connect=connect)
+
+    calls, revision_id = asyncio.run(
+        plans._model_workflow(workspace, config, "walk_forward", object())  # type: ignore[arg-type]
+    )
+
+    assert calls == []
+    assert revision_id == "revision-1"
+    assert "revision-1" in observed["prompt"]
+
+
+def test_execution_plan_workflow_keeps_codex_branch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.e2e import test_llm_execution_plans as plans
+
+    observed: dict[str, Any] = {}
+
+    async def fake_run(root: Any, prompt: str, **kwargs: Any) -> list[dict[str, Any]]:
+        observed.update(root=root, prompt=prompt, **kwargs)
+        return []
+
+    def fake_calls(events: list[dict[str, Any]]) -> list[ToolCall]:
+        assert events == []
+        return [ToolCall("get_strategy", {}, {"success": True})]
+
+    monkeypatch.setattr(plans, "run_codex", fake_run)
+    monkeypatch.setattr(plans, "codex_calls", fake_calls)
+    options = {
+        "llm_provider": "codex",
+        "llm_model": "gpt-6.1-sol",
+        "llm_reasoning_effort": "high",
+        "llm_timeout": 1800,
+    }
+    config = SimpleNamespace(getoption=options.__getitem__)
+    workspace = SimpleNamespace(root="/workspace")
+
+    calls, revision_id = asyncio.run(
+        plans._model_workflow(workspace, config, "optimization", object())  # type: ignore[arg-type]
+    )
+
+    assert revision_id is None
+    assert observed["reasoning_effort"] == "high"
+    assert [call.name for call in calls] == ["get_strategy"]

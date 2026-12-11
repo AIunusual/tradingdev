@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from tooling.llm_check import CODEBUDDY_SCENARIO, unsupported_codebuddy_selection
+from tooling.llm_check import CODEBUDDY_SCENARIOS, unsupported_codebuddy_selection
 
 _SUITE = """\
 from pathlib import Path
@@ -381,18 +381,18 @@ def test_invalid_codex_settings_fail_before_tests(
     assert not (tmp_path / "model.ran").exists()
 
 
-def test_codebuddy_guard_only_accepts_the_wired_scenario() -> None:
-    supported = SimpleNamespace(
-        nodeid=f"tests/e2e/test_llm_research_delivery.py::{CODEBUDDY_SCENARIO}",
-        originalname=CODEBUDDY_SCENARIO,
-    )
+def test_codebuddy_guard_accepts_wired_scenarios() -> None:
+    supported = [
+        SimpleNamespace(nodeid=f"tests/e2e/scenario.py::{name}", originalname=name)
+        for name in CODEBUDDY_SCENARIOS
+    ]
     other = SimpleNamespace(
         nodeid="tests/e2e/test_llm_workflows.py::test_workflows",
         originalname="test_workflows",
     )
 
-    assert unsupported_codebuddy_selection([supported]) == []
-    assert unsupported_codebuddy_selection([supported, other]) == [other.nodeid]
+    assert unsupported_codebuddy_selection(supported) == []
+    assert unsupported_codebuddy_selection([*supported, other]) == [other.nodeid]
 
 
 def test_codebuddy_explicit_model_reaches_selected_tests(tmp_path: Path) -> None:
@@ -448,7 +448,7 @@ def test_codebuddy_script_forwards_model_selection_and_timeout() -> None:
         "--llm-timeout",
         "7",
         "-k",
-        CODEBUDDY_SCENARIO,
+        CODEBUDDY_SCENARIOS[0],
     )
 
     assert result.returncode == 0, result.stdout + result.stderr

@@ -583,7 +583,7 @@ Codex 需要已登入的 CLI 與所選模型存取權；Local 需要已啟動且
 服務，預設 `http://localhost:11434/v1`，以 `--llm-base-url` 指定其他 loopback 位址。
 CodeBuddy 使用已登入的 CodeBuddy Code CLI（`codebuddy /login`，國際版 `.ai` 帳號）。
 `check-llm-codebuddy.sh` 已固定 `codebuddy` provider，不要再傳 `codebuddy` 位置參數；
-它預設 model `default-model`、timeout 1800 秒，並只選取
+它預設 model `default-model`、timeout 1800 秒，並選取
 `test_natural_request_recovers_saved_report_version`。`CODEBUDDY_MODEL`、
 `CODEBUDDY_TIMEOUT`、`CODEBUDDY_SELECTION` 或後傳的選項可覆寫預設，例如：
 
@@ -592,8 +592,10 @@ CodeBuddy 使用已登入的 CodeBuddy Code CLI（`codebuddy /login`，國際版
   -k natural_request_recovers_saved_report_version --llm-timeout 1800
 ```
 
-它不支援 `--llm-temperature` 與 `--llm-reasoning-effort`。目前只接通該已保存報告版本情境；
-`-k natural_request` 會選到其他情境並在使用模型前失敗。
+目前已接通兩個情境：上述已保存報告版本，以及
+`test_llm_clarifies_ambiguous_reply_then_honors_decline`，可用 `-k clarifies` 選取；
+其他情境仍會在使用模型前失敗。它不支援 `--llm-temperature` 與
+`--llm-reasoning-effort`。
 工具不下載模型、不自動切換 provider；所選能力不可用會失敗。
 
 入口由 [tooling/llm_check.py](../tooling/llm_check.py) 保留情境選擇與 pytest 選項，

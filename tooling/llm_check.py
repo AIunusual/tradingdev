@@ -33,7 +33,10 @@ _SCENARIOS = (
 )
 
 
-CODEBUDDY_SCENARIO = "test_natural_request_recovers_saved_report_version"
+CODEBUDDY_SCENARIOS = (
+    "test_natural_request_recovers_saved_report_version",
+    "test_llm_clarifies_ambiguous_reply_then_honors_decline",
+)
 
 
 def unsupported_codebuddy_selection(items: Any) -> list[str]:
@@ -42,7 +45,7 @@ def unsupported_codebuddy_selection(items: Any) -> list[str]:
         {
             item.nodeid
             for item in items
-            if getattr(item, "originalname", None) != CODEBUDDY_SCENARIO
+            if getattr(item, "originalname", None) not in CODEBUDDY_SCENARIOS
         }
     )
 
@@ -71,9 +74,10 @@ class _Prerequisites:
             unsupported = unsupported_codebuddy_selection(session.items)
             if unsupported:
                 detail = "\n".join(unsupported[:5])
+                expected = ", ".join(CODEBUDDY_SCENARIOS)
                 raise pytest.UsageError(
                     "--llm-provider codebuddy currently supports only "
-                    f"{CODEBUDDY_SCENARIO}; select it with -k natural_request. "
+                    f"{expected}; select one with -k. "
                     f"Unsupported selection(s):\n{detail}"
                 )
         try:

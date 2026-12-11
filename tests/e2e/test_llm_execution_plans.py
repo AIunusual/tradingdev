@@ -22,6 +22,7 @@ import pytest
 import yaml
 
 from tests.app.test_selection_evidence import _publish
+from tests.e2e.codebuddy_harness import run_codebuddy
 from tests.e2e.codex_harness import run_codex
 from tests.e2e.conversation import ModelTurn
 from tests.e2e.conversation_user import ObservedPlanUser, review_text
@@ -712,7 +713,22 @@ async def _model_workflow(
     approval: ObservedPlanUser,
 ) -> tuple[list[ToolCall], str | None]:
     provider = pytestconfig.getoption("llm_provider")
-    assert provider in {"codex", "local"}, "Use scripts/check-llm.sh codex|local"
+    assert provider in {"codex", "local", "codebuddy"}, (
+        "Use scripts/check-llm.sh codex|local or scripts/check-llm-codebuddy.sh"
+    )
+    if provider == "codebuddy":
+        revision_id = None
+        if kind == "walk_forward":
+            async with workspace.connect() as client:
+                revision_id = await _seed_walk_forward(client)
+        calls = await run_codebuddy(
+            workspace.root,
+            _prompt(kind, revision_id),
+            user_reply=approval,
+            model=pytestconfig.getoption("llm_model"),
+            timeout_seconds=pytestconfig.getoption("llm_timeout"),
+        )
+        return calls, revision_id
     if provider == "codex":
         revision_id = None
         if kind == "walk_forward":
