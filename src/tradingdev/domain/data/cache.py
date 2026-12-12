@@ -46,7 +46,16 @@ class BarsFormatError(ValueError):
 
 def _encoded_timestamps(values: pd.Series) -> bytes:
     """Encode bar times as UTC nanoseconds, whatever the caller published."""
-    index = pd.DatetimeIndex(pd.to_datetime(values, utc=True)).as_unit("ns")
+    try:
+        index = pd.DatetimeIndex(pd.to_datetime(values, utc=True)).as_unit("ns")
+    except (ValueError, TypeError) as error:
+        # Times outside the nanosecond range, or values that are not times at
+        # all, cannot be described by the published format. Report them as a
+        # format error so callers take the content-error path instead of
+        # surfacing a raw pandas exception.
+        raise BarsFormatError(
+            f"cached bar timestamps cannot be encoded as UTC nanoseconds: {error}"
+        ) from error
     if index.hasnans:
         raise BarsFormatError("cached bar timestamps must be present")
     return b"t" + index.to_numpy(dtype="datetime64[ns]").view("<i8").tobytes()
@@ -61,6 +70,15 @@ def _encoded_column(values: pd.Series) -> bytes:
         if values.isna().any():
             raise BarsFormatError(
                 f"cached bar column {values.name!r} has missing integers"
+            )
+        # Casting an out-of-range unsigned value to int64 wraps it, which would
+        # let two different values share one digest.
+        if (
+            pd.api.types.is_unsigned_integer_dtype(dtype)
+            and int(values.max()) > np.iinfo(np.int64).max
+        ):
+            raise BarsFormatError(
+                f"cached bar column {values.name!r} exceeds the int64 range"
             )
         return b"i" + values.to_numpy(dtype="<i8").tobytes()
     if pd.api.types.is_float_dtype(dtype):

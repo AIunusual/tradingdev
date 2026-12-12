@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from unittest.mock import Mock
 
+import numpy as np
 import pandas as pd
 import pytest
 import yaml
@@ -334,6 +335,14 @@ def test_fingerprint_refuses_bars_it_cannot_describe() -> None:
     duplicated = pd.concat([stamped, stamped["close"]], axis=1)
     with pytest.raises(BarsFormatError, match="unique column names"):
         bars_fingerprint(duplicated)
+    beyond_nanoseconds = stamped.assign(
+        timestamp=pd.Series(np.array(["2500-01-01"] * 2, dtype="datetime64[us]"))
+    )
+    with pytest.raises(BarsFormatError, match="UTC nanoseconds"):
+        bars_fingerprint(beyond_nanoseconds)
+    wrapped = stamped.assign(volume=pd.Series([2**64 - 1, 1], dtype="uint64"))
+    with pytest.raises(BarsFormatError, match="int64 range"):
+        bars_fingerprint(wrapped)
 
 
 def test_integer_volume_generation_is_readable_without_a_query(
@@ -774,3 +783,59 @@ def test_a_rejected_replacement_never_becomes_the_active_pointer(
     assert not list(published.parent.glob(".pending-*")), (
         "the rejected attempt leaves no staged files"
     )
+
+
+def test_out_of_range_timestamps_are_a_content_error_not_a_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Times outside the nanosecond range must reach the content-error path."""
+    monkeypatch.delenv("TRADINGDEV_DATA_ROOT", raising=False)
+    service = _service(tmp_path)
+    fetches = _counting_crawler(monkeypatch, close=100.0)
+    published = service.load(_config(), _backtest())
+
+    frame = pd.read_parquet(published.processed_path)
+    frame["timestamp"] = pd.Series(
+        np.array(["2500-01-01"] * len(frame), dtype="datetime64[us]")
+    )
+    frame.to_parquet(published.processed_path, index=False)
+
+    with pytest.raises(CacheContentError) as caught:
+        _load_cached(service)
+    assert caught.value.status == "mismatch"
+    assert "UTC nanoseconds" in str(caught.value)
+    assert len(fetches) == 1
+
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        yaml.safe_dump({**_config(), "backtest": _backtest().model_dump(mode="json")}),
+        encoding="utf-8",
+    )
+    market = service.inspect_dataset(config_path)["market"]
+    assert market["rows"] is None
+    assert any("UTC nanoseconds" in error for error in market["errors"])
+
+    loaded = service.load(_config(), _backtest())
+    assert len(fetches) == 2, "formal acquisition re-queries instead of aborting"
+    assert loaded.frame["close"].eq(100.0).all()
+
+
+def test_unsigned_values_above_int64_are_a_content_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A wrapped unsigned value must not be described by a colliding digest."""
+    monkeypatch.delenv("TRADINGDEV_DATA_ROOT", raising=False)
+    service = _service(tmp_path)
+    fetches = _counting_crawler(monkeypatch, close=100.0)
+    published = service.load(_config(), _backtest())
+
+    frame = pd.read_parquet(published.processed_path)
+    frame["volume"] = pd.Series(np.array([2**64 - 1] * len(frame), dtype="uint64"))
+    frame.to_parquet(published.processed_path, index=False)
+    assert str(pd.read_parquet(published.processed_path)["volume"].dtype) == "uint64"
+
+    with pytest.raises(CacheContentError) as caught:
+        _load_cached(service)
+    assert caught.value.status == "mismatch"
+    assert "int64 range" in str(caught.value)
+    assert len(fetches) == 1
