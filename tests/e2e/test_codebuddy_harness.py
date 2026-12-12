@@ -340,3 +340,42 @@ def test_plan_prompt_requires_clickable_markdown_link() -> None:
 
     assert "[確認單](完整路徑)" in prompt
     assert "不要只貼純文字路徑" in prompt
+
+
+def test_cleanup_workflow_uses_codebuddy_harness(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.e2e import test_llm_cleanup as cleanup
+
+    observed: dict[str, Any] = {}
+
+    async def fake_run(root: Any, prompt: str, **kwargs: Any) -> list[ToolCall]:
+        observed.update(root=root, prompt=prompt, **kwargs)
+        return [
+            ToolCall(
+                "cleanup_strategy_drafts",
+                {"apply": True},
+                {"success": True, "applied": True},
+            )
+        ]
+
+    monkeypatch.setattr(cleanup, "run_codebuddy", fake_run)
+    options = {
+        "llm_provider": "codebuddy",
+        "llm_model": "default-model",
+        "llm_timeout": 1800,
+        "llm_reasoning_effort": None,
+    }
+    config = SimpleNamespace(getoption=options.__getitem__)
+    workspace = SimpleNamespace(root="/workspace")
+
+    calls = asyncio.run(
+        cleanup._model_cleanup(workspace, config, "清理草稿")  # type: ignore[arg-type]
+    )
+
+    assert observed["root"] == "/workspace"
+    assert observed["prompt"] == "清理草稿"
+    assert observed["model"] == "default-model"
+    assert observed["timeout_seconds"] == 1800
+    assert "reasoning_effort" not in observed
+    assert [call.name for call in calls] == ["cleanup_strategy_drafts"]

@@ -395,6 +395,18 @@ def test_codebuddy_guard_accepts_wired_scenarios() -> None:
     assert unsupported_codebuddy_selection([*supported, other]) == [other.nodeid]
 
 
+def test_codebuddy_guard_accepts_cleanup_scenario() -> None:
+    cleanup = SimpleNamespace(
+        nodeid=(
+            "tests/e2e/test_llm_cleanup.py::"
+            "test_llm_previews_then_cleans_only_authorized_drafts"
+        ),
+        originalname="test_llm_previews_then_cleans_only_authorized_drafts",
+    )
+
+    assert unsupported_codebuddy_selection([cleanup]) == []
+
+
 def test_codebuddy_explicit_model_reaches_selected_tests(tmp_path: Path) -> None:
     result = _run_selection(
         tmp_path, "--llm-provider=codebuddy", "--llm-model=fast-model"

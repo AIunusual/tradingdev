@@ -36,6 +36,7 @@ _SCENARIOS = (
 CODEBUDDY_SCENARIOS = (
     "test_natural_request_recovers_saved_report_version",
     "test_llm_clarifies_ambiguous_reply_then_honors_decline",
+    "test_llm_previews_then_cleans_only_authorized_drafts",
 )
 
 

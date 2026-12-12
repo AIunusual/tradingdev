@@ -592,10 +592,11 @@ CodeBuddy 使用已登入的 CodeBuddy Code CLI（`codebuddy /login`，國際版
   -k natural_request_recovers_saved_report_version --llm-timeout 1800
 ```
 
-目前已接通兩個情境：上述已保存報告版本，以及
-`test_llm_clarifies_ambiguous_reply_then_honors_decline`，可用 `-k clarifies` 選取；
-其他情境仍會在使用模型前失敗。它不支援 `--llm-temperature` 與
-`--llm-reasoning-effort`。
+目前已接通三個情境：上述已保存報告版本、
+`test_llm_clarifies_ambiguous_reply_then_honors_decline`（`-k clarifies`）與
+`test_llm_previews_then_cleans_only_authorized_drafts`
+（`-k cleans_only_authorized_drafts`）；其他情境仍會在使用模型前失敗。
+它不支援 `--llm-temperature` 與 `--llm-reasoning-effort`。
 工具不下載模型、不自動切換 provider；所選能力不可用會失敗。
 
 入口由 [tooling/llm_check.py](../tooling/llm_check.py) 保留情境選擇與 pytest 選項，
