@@ -298,9 +298,7 @@ class DataService:
                     "days after the requested interval ended; for recent intervals, "
                     "wait until that boundary before fetching again"
                 )
-            path = cache.processed_path(receipt)
-            frame = self._loader.load_parquet(path)
-            receipt.validate_bars(frame)
+            frame, path = cache.load_verified(receipt)
             paths.append(path)
             frames.append(frame)
         frame = pd.concat(frames, ignore_index=True).sort_values("timestamp")

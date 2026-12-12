@@ -670,7 +670,7 @@ def test_sampling_selection_does_not_materialise_a_dvol_generation(
     def forbidden(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("sampling selection must not read published bars")
 
-    monkeypatch.setattr("tradingdev.app.dvol_data.DataLoader.load_parquet", forbidden)
+    monkeypatch.setattr(DataLoader, "load_parquet", forbidden)
     receipt = managed.receipt()
     assert receipt is not None
     assert managed.reusable_path() == managed.cache.processed_path(receipt)
@@ -839,3 +839,68 @@ def test_unsigned_values_above_int64_are_a_content_error(
     assert caught.value.status == "mismatch"
     assert "int64 range" in str(caught.value)
     assert len(fetches) == 1
+
+
+def test_a_dropped_timestamp_column_is_a_content_error_not_a_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A still-valid Parquet without its timestamp must reach the content path."""
+    monkeypatch.delenv("TRADINGDEV_DATA_ROOT", raising=False)
+    service = _service(tmp_path)
+    fetches = _counting_crawler(monkeypatch, close=100.0)
+    published = service.load(_config(), _backtest())
+
+    frame = pd.read_parquet(published.processed_path)
+    frame.drop(columns=["timestamp"]).to_parquet(published.processed_path, index=False)
+
+    with pytest.raises(CacheContentError) as caught:
+        _load_cached(service)
+    assert caught.value.status == "mismatch"
+    assert "published shape" in str(caught.value)
+    assert len(fetches) == 1
+
+    loaded = service.load(_config(), _backtest())
+    assert len(fetches) == 2, "formal acquisition re-queries instead of aborting"
+    assert loaded.frame["close"].eq(100.0).all()
+
+
+def test_a_dropped_dvol_timestamp_column_is_a_content_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The managed DVOL read path reports the same way."""
+    monkeypatch.delenv("TRADINGDEV_DATA_ROOT", raising=False)
+    now = pd.Timestamp("2024-01-10", tz=UTC).to_pydatetime()
+    managed = DVOLData(
+        DataConfig(
+            raw_dir=str(tmp_path / "raw"), processed_dir=str(tmp_path / "processed")
+        ),
+        MarketDataRequest(
+            symbol=SYMBOL,
+            timeframe=TIMEFRAME,
+            start_date="2024-01-01",
+            end_date="2024-01-02",
+        ),
+        now_fn=lambda: now,
+    )
+    crawler = Mock(spec=BaseCrawler)
+    crawler.fetch.side_effect = lambda **kwargs: pd.DataFrame(
+        {
+            "timestamp": pd.date_range("2024-01-01", "2024-01-02", freq="D", tz=UTC),
+            "dvol_close": [10.0, 20.0],
+        }
+    )
+    crawler.save_raw.side_effect = lambda frame, path: frame.to_csv(path, index=False)
+    managed.load(lambda: crawler)
+    receipt = managed.receipt()
+    assert receipt is not None
+    path = managed.cache.processed_path(receipt)
+    pd.read_parquet(path).drop(columns=["timestamp"]).to_parquet(path, index=False)
+
+    with pytest.raises(CacheContentError) as caught:
+        managed.cache.load_verified(receipt)
+    assert caught.value.status == "mismatch"
+    assert "published shape" in str(caught.value)
+
+    # The formal load treats it as absent evidence and queries again.
+    assert managed.load(lambda: crawler)["dvol_close"].tolist() == [10.0, 20.0]
+    assert crawler.fetch.call_count == 2

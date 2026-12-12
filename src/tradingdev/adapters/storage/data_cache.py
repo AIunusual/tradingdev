@@ -11,6 +11,7 @@ from uuid import uuid4
 from filelock import FileLock
 
 from tradingdev.domain.data.cache import (
+    CacheContentError,
     CacheReceipt,
     DataIdentity,
     bars_fingerprint,
@@ -49,6 +50,28 @@ class DataCache:
             raise ValueError("Cache receipt references a missing data generation")
         return receipt
 
+    def load_verified(self, receipt: CacheReceipt) -> tuple[pd.DataFrame, Path]:
+        """Read a generation and check it against the receipt that published it.
+
+        This is the shared verified-read boundary. A file that is still valid
+        Parquet but no longer has the published shape — for example a dropped
+        ``timestamp`` column — is a content change, so a loader failure is
+        reported as ``CacheContentError`` instead of escaping as a raw
+        ``KeyError`` that callers would not recognise as damaged content.
+        """
+        path = self.processed_path(receipt)
+        try:
+            frame = DataLoader().load_parquet(path)
+        except (KeyError, TypeError, ValueError, OSError) as error:
+            raise CacheContentError(
+                "mismatch",
+                f"published cache content for generation {receipt.generation} can no "
+                f"longer be read in its published shape ({error!r}); re-fetch this "
+                "interval with ensure_data",
+            ) from error
+        receipt.validate_bars(frame)
+        return frame, path
+
     def load_for_acquisition(
         self, key: str, *, start: datetime, end: datetime
     ) -> tuple[pd.DataFrame, Path] | None:
@@ -61,10 +84,7 @@ class DataCache:
         receipt = self.receipt(key)
         if receipt is None or not receipt.reusable(start, end):
             return None
-        path = self.processed_path(receipt)
-        frame = DataLoader().load_parquet(path)
-        receipt.validate_bars(frame)
-        return frame, path
+        return self.load_verified(receipt)
 
     def processed_path(self, receipt: CacheReceipt) -> Path:
         return self.processed_dir / f"{receipt.generation}.parquet"

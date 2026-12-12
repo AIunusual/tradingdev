@@ -11,7 +11,6 @@ import pandas as pd
 from tradingdev.adapters.storage.data_cache import DataCache
 from tradingdev.domain.data.cache import CacheContentError, DataIdentity
 from tradingdev.domain.data.crawlers.registry import create_crawler
-from tradingdev.domain.data.loader import DataLoader
 from tradingdev.domain.data.processor import DataProcessor
 from tradingdev.shared.utils.logger import setup_logger
 
@@ -94,12 +93,9 @@ class DataManager:
                         fetched_at=self._now_fn(),
                         save_raw=self._crawler.save_raw,
                     )
-                    path = self.cache.processed_path(receipt)
-                    frame = DataLoader().load_parquet(path)
                     # Verify the bytes that were just written, so the first read
                     # after publication carries the same guarantee as reuse.
-                    receipt.validate_bars(frame)
-                    reusable = (frame, path)
+                    reusable = self.cache.load_verified(receipt)
                 frame, path = reusable
                 frames.append(frame)
                 paths.append(path)

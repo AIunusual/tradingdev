@@ -12,7 +12,6 @@ import pandas as pd
 
 from tradingdev.adapters.storage.data_cache import DataCache
 from tradingdev.domain.data.cache import CacheContentError, CacheReceipt, DataIdentity
-from tradingdev.domain.data.loader import DataLoader
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -71,13 +70,10 @@ class DVOLData:
             self.request.end_date,
         ):
             return None
-        path = self.cache.processed_path(receipt)
-        frame = DataLoader().load_parquet(path)
         try:
-            receipt.validate_bars(frame)
+            return self.cache.load_verified(receipt)
         except CacheContentError:
             return None
-        return frame, path
 
     def reusable_path(self) -> Path | None:
         """Select a bounded-sampling input from receipt metadata only.
@@ -121,10 +117,8 @@ class DVOLData:
                     fetched_at=self._now_fn(),
                     save_raw=crawler.save_raw,
                 )
-                path = self.cache.processed_path(receipt)
-                published = DataLoader().load_parquet(path)
                 # Verify the bytes that were just written, so the first read
                 # after publication carries the same guarantee as reuse.
-                receipt.validate_bars(published)
+                published, _ = self.cache.load_verified(receipt)
                 return published
             return found[0]
