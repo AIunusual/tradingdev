@@ -19,9 +19,9 @@
 ## FR-RES-003 紀錄查詢與可離線報告
 
 - **需求**：以已保存證據產生可離線閱讀的 HTML，提供設定、績效、交易及適用的委託／帳戶明細；計算結果、模型解讀與診斷限制分開標示。
-- **驗收**：生成報告不重跑或下載行情；明細保存原值，回測表格可切換完整精度檢視，匯出保留完整紀錄，不受畫面篩選限制。固定比較保留失敗候選；無相應證據的章節明示缺少。報告生成前須驗證引用的 ML series artifact；若引用 artifact 缺失、損毀或與引用 scope 不符，報告生成失敗且不出版，即使 leaderboard 證據仍可用。ML 附加章節不宣稱其模型曾用於旁邊的回測；隱藏章節不移除內嵌資料。
-- **契約**：[報告組裝與呈現](../reports.md#composable-offline-reports)。
-- **驗證**：[報告 service](../../tests/app/test_report_service.py)、[精度與匯出](../../tests/adapters/test_report_precision.py)、[ML 報告 HTML](../../tests/adapters/test_ml_report_html.py) 核對內容；[ML 報告 service](../../tests/app/test_ml_report_service.py) 是報告保護與引用 series scope 不符時拒絕出版的檢查入口，列為入口不代表測試已通過；瀏覽器互動另需人工操作，離線測試不代表所有瀏覽器相容。
+- **驗收**：生成報告不重跑或下載行情；明細保存原值，回測表格可切換完整精度檢視，匯出保留完整紀錄，不受畫面篩選限制。固定比較保留失敗候選；無相應證據的章節明示缺少。報告生成前須驗證引用的 ML series artifact；若引用 artifact 缺失、損毀或與引用 scope 不符，報告生成失敗且不出版，即使 leaderboard 證據仍可用。ML 附加章節不宣稱其模型曾用於旁邊的回測；隱藏章節不移除內嵌資料。同一 run 已出版多份報告時，依回測與 manifest 的保存章節等條件找回既有 HTML；多份相符須列出差異並等候使用者選擇，不重新產生報告。即使使用者只提到單一 run，也不能從請求推斷已保存報告的範圍；查找時一律同時查未帶 run_id 的成果清單，並以 `metadata.run_ids` 比對，不能漏掉以 `run_id=None` 登錄的多 run 報告。使用者明確限定範圍時，保存的完整 `run_ids` 須與請求集合完全相等，不得以包含比對接受多了其他 run 的報告；範圍未知時才用包含比對，並把完整 `run_ids` 列入比對條件。交付以登錄身分與 SHA-256 核對實際檔案；來源稍後不可讀但 HTML 完整時仍可交付，HTML 更動則明確失敗。
+- **契約**：[報告組裝與呈現](../reports.md#composable-offline-reports)、[找回已出版版本](../reports.md#finding-a-previously-published-report-version)。
+- **驗證**：[報告 service](../../tests/app/test_report_service.py)、[精度與匯出](../../tests/adapters/test_report_precision.py)、[ML 報告 HTML](../../tests/adapters/test_ml_report_html.py) 核對內容；[版本查找與交付](../../tests/mcp/test_report_version_lookup.py) 核對既有成果查找、身分雜湊與不重新出版；[ML 報告 service](../../tests/app/test_ml_report_service.py) 是報告保護與引用 series scope 不符時拒絕出版的檢查入口，列為入口不代表測試已通過；瀏覽器互動另需人工操作，離線測試不代表所有瀏覽器相容。
 
 ## FR-RES-004 研究解讀與最終交付
 

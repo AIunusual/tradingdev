@@ -14,7 +14,8 @@ from typing import TYPE_CHECKING, Any
 
 import psutil
 import pytest
-from tooling.process_guard import terminate_tree
+from tooling.process_guard import ProcessCleanupError, terminate_tree
+from tooling.process_guard import terminate_tree as verified_terminate_tree
 
 from tests.e2e import codex_harness
 from tests.e2e.llm_client import ToolCall, codex_calls
@@ -487,6 +488,26 @@ def test_codex_reaps_process_when_cleanup_verification_fails(
         with pytest.raises(ProcessLookupError):
             os.kill(reaped[0], 0)
     assert not root.exists()
+
+
+def test_codex_cleanup_failure_retains_the_workspace(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    def fail_cleanup(leader: Any, descendants: Any = None) -> None:
+        verified_terminate_tree(leader, descendants)
+        raise ProcessCleanupError("injected cleanup uncertainty")
+
+    monkeypatch.setattr(codex_harness, "terminate_tree", fail_cleanup)
+    monkeypatch.setattr(
+        codex_harness,
+        "_command",
+        lambda root, model, reasoning_effort: [sys.executable, "-c", _WAITING_CLIENT],
+    )
+    with TemporaryDirectory(prefix="tradingdev-codex-retention-") as temporary:
+        root = Path(temporary)
+        with pytest.raises(ProcessCleanupError) as error:
+            asyncio.run(codex_harness.run_codex(root, "prompt", timeout_seconds=0.2))
+        assert root.resolve() in error.value.retained_workspaces
 
 
 def test_verifier_reaps_process_when_cleanup_verification_fails(

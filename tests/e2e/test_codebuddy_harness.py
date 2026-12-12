@@ -1,0 +1,674 @@
+"""Offline checks for the CodeBuddy CLI to MCP conversation bridge."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from tooling.process_guard import ProcessCleanupError
+
+from tests.e2e import codebuddy_harness
+from tests.e2e.llm_client import ToolCall
+from tests.integration.mcp_harness import MCPWorkspace, temporary_mcp_workspace
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def _event(message: dict[str, Any]) -> dict[str, Any]:
+    return {"type": "assistant", "message": message}
+
+
+def _tool_use(call_id: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    return _event(
+        {
+            "content": [
+                {"type": "tool_use", "id": call_id, "name": name, "input": arguments}
+            ]
+        }
+    )
+
+
+def _tool_result(call_id: str, payload: Any) -> dict[str, Any]:
+    return _event(
+        {
+            "content": [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": call_id,
+                    "content": [{"type": "text", "text": json.dumps(payload)}],
+                }
+            ]
+        }
+    )
+
+
+def _mcp_turn() -> list[dict[str, Any]]:
+    return [
+        _tool_use("internal-1", "WaitForMcpServers", {"servers": ["tradingdev"]}),
+        _tool_result("internal-1", {"ready": True}),
+        _tool_use("internal-2", "ToolSearch", {"tool_names": ["list_strategies"]}),
+        _tool_result("internal-2", ["mcp__tradingdev__list_strategies"]),
+        _tool_use(
+            "mcp-1",
+            "DeferExecuteTool",
+            {
+                "toolName": "mcp__tradingdev__list_strategies",
+                "params": {"kind": "bundled"},
+            },
+        ),
+        _tool_result("mcp-1", {"offset": 0, "items": []}),
+    ]
+
+
+def test_deferred_mcp_call_becomes_provider_neutral_tool_call() -> None:
+    calls = codebuddy_harness.codebuddy_calls(_mcp_turn())
+
+    assert [(call.name, call.arguments) for call in calls] == [
+        ("list_strategies", {"kind": "bundled"})
+    ]
+    assert calls[0].result == {"offset": 0, "items": []}
+
+
+def test_internal_discovery_tools_are_not_reported_as_mcp_calls() -> None:
+    events = _mcp_turn()[:4]
+
+    assert codebuddy_harness.codebuddy_calls(events) == []
+
+
+def test_tools_outside_the_scenario_allowlist_are_rejected() -> None:
+    events = [
+        _tool_use(
+            "disallowed",
+            "DeferExecuteTool",
+            {
+                "toolName": "mcp__tradingdev__get_artifact",
+                "params": {"artifact_id": "a"},
+            },
+        ),
+        _tool_result("disallowed", {"success": True}),
+    ]
+
+    with pytest.raises(AssertionError, match="get_artifact"):
+        codebuddy_harness.codebuddy_calls(events, allowed_tools={"list_strategies"})
+
+
+def test_native_cli_tools_are_rejected_instead_of_being_reported() -> None:
+    events = [
+        _tool_use("native", "Bash", {"command": "echo hi"}),
+        _tool_result("native", "hi"),
+    ]
+
+    with pytest.raises(AssertionError, match="Bash"):
+        codebuddy_harness.codebuddy_calls(events)
+
+
+def test_stream_input_uses_the_verified_user_message_schema() -> None:
+    assert codebuddy_harness.stream_user_message("提供連結") == {
+        "type": "user",
+        "message": {"role": "user", "content": "提供連結"},
+    }
+
+
+def test_environment_drops_workbuddy_desktop_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for key in codebuddy_harness.DESKTOP_OVERRIDE_KEYS:
+        monkeypatch.setenv(key, "desktop-context")
+    monkeypatch.setenv("TRADINGDEV_TEST_ONLY", "kept")
+
+    environment = codebuddy_harness.codebuddy_environment()
+
+    assert all(
+        key not in environment for key in codebuddy_harness.DESKTOP_OVERRIDE_KEYS
+    )
+    assert environment["TRADINGDEV_TEST_ONLY"] == "kept"
+
+
+def test_command_keeps_the_session_isolated(tmp_path: Path) -> None:
+    config = tmp_path / "mcp.json"
+
+    command = codebuddy_harness.codebuddy_command(
+        tmp_path, "default-model", config, binary="/fixture/codebuddy"
+    )
+
+    assert command[0] == "/fixture/codebuddy"
+    assert "--print" in command
+    assert "--output-format" in command and "stream-json" in command
+    assert "--input-format" in command and "stream-json" in command
+    assert "--model" in command and "default-model" in command
+    assert "--strict-mcp-config" in command
+    assert str(config) in command
+    assert "--no-session-persistence" in command
+    assert any(item.startswith("WaitForMcpServers") for item in command)
+
+
+def test_command_uses_injected_binary_without_cli_discovery(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def fail() -> str:
+        raise AssertionError("offline command construction must not discover a CLI")
+
+    monkeypatch.setattr(codebuddy_harness, "resolve_codebuddy_binary", fail)
+    command = codebuddy_harness.codebuddy_command(
+        tmp_path,
+        "default-model",
+        tmp_path / "mcp.json",
+        binary="/fixture/codebuddy",
+    )
+
+    assert command[0] == "/fixture/codebuddy"
+
+
+def test_command_appends_mcp_instructions(tmp_path: Path) -> None:
+    from tradingdev.mcp.prompts import SERVER_INSTRUCTIONS
+
+    command = codebuddy_harness.codebuddy_command(
+        tmp_path,
+        "default-model",
+        tmp_path / "mcp.json",
+        binary="/fixture/codebuddy",
+        instructions=SERVER_INSTRUCTIONS,
+    )
+
+    assert "--append-system-prompt" in command
+    assert command[command.index("--append-system-prompt") + 1] == SERVER_INSTRUCTIONS
+    assert "Establish research choices" in SERVER_INSTRUCTIONS
+
+
+def test_http_mcp_config_uses_the_explicit_type(tmp_path: Path) -> None:
+    config = codebuddy_harness.mcp_config("http://127.0.0.1:8123/mcp")
+
+    assert config == {
+        "mcpServers": {
+            "tradingdev": {"type": "http", "url": "http://127.0.0.1:8123/mcp"}
+        }
+    }
+
+
+def test_final_turn_text_uses_the_success_result() -> None:
+    events = [
+        _event({"content": [{"type": "text", "text": "progress"}]}),
+        {"type": "result", "subtype": "success", "result": "final answer"},
+    ]
+
+    assert codebuddy_harness.final_turn_text(events) == "final answer"
+
+
+def test_run_codebuddy_drives_two_stream_turns_and_reaps_the_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys\n"
+        "for index, line in enumerate(sys.stdin):\n"
+        "    message = json.loads(line)['message']['content']\n"
+        "    assert message\n"
+        "    tool = 'list_strategies' if index == 0 else 'get_artifact'\n"
+        "    def emit(event): print(json.dumps(event), flush=True)\n"
+        "    emit({'type': 'system', 'subtype': 'init', 'tools': []})\n"
+        "    emit({'type': 'assistant', 'message': {'content': [\n"
+        "        {'type': 'tool_use', 'id': f'c{index}', 'name': 'DeferExecuteTool',\n"
+        "         'input': {'toolName': "
+        "f'mcp__tradingdev__{tool}', 'params': {}}}]}})\n"
+        "    emit({'type': 'assistant', 'message': {'content': [\n"
+        "        {'type': 'tool_result', 'tool_use_id': f'c{index}', 'content': [\n"
+        "            {'type': 'text', 'text': '{\"success\": true}'}]}]}})\n"
+        "    emit({'type': 'result', 'subtype': 'success',\n"
+        "          'result': f'reply {index}'})\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+    events_path = tmp_path / "events.jsonl"
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_EVENTS", str(events_path))
+    turns: list[tuple[int, str, list[str]]] = []
+
+    async def user(turn: Any) -> str | None:
+        turns.append((turn.number, turn.text, [call.name for call in turn.calls]))
+        return "第二次" if turn.number == 1 else None
+
+    calls = asyncio.run(
+        codebuddy_harness.run_codebuddy(
+            tmp_path,
+            "第一次",
+            model="default-model",
+            timeout_seconds=30,
+            user_reply=user,
+            tool_names=["list_strategies", "get_artifact"],
+        )
+    )
+
+    assert [(call.name, call.result) for call in calls] == [
+        ("list_strategies", {"success": True}),
+        ("get_artifact", {"success": True}),
+    ]
+    assert turns == [
+        (1, "reply 0", ["list_strategies"]),
+        (2, "reply 1", ["get_artifact"]),
+    ]
+    logged = [json.loads(line) for line in events_path.read_text().splitlines()]
+    assert any(event.get("type") == "result" for event in logged)
+    assert "[codebuddy] MCP call list_strategies" in capsys.readouterr().out
+
+
+def test_execution_plan_workflow_uses_codebuddy_harness(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.e2e import test_llm_execution_plans as plans
+
+    observed: dict[str, Any] = {}
+    approval = object()
+
+    async def fake_run(root: Any, prompt: str, **kwargs: Any) -> list[ToolCall]:
+        observed.update(root=root, prompt=prompt, **kwargs)
+        return [
+            ToolCall(
+                "submit_execution_decision",
+                {"decision": "decline"},
+                {"code": "confirmation_declined"},
+            )
+        ]
+
+    monkeypatch.setattr(plans, "run_codebuddy", fake_run)
+    options = {
+        "llm_provider": "codebuddy",
+        "llm_model": "default-model",
+        "llm_timeout": 1800,
+    }
+    config = SimpleNamespace(getoption=options.__getitem__)
+    workspace = SimpleNamespace(root="/workspace")
+
+    calls, revision_id = asyncio.run(
+        plans._model_workflow(workspace, config, "optimization", approval)  # type: ignore[arg-type]
+    )
+
+    assert revision_id is None
+    assert observed["root"] == "/workspace"
+    assert observed["user_reply"] is approval
+    assert observed["model"] == "default-model"
+    assert observed["timeout_seconds"] == 1800
+    assert "reasoning_effort" not in observed
+    assert [call.name for call in calls] == ["submit_execution_decision"]
+
+
+def test_execution_plan_codebuddy_walk_forward_seeds_revision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.e2e import test_llm_execution_plans as plans
+
+    observed: dict[str, Any] = {}
+
+    async def fake_run(root: Any, prompt: str, **kwargs: Any) -> list[ToolCall]:
+        observed.update(root=root, prompt=prompt, **kwargs)
+        return []
+
+    async def fake_seed(client: Any) -> str:
+        assert client is not None
+        return "revision-1"
+
+    @asynccontextmanager
+    async def connect() -> Any:
+        yield object()
+
+    monkeypatch.setattr(plans, "run_codebuddy", fake_run)
+    monkeypatch.setattr(plans, "_seed_walk_forward", fake_seed)
+    options = {
+        "llm_provider": "codebuddy",
+        "llm_model": "default-model",
+        "llm_timeout": 1800,
+    }
+    config = SimpleNamespace(getoption=options.__getitem__)
+    workspace = SimpleNamespace(root="/workspace", connect=connect)
+
+    calls, revision_id = asyncio.run(
+        plans._model_workflow(workspace, config, "walk_forward", object())  # type: ignore[arg-type]
+    )
+
+    assert calls == []
+    assert revision_id == "revision-1"
+    assert "revision-1" in observed["prompt"]
+
+
+def test_execution_plan_workflow_keeps_codex_branch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.e2e import test_llm_execution_plans as plans
+
+    observed: dict[str, Any] = {}
+
+    async def fake_run(root: Any, prompt: str, **kwargs: Any) -> list[dict[str, Any]]:
+        observed.update(root=root, prompt=prompt, **kwargs)
+        return []
+
+    def fake_calls(events: list[dict[str, Any]]) -> list[ToolCall]:
+        assert events == []
+        return [ToolCall("get_strategy", {}, {"success": True})]
+
+    monkeypatch.setattr(plans, "run_codex", fake_run)
+    monkeypatch.setattr(plans, "codex_calls", fake_calls)
+    options = {
+        "llm_provider": "codex",
+        "llm_model": "gpt-6.1-sol",
+        "llm_reasoning_effort": "high",
+        "llm_timeout": 1800,
+    }
+    config = SimpleNamespace(getoption=options.__getitem__)
+    workspace = SimpleNamespace(root="/workspace")
+
+    calls, revision_id = asyncio.run(
+        plans._model_workflow(workspace, config, "optimization", object())  # type: ignore[arg-type]
+    )
+
+    assert revision_id is None
+    assert observed["reasoning_effort"] == "high"
+    assert [call.name for call in calls] == ["get_strategy"]
+
+
+def test_plan_prompt_requires_clickable_markdown_link() -> None:
+    from tests.e2e.test_llm_execution_plans import _prompt
+
+    prompt = _prompt("optimization", None)
+
+    assert "[確認單](完整路徑)" in prompt
+    assert "不要只貼純文字路徑" in prompt
+
+
+def test_cleanup_workflow_uses_codebuddy_harness(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.e2e import test_llm_cleanup as cleanup
+
+    observed: dict[str, Any] = {}
+
+    async def fake_run(root: Any, prompt: str, **kwargs: Any) -> list[ToolCall]:
+        observed.update(root=root, prompt=prompt, **kwargs)
+        return [
+            ToolCall(
+                "cleanup_strategy_drafts",
+                {"apply": True},
+                {"success": True, "applied": True},
+            )
+        ]
+
+    monkeypatch.setattr(cleanup, "run_codebuddy", fake_run)
+    options = {
+        "llm_provider": "codebuddy",
+        "llm_model": "default-model",
+        "llm_timeout": 1800,
+        "llm_reasoning_effort": None,
+    }
+    config = SimpleNamespace(getoption=options.__getitem__)
+    workspace = SimpleNamespace(root="/workspace")
+
+    calls = asyncio.run(
+        cleanup._model_cleanup(workspace, config, "清理草稿")  # type: ignore[arg-type]
+    )
+
+    assert observed["root"] == "/workspace"
+    assert observed["prompt"] == "清理草稿"
+    assert observed["model"] == "default-model"
+    assert observed["timeout_seconds"] == 1800
+    assert "reasoning_effort" not in observed
+    assert [call.name for call in calls] == ["cleanup_strategy_drafts"]
+
+
+def test_http_delivery_uses_codebuddy_harness(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.e2e import test_llm_http_delivery as delivery
+
+    observed: dict[str, Any] = {}
+    user = object()
+
+    async def fake_run(root: Any, prompt: str, **kwargs: Any) -> list[ToolCall]:
+        observed.update(root=root, prompt=prompt, **kwargs)
+        return [
+            ToolCall(
+                "get_artifact_download",
+                {"artifact_id": "a"},
+                {"success": True},
+            )
+        ]
+
+    monkeypatch.setattr(delivery, "run_codebuddy", fake_run)
+    options = {
+        "llm_provider": "codebuddy",
+        "llm_model": "default-model",
+        "llm_timeout": 1800,
+        "llm_reasoning_effort": None,
+        "llm_base_url": "http://localhost:11434/v1",
+        "llm_temperature": 0.2,
+    }
+    config = SimpleNamespace(getoption=options.__getitem__)
+    model_options = {
+        "reasoning_effort": None,
+        "user_reply": user,
+        "tool_names": ["get_artifact_download"],
+    }
+
+    calls = asyncio.run(
+        delivery._model_http_reading(
+            tmp_path,
+            object(),
+            config,  # type: ignore[arg-type]
+            "請取得連結",
+            model_options,
+            "http://127.0.0.1:8123/mcp",
+        )
+    )
+
+    assert observed["root"] == tmp_path
+    assert observed["prompt"] == "請取得連結"
+    assert observed["model"] == "default-model"
+    assert observed["timeout_seconds"] == 1800
+    assert observed["mcp_url"] == "http://127.0.0.1:8123/mcp"
+    assert observed["user_reply"] is user
+    assert observed["tool_names"] == ["get_artifact_download"]
+    assert "reasoning_effort" not in observed
+    assert "temperature" not in observed
+    assert [call.name for call in calls] == ["get_artifact_download"]
+
+
+def test_workflow_uses_codebuddy_harness(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.e2e import test_llm_workflows as workflows
+
+    observed: dict[str, Any] = {}
+    user = object()
+    scenario = SimpleNamespace(prompt="寫出策略", runtime_exit=False)
+
+    async def fake_run(root: Any, prompt: str, **kwargs: Any) -> list[ToolCall]:
+        observed.update(root=root, prompt=prompt, **kwargs)
+        return [ToolCall("get_run_metrics", {"run_id": "r-1"}, {"success": True})]
+
+    monkeypatch.setattr(workflows, "run_codebuddy", fake_run)
+    options = {
+        "llm_provider": "codebuddy",
+        "llm_model": "default-model",
+        "llm_timeout": 1800,
+        "llm_reasoning_effort": None,
+        "llm_base_url": "http://localhost:11434/v1",
+        "llm_temperature": 0.2,
+    }
+    config = SimpleNamespace(getoption=options.__getitem__)
+
+    calls = asyncio.run(
+        workflows._model_workflow(
+            SimpleNamespace(root="/workspace"),  # type: ignore[arg-type]
+            config,  # type: ignore[arg-type]
+            scenario,  # type: ignore[arg-type]
+            user,
+        )
+    )
+
+    assert observed["root"] == "/workspace"
+    assert observed["prompt"] == "寫出策略"
+    assert observed["user_reply"] is user
+    assert observed["model"] == "default-model"
+    assert observed["timeout_seconds"] == 1800
+    assert "reasoning_effort" not in observed
+    assert [call.name for call in calls] == ["get_run_metrics"]
+
+
+def test_novice_intake_uses_codebuddy_harness(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.e2e import test_llm_novice_intake as intake
+
+    observed: dict[str, Any] = {}
+    user = SimpleNamespace(turns=[], read_only_tools=set())
+
+    async def fake_run(root: Any, prompt: str, **kwargs: Any) -> list[ToolCall]:
+        observed.update(root=root, prompt=prompt, **kwargs)
+        return [ToolCall("list_strategies", {}, {"success": True})]
+
+    class FakeSession:
+        async def list_tools(self) -> Any:
+            return SimpleNamespace(
+                tools=[
+                    SimpleNamespace(
+                        name="list_strategies",
+                        annotations=SimpleNamespace(read_only_hint=True),
+                    ),
+                    SimpleNamespace(
+                        name="save_strategy",
+                        annotations=SimpleNamespace(read_only_hint=False),
+                    ),
+                ]
+            )
+
+    @asynccontextmanager
+    async def connect() -> Any:
+        session = SimpleNamespace(list_tools=FakeSession().list_tools)
+        yield SimpleNamespace(session=session)
+
+    monkeypatch.setattr(intake, "run_codebuddy", fake_run)
+    options = {
+        "llm_provider": "codebuddy",
+        "llm_model": "default-model",
+        "llm_timeout": 1800,
+        "llm_reasoning_effort": None,
+        "llm_base_url": "http://localhost:11434/v1",
+        "llm_temperature": 0.2,
+    }
+    config = SimpleNamespace(getoption=options.__getitem__)
+
+    def on_tool_call(call: ToolCall) -> None:
+        pass
+
+    calls = intake._run(
+        config,  # type: ignore[arg-type]
+        SimpleNamespace(root="/workspace", connect=connect),  # type: ignore[arg-type]
+        "我想回測 BTC/USDT",
+        user,  # type: ignore[arg-type]
+        on_tool_call=on_tool_call,
+    )
+
+    assert observed["root"] == "/workspace"
+    assert observed["prompt"] == "我想回測 BTC/USDT"
+    assert observed["user_reply"] is user
+    assert observed["on_tool_call"] is on_tool_call
+    assert observed["model"] == "default-model"
+    assert observed["timeout_seconds"] == 1800
+    assert observed["tool_names"] == ["list_strategies", "save_strategy"]
+    assert "reasoning_effort" not in observed
+    assert "temperature" not in observed
+    assert user.read_only_tools == {"list_strategies"}
+    assert [call.name for call in calls] == ["list_strategies"]
+
+
+def test_novice_missing_strategy_prompt_stays_natural() -> None:
+    from tests.e2e.novice_intake import MISSING_REQUESTS
+
+    prompt = MISSING_REQUESTS["strategy_idea"]
+
+    assert "BTC/USDT" in prompt
+    assert "策略想法" not in prompt
+    assert "先問" not in prompt
+
+
+def test_cleanup_failure_retains_the_codebuddy_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    def fail_cleanup(*args: Any, **kwargs: Any) -> None:
+        raise ProcessCleanupError("injected cleanup uncertainty")
+
+    monkeypatch.setattr(codebuddy_harness, "terminate_tree", fail_cleanup)
+
+    with pytest.raises(ProcessCleanupError) as error:
+        asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
+
+    assert tmp_path.resolve() in error.value.retained_workspaces
+
+
+def test_stdio_workspace_removes_files_after_success() -> None:
+    with temporary_mcp_workspace() as workspace:
+        root = workspace.root
+        assert root.exists()
+
+    assert not root.exists()
+
+
+def test_stdio_workspace_retains_files_when_worker_cleanup_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_workers(self: MCPWorkspace) -> None:
+        raise RuntimeError("injected worker cleanup failure")
+
+    monkeypatch.setattr(MCPWorkspace, "stop_workers", fail_workers)
+    root = None
+    try:
+        with (
+            pytest.raises(RuntimeError, match="Worker cleanup failed"),
+            temporary_mcp_workspace() as workspace,
+        ):
+            root = workspace.root
+        assert root is not None and root.exists()
+    finally:
+        if root is not None and root.exists():
+            import shutil
+
+            shutil.rmtree(root)
+
+
+def test_stdio_workspace_retains_files_on_known_cleanup_failure() -> None:
+    root = None
+    failure: ProcessCleanupError | None = None
+    try:
+        try:
+            with temporary_mcp_workspace() as workspace:
+                root = workspace.root
+                failure = ProcessCleanupError(
+                    "injected cleanup uncertainty", retained_workspaces=[root]
+                )
+                raise failure
+        except ProcessCleanupError as error:
+            assert error is failure
+            assert root is not None and root.exists()
+        else:
+            pytest.fail("ProcessCleanupError was not propagated")
+    finally:
+        if root is not None and root.exists():
+            import shutil
+
+            shutil.rmtree(root)

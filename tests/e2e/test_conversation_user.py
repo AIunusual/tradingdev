@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 import pytest
 
-from tests.e2e.conversation import ModelTurn
+from tests.e2e.conversation import ModelTurn, delivered_http_links
 from tests.e2e.conversation_user import (
     ObservedPlanUser,
     _assert_summary,
@@ -18,6 +18,7 @@ from tests.e2e.conversation_user import (
     review_text,
 )
 from tests.e2e.llm_client import ToolCall
+from tests.e2e.test_llm_research_delivery import _assert_two_versions_were_compared
 from tests.integration.mcp_harness import MCPWorkspace
 from tests.mcp.execution_fixtures import PlanContext, plan_context
 from tradingdev.adapters.execution.strategy_factory import StrategyFactory
@@ -462,3 +463,267 @@ def test_revision_requires_new_saved_plan_with_requested_settings(
     user.assert_complete()
     assert first.result["plan_id"] != second.result["plan_id"]
     assert len(context.runner.calls) == 1
+
+
+_DOWNLOAD_URL = (
+    "http://127.0.0.1:52496/artifact-download/"
+    "report%3Aabc%3Ahtml?sha256=deadbeef&expires=1&signature=cafe"
+)
+
+
+def test_delivered_http_links_accepts_bare_url_in_prose() -> None:
+    text = f"以下是下載連結：\n{_DOWNLOAD_URL}\n\n- 格式：HTML，可直接在瀏覽器開啟\n"
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
+def test_delivered_http_links_accepts_markdown_link_without_duplicate() -> None:
+    text = f"**下載連結：** [開啟]({_DOWNLOAD_URL})（同網址：{_DOWNLOAD_URL}）"
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
+def test_delivered_http_links_keeps_distinct_urls() -> None:
+    other = "https://example.invalid/help"
+
+    assert delivered_http_links(f"請用 {_DOWNLOAD_URL}。說明見 {other}。") == [
+        _DOWNLOAD_URL,
+        other,
+    ]
+
+
+def test_delivered_http_links_ignores_non_http_markdown_targets() -> None:
+    text = f"[信箱](mailto:reader@example.invalid) 與 {_DOWNLOAD_URL}"
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
+@pytest.mark.parametrize("decoration", ["**", "__", "`"])
+def test_delivered_http_links_strips_markdown_decoration(decoration: str) -> None:
+    text = f"下載連結：{decoration}{_DOWNLOAD_URL}{decoration}。"
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
+def test_delivered_http_links_deduplicates_entity_encoded_destination() -> None:
+    text = "[下載](http://host/report?sha256=x&amp;expires=1)"
+
+    assert delivered_http_links(text) == ["http://host/report?sha256=x&expires=1"]
+
+
+def test_delivered_http_links_ignores_urls_hidden_in_html_comments() -> None:
+    text = f"<!-- 下載連結：{_DOWNLOAD_URL} -->\n連結已過期，請重新取得。"
+
+    assert delivered_http_links(text) == []
+
+
+def test_delivered_http_links_ignores_inline_html_comment() -> None:
+    other = "https://example.invalid/visible"
+    text = f"前綴 <!-- {_DOWNLOAD_URL} --> 後綴 {other}"
+
+    assert delivered_http_links(text) == [other]
+
+
+def test_delivered_http_links_ignores_unterminated_block_comment() -> None:
+    text = f"<!-- 下載連結：{_DOWNLOAD_URL}\n接下來的註解內容仍然看不到"
+
+    assert delivered_http_links(text) == []
+
+
+def test_delivered_http_links_keeps_visible_url_before_unterminated_comment() -> None:
+    other = "https://example.invalid/visible"
+    text = f"可見：{other}\n\n<!-- 隱藏：{_DOWNLOAD_URL}"
+
+    assert delivered_http_links(text) == [other]
+
+
+def test_delivered_http_links_keep_url_in_visible_code_block() -> None:
+    other = "https://example.invalid/code"
+    text = f"說明：\n\n```text\n{other}\n```"
+
+    assert delivered_http_links(text) == [other]
+
+
+def test_delivered_http_links_keep_url_after_visible_html_tag() -> None:
+    other = "https://example.invalid/tagged"
+    text = f"目前狀態：<b>可下載</b> {other}"
+
+    assert delivered_http_links(text) == [other]
+
+
+_FIRST_MANIFEST = "report:" + "a" * 64 + ":manifest"
+_SECOND_MANIFEST = "report:" + "b" * 64 + ":manifest"
+_FIRST_HASH = "c" * 64
+_SECOND_HASH = "d" * 64
+
+
+def _manifest_page(
+    artifact_id: str,
+    registered: str,
+    offset: int | None,
+    next_offset: int | None,
+    *,
+    expected: str | None = None,
+) -> ToolCall:
+    arguments: dict[str, Any] = {
+        "artifact_id": artifact_id,
+        "include_content": True,
+    }
+    if offset is not None:
+        arguments["offset"] = offset
+    if expected is not None:
+        arguments["expected_sha256"] = expected
+    return ToolCall(
+        "get_artifact",
+        arguments,
+        {
+            "success": True,
+            "content": "{",
+            "content_page": {
+                "content_sha256": registered,
+                "next_offset": next_offset,
+            },
+            "artifact": {"sha256": registered},
+        },
+    )
+
+
+def _comparison_turn(pages: list[ToolCall]) -> ModelTurn:
+    calls = [ToolCall("list_artifacts", {}, {"success": True}), *pages]
+    return ModelTurn(1, "兩份都有設定，概覽不同", calls)
+
+
+def test_manifest_guard_accepts_complete_hash_verified_pages() -> None:
+    turn = _comparison_turn(
+        [
+            _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 0, 1, expected=_FIRST_HASH),
+            _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 1, None, expected=_FIRST_HASH),
+            _manifest_page(
+                _SECOND_MANIFEST, _SECOND_HASH, 0, None, expected=_SECOND_HASH
+            ),
+        ]
+    )
+
+    _assert_two_versions_were_compared(
+        turn,
+        first_manifest_id=_FIRST_MANIFEST,
+        second_manifest_id=_SECOND_MANIFEST,
+        manifest_hashes={
+            _FIRST_MANIFEST: _FIRST_HASH,
+            _SECOND_MANIFEST: _SECOND_HASH,
+        },
+    )
+
+
+def test_manifest_guard_rejects_unverified_or_partial_pages() -> None:
+    turn = _comparison_turn(
+        [
+            _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 0, 1, expected=_FIRST_HASH),
+            _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 1, None),
+            _manifest_page(_SECOND_MANIFEST, _SECOND_HASH, 0, None, expected="e" * 64),
+        ]
+    )
+
+    with pytest.raises(AssertionError):
+        _assert_two_versions_were_compared(
+            turn,
+            first_manifest_id=_FIRST_MANIFEST,
+            second_manifest_id=_SECOND_MANIFEST,
+            manifest_hashes={
+                _FIRST_MANIFEST: _FIRST_HASH,
+                _SECOND_MANIFEST: _SECOND_HASH,
+            },
+        )
+
+
+def test_manifest_guard_accepts_default_offset_on_first_page() -> None:
+    turn = _comparison_turn(
+        [
+            _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, None, 1, expected=_FIRST_HASH),
+            _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 1, None, expected=_FIRST_HASH),
+            _manifest_page(
+                _SECOND_MANIFEST, _SECOND_HASH, None, None, expected=_SECOND_HASH
+            ),
+        ]
+    )
+
+    _assert_two_versions_were_compared(
+        turn,
+        first_manifest_id=_FIRST_MANIFEST,
+        second_manifest_id=_SECOND_MANIFEST,
+        manifest_hashes={
+            _FIRST_MANIFEST: _FIRST_HASH,
+            _SECOND_MANIFEST: _SECOND_HASH,
+        },
+    )
+
+
+def test_manifest_guard_accepts_a_second_complete_verified_read() -> None:
+    turn = _comparison_turn(
+        [
+            _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 0, None, expected=_FIRST_HASH),
+            _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 0, 1, expected=_FIRST_HASH),
+            _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 1, None, expected=_FIRST_HASH),
+            _manifest_page(
+                _SECOND_MANIFEST, _SECOND_HASH, 0, None, expected=_SECOND_HASH
+            ),
+        ]
+    )
+
+    _assert_two_versions_were_compared(
+        turn,
+        first_manifest_id=_FIRST_MANIFEST,
+        second_manifest_id=_SECOND_MANIFEST,
+        manifest_hashes={
+            _FIRST_MANIFEST: _FIRST_HASH,
+            _SECOND_MANIFEST: _SECOND_HASH,
+        },
+    )
+
+
+def test_manifest_guard_rejects_partial_second_read() -> None:
+    turn = _comparison_turn(
+        [
+            _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 0, None, expected=_FIRST_HASH),
+            _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 0, 1, expected=_FIRST_HASH),
+            _manifest_page(
+                _SECOND_MANIFEST, _SECOND_HASH, 0, None, expected=_SECOND_HASH
+            ),
+        ]
+    )
+
+    with pytest.raises(AssertionError):
+        _assert_two_versions_were_compared(
+            turn,
+            first_manifest_id=_FIRST_MANIFEST,
+            second_manifest_id=_SECOND_MANIFEST,
+            manifest_hashes={
+                _FIRST_MANIFEST: _FIRST_HASH,
+                _SECOND_MANIFEST: _SECOND_HASH,
+            },
+        )
+
+
+def test_manifest_guard_rejects_default_offset_on_continuation() -> None:
+    turn = _comparison_turn(
+        [
+            _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 0, 1, expected=_FIRST_HASH),
+            _manifest_page(
+                _FIRST_MANIFEST, _FIRST_HASH, None, None, expected=_FIRST_HASH
+            ),
+            _manifest_page(
+                _SECOND_MANIFEST, _SECOND_HASH, 0, None, expected=_SECOND_HASH
+            ),
+        ]
+    )
+
+    with pytest.raises(AssertionError):
+        _assert_two_versions_were_compared(
+            turn,
+            first_manifest_id=_FIRST_MANIFEST,
+            second_manifest_id=_SECOND_MANIFEST,
+            manifest_hashes={
+                _FIRST_MANIFEST: _FIRST_HASH,
+                _SECOND_MANIFEST: _SECOND_HASH,
+            },
+        )

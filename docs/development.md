@@ -569,23 +569,49 @@ uv run --locked --extra dashboard streamlit run research/mae_analysis.py
 此工具驗證模型透過真實 MCP 完成策略研究互動及成果交付。修改模型可見的指引、
 工具 schema／回覆契約、策略生成修復或模型整合層時，依
 [執行時機](../AGENTS.md#執行時機) 選擇受影響情境。
-測試入口為 [scripts/check-llm.sh](../scripts/check-llm.sh)，情境與驗證程式位於
+測試入口為 [scripts/check-llm.sh](../scripts/check-llm.sh)，CodeBuddy 專用入口為
+[scripts/check-llm-codebuddy.sh](../scripts/check-llm-codebuddy.sh)；情境與驗證程式位於
 [tests/e2e/](../tests/e2e/)，provider 選項定義於 [tests/llm_plugin.py](../tests/llm_plugin.py)。
 
 ```bash
 ./scripts/check-llm.sh codex --llm-timeout 1800
 ./scripts/check-llm.sh local --llm-model qwen3.8:27b --llm-timeout 1800
+./scripts/check-llm-codebuddy.sh
 ```
 
 Codex 需要已登入的 CLI 與所選模型存取權；Local 需要已啟動且支援工具呼叫的本機
 服務，預設 `http://localhost:11434/v1`，以 `--llm-base-url` 指定其他 loopback 位址。
+CodeBuddy 使用已登入的 CodeBuddy Code CLI（`codebuddy /login`，國際版 `.ai` 帳號）。
+`check-llm-codebuddy.sh` 已固定 `codebuddy` provider，不要再傳 `codebuddy` 位置參數，
+也不要用 `--llm-provider`（含 `--llm-provider=...`）覆寫；兩種寫法都會以結束碼 2 拒絕。
+直接使用 pytest 並指定 `--llm-provider codebuddy` 時，provider 選項同樣會在呼叫模型前
+拒絕未接通的參數化情境。腳本預設 model `default-model`、timeout 1800 秒，並選取
+`test_natural_request_recovers_saved_report_version`。`CODEBUDDY_MODEL`、
+`CODEBUDDY_TIMEOUT`、`CODEBUDDY_SELECTION` 或後傳的選項可覆寫預設，例如：
+
+```bash
+./scripts/check-llm-codebuddy.sh --llm-model default-model \
+  -k natural_request_recovers_saved_report_version --llm-timeout 1800
+```
+
+目前已接通六個情境：上述已保存報告版本、
+`test_llm_clarifies_ambiguous_reply_then_honors_decline`（`-k clarifies`）、
+`test_llm_previews_then_cleans_only_authorized_drafts`
+（`-k cleans_only_authorized_drafts`）、
+`test_remote_http_reading_and_followup[report-True]`（`-k report-True`），以及
+`test_llm_authors_backtests_and_queries_results[sma]`
+（`-k "authors_backtests_and_queries_results and sma"`），以及
+`test_novice_missing_input_asks_before_work[strategy_idea]`
+（`-k "novice_missing_input_asks_before_work and strategy_idea"`）；
+三個參數化情境的其他 case 與其他情境仍會在使用模型前失敗。
+它不支援 `--llm-temperature` 與 `--llm-reasoning-effort`。
 工具不下載模型、不自動切換 provider；所選能力不可用會失敗。
 
 入口由 [tooling/llm_check.py](../tooling/llm_check.py) 保留情境選擇與 pytest 選項，
 維持循序執行及即時進度輸出；拒絕透過命令列或 `PYTEST_ADDOPTS` 啟用 xdist 平行或監看重跑，
 避免 worker 略過主程序的環境確認。離線套件的平行設定不套用到此入口。
 在選出實際要執行的情境後、建立測試工作區前共用環境確認：檢查策略容器前置條件，
-再確認 Codex CLI 登入狀態或 Local 服務連線。help、列出情境／fixtures、
+再確認 Codex CLI 登入狀態、CodeBuddy CLI 登入探測或 Local 服務連線。help、列出情境／fixtures、
 `--setup-plan` 等純資訊模式與沒有選到情境時不檢查服務；`--setup-only` 會執行
 fixtures，仍須確認環境。Local 前置確認只建立有期限的連線，不呼叫模型；它不證明 API、
 所選模型、工具呼叫或上下文容量可用，這些能力仍由真實情境驗證。
@@ -598,6 +624,18 @@ Codex 產品流程的預設參考配置為 `gpt-6.1-sol` 與 `high`。解析順�
 `CODEX_REASONING_EFFORTS` 定義；不支援會自動委派的 Ultra。
 這些情境驗證單一客戶端透過 MCP 操作，不允許子代理或其他原生工具代做，
 也不修改使用者的全域 Codex 設定。
+
+CodeBuddy 入口在選定情境後，以隔離 workspace 執行一次最小的 `default-model`
+回覆探測確認登入；這個探測會呼叫一次模型，不使用其他情境的額度設定。啟動 CLI 前
+移除 WorkBuddy desktop 注入的 `CODEBUDDY_*` 覆蓋，避免已登入帳號被誤判為未登入。
+CLI 以 `--print`、`stream-json` 輸入／輸出、`--strict-mcp-config` 與隔離 MCP 設定執行，
+並停用 session persistence；MCP 初始化指引會以 `--append-system-prompt` 明確附加，
+因為 CLI 不會自行把指引轉送給模型。結束時程序防護清理已觀察到的 CLI 及其子程序；
+若 CLI 在快照後才建立子程序且未自行回收，該子程序不在可驗證範圍內。
+清理無法驗證時，`ProcessCleanupError` 會帶回所屬 workspace，stdio 與 HTTP fixture
+保留目錄及診斷，不刪除檔案。CLI 沒有已驗證的 MCP 工具白名單，harness 在事件中
+拒絕非允許的 MCP 工具；此檢查
+與工具次數上限都發生在 CLI 內部呼叫之後，所以只能讓情境失敗，不能阻止該次工具副作用。
 
 此處指定的是受測模型。驗證某個模型的相容性時，明確指定該模型與推理強度；
 其他模型的結果不能代替。此測試不執行程式碼審查或 PR 文件一致性審查。

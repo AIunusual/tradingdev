@@ -12,7 +12,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from tooling.codex_binary import resolve_codex_binary
-from tooling.process_guard import process_descendants, process_identity, terminate_tree
+from tooling.process_guard import (
+    ProcessCleanupError,
+    process_descendants,
+    process_identity,
+    terminate_tree,
+)
 
 from tests.e2e.codex_app_server import CodexAppServer
 from tests.integration.mcp_harness import MCPWorkspace
@@ -255,7 +260,11 @@ async def run_codex(
             raise AssertionError(f"{exc}\nCodex stderr:\n{details}") from exc
         finally:
             try:
-                terminate_tree(identity, descendants)
+                try:
+                    terminate_tree(identity, descendants)
+                except ProcessCleanupError as error:
+                    error.retain(root, "Codex test workspace")
+                    raise
             finally:
                 await asyncio.wait_for(process.wait(), timeout=3)
 

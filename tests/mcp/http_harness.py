@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 import socket
+import sys
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +19,7 @@ from mcp.client.streamable_http import streamable_http_client
 from sse_starlette import sse
 from tests.integration.mcp_harness import MCPClient
 from tests.mcp.execution_fixtures import PlanContext, plan_context
+from tooling.process_guard import ProcessCleanupError
 
 from tradingdev.adapters.storage.filesystem import WorkspacePaths
 from tradingdev.mcp import server as server_module
@@ -55,14 +57,17 @@ class HTTPPlanServer:
                 read_timeout_seconds=5.0,
             ) as session,
         ):
-            await session.initialize()
+            initialized = await session.initialize()
+            assert initialized.instructions, (
+                "MCP server did not advertise initialization instructions"
+            )
             tools = (await session.list_tools()).tools
             schemas = {
                 tool.name: tool.output_schema
                 for tool in tools
                 if tool.output_schema is not None
             }
-            yield MCPClient(session, output_schemas=schemas)
+            yield MCPClient(session, initialized.instructions, output_schemas=schemas)
 
 
 @asynccontextmanager
@@ -86,6 +91,7 @@ async def http_plan_server(
         await original_watcher()
 
     stopped = True
+    retain = False
     try:
         context = plan_context(root)
         # Exercise production composition, including its transport settings. The
@@ -158,6 +164,9 @@ async def http_plan_server(
                 assert not server.server_state.tasks
                 assert not server.server_state.connections
                 stopped = True
+    except ProcessCleanupError as error:
+        retain = root in error.retained_workspaces
+        raise
     finally:
         if not stopped:
             pending = [watcher for watcher in shutdown_watchers if not watcher.done()]
@@ -169,5 +178,11 @@ async def http_plan_server(
             raise RuntimeError(
                 f"HTTP test server cleanup failed; temporary directory retained: {root}"
             )
-        shutil.rmtree(root)
-        assert not root.exists()
+        if retain:
+            print(
+                f"HTTP test workspace retained after unverified cleanup: {root}",
+                file=sys.stderr,
+            )
+        else:
+            shutil.rmtree(root)
+            assert not root.exists()

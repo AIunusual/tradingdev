@@ -432,6 +432,67 @@ def test_codex_probe_only_reads_login_and_cleans_its_workspace(
     assert not Path(observed["cache"]).exists()
 
 
+def test_codebuddy_binary_override_is_absolute_before_cwd_changes(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    binary = tmp_path / "codebuddy"
+    binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    binary.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", "codebuddy")
+    monkeypatch.chdir(tmp_path)
+
+    resolved = environment.resolve_codebuddy_binary()
+
+    assert Path(resolved).is_absolute()
+    assert Path(resolved) == binary.resolve()
+
+
+@pytest.mark.parametrize("unauthenticated", [False, True])
+def test_codebuddy_probe_uses_a_clean_environment_and_hides_diagnostics(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+    unauthenticated: bool,
+) -> None:
+    binary = tmp_path / "codebuddy"
+    record = tmp_path / "probe.json"
+    binary.write_text(
+        f"#!{sys.executable}\nimport json, os, sys\nfrom pathlib import Path\n"
+        f"Path({str(record)!r}).write_text(json.dumps(\n"
+        "    {'args': sys.argv[1:], 'cwd': str(Path.cwd()),\n"
+        "     'host': os.environ.get('CODEBUDDY_HOST')}))\n"
+        "print('Authentication required. credential-like diagnostic' "
+        f"if {unauthenticated!r} else 'OK')\n"
+        f"raise SystemExit({1 if unauthenticated else 0})\n"
+    )
+    binary.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(binary))
+    monkeypatch.setenv("CODEBUDDY_HOST", "workbuddy-desktop")
+    if unauthenticated:
+        with pytest.raises(
+            environment.EnvironmentCheckError, match="not logged in"
+        ) as failure:
+            environment.require_codebuddy()
+        assert "credential-like" not in str(failure.value)
+    else:
+        assert environment.require_codebuddy() == str(binary)
+    observed = json.loads(record.read_text())
+    assert observed["args"] == [
+        "-p",
+        "--print",
+        "--model",
+        "default-model",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--mcp-config",
+        "{}",
+        "--no-session-persistence",
+        "Reply with exactly OK.",
+    ]
+    assert observed["host"] is None
+    assert not Path(observed["cwd"]).exists()
+
+
 def test_local_probe_checks_connectivity_without_requesting_a_model() -> None:
     with socket.socket() as listener:
         listener.settimeout(2)

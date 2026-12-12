@@ -1,0 +1,338 @@
+"""Drive a real CodeBuddy CLI headless session against an isolated TradingDev MCP."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+from contextlib import nullcontext
+from typing import TYPE_CHECKING, Any
+
+from tooling.environment import DESKTOP_OVERRIDE_KEYS as DESKTOP_OVERRIDE_KEYS
+from tooling.environment import codebuddy_clean_environment, resolve_codebuddy_binary
+from tooling.process_guard import (
+    ProcessCleanupError,
+    process_descendants,
+    process_identity,
+    terminate_tree,
+)
+
+from tests.e2e.codex_harness import LIFECYCLE_TOOLS, runtime_environment
+from tests.e2e.llm_client import ToolCall, tool_payload
+from tradingdev.mcp.prompts import SERVER_INSTRUCTIONS
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+    from tests.e2e.conversation import UserReply
+
+DISCOVERY_TOOLS = ("WaitForMcpServers", "ToolSearch")
+INTERNAL_TOOLS = (*DISCOVERY_TOOLS, "DeferExecuteTool")
+MCP_PREFIX = "mcp__tradingdev__"
+
+
+def _short(value: Any) -> str:
+    text = json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return text if len(text) <= 600 else text[:600] + " [truncated]"
+
+
+def stream_user_message(content: str) -> dict[str, Any]:
+    """Use the stream-json input schema verified against the installed CLI."""
+    return {"type": "user", "message": {"role": "user", "content": content}}
+
+
+def codebuddy_environment() -> dict[str, str]:
+    """Keep the CLI on its own logged-in account, not the desktop context."""
+    return codebuddy_clean_environment()
+
+
+def mcp_config(mcp_url: str | None = None, root: Path | None = None) -> dict[str, Any]:
+    """Describe only the isolated TradingDev server with an explicit transport."""
+    if mcp_url is not None:
+        server: dict[str, Any] = {"type": "http", "url": mcp_url}
+    else:
+        assert root is not None, "stdio MCP needs an isolated workspace root"
+        server = {
+            "type": "stdio",
+            "command": sys.executable,
+            "args": [
+                "-m",
+                "tradingdev.mcp.server",
+                "--workspace",
+                str(root / "workspace"),
+            ],
+            "cwd": str(root),
+            "env": runtime_environment(root),
+        }
+    return {"mcpServers": {"tradingdev": server}}
+
+
+def codebuddy_command(
+    root: Path,
+    model: str,
+    config: Path,
+    *,
+    binary: str | None = None,
+    instructions: str | None = None,
+) -> list[str]:
+    """Build the bounded, non-persistent headless CLI invocation.
+
+    The CLI does not forward MCP initialization instructions to the model by
+    itself, so the caller supplies the server's own instructions explicitly.
+    Offline tests inject a binary instead of requiring an installed CLI.
+    """
+    del root
+    return [
+        binary or resolve_codebuddy_binary(),
+        "-p",
+        "--print",
+        "--model",
+        model,
+        *(["--append-system-prompt", instructions] if instructions else []),
+        "--output-format",
+        "stream-json",
+        "--input-format",
+        "stream-json",
+        "-y",
+        "--tools",
+        ",".join(INTERNAL_TOOLS),
+        "--strict-mcp-config",
+        "--mcp-config",
+        str(config),
+        "--no-session-persistence",
+    ]
+
+
+def codebuddy_calls(
+    events: list[dict[str, Any]], *, allowed_tools: set[str] | None = None
+) -> list[ToolCall]:
+    """Translate deferred MCP calls; refuse native tools and unlisted MCP tools.
+
+    CodeBuddy executes MCP tools inside the CLI, so an allowlist check here can
+    only fail the scenario after the call. The CLI has no verified server-side
+    tool allowlist; this guard keeps the shared assertion contract explicit.
+    """
+    results: dict[str, dict[str, Any]] = {}
+    for event in events:
+        message = event.get("message") or {}
+        if not isinstance(message, dict):
+            continue
+        for block in message.get("content", []):
+            if (
+                isinstance(block, dict)
+                and block.get("type") == "tool_result"
+                and isinstance(block.get("tool_use_id"), str)
+            ):
+                results[block["tool_use_id"]] = block
+
+    calls: list[ToolCall] = []
+    for event in events:
+        message = event.get("message") or {}
+        if not isinstance(message, dict):
+            continue
+        for block in message.get("content", []):
+            if not isinstance(block, dict) or block.get("type") != "tool_use":
+                continue
+            name = block.get("name")
+            arguments = block.get("input")
+            if name in DISCOVERY_TOOLS:
+                continue
+            if name != "DeferExecuteTool" or not isinstance(arguments, dict):
+                raise AssertionError(f"CodeBuddy used a non-MCP tool: {name}")
+            tool_name = arguments.get("toolName")
+            if not isinstance(tool_name, str) or not tool_name.startswith(MCP_PREFIX):
+                raise AssertionError(f"Unexpected deferred tool name: {tool_name}")
+            actual_name = tool_name.removeprefix(MCP_PREFIX)
+            if allowed_tools is not None and actual_name not in allowed_tools:
+                raise AssertionError(
+                    f"CodeBuddy called disallowed MCP tool: {actual_name}"
+                )
+            params = arguments.get("params") or {}
+            if not isinstance(params, dict):
+                raise AssertionError(f"Invalid MCP tool arguments: {params}")
+            block_id = block.get("id")
+            result = results.get(block_id) if isinstance(block_id, str) else None
+            if result is None:
+                raise AssertionError(f"Missing tool result for {actual_name}")
+            content = result.get("content")
+            payload = tool_payload(
+                {
+                    "content": content if isinstance(content, list) else [],
+                    "structuredContent": result.get("structuredContent"),
+                }
+            )
+            calls.append(ToolCall(actual_name, params, payload))
+    return calls
+
+
+def final_turn_text(events: list[dict[str, Any]]) -> str:
+    """Read the completed assistant reply without treating tool progress as final."""
+    for event in reversed(events):
+        if event.get("type") == "result" and event.get("subtype") == "success":
+            text = event.get("result")
+            return text if isinstance(text, str) else ""
+    return ""
+
+
+async def run_codebuddy(
+    root: Path,
+    prompt: str,
+    *,
+    model: str | None = None,
+    timeout_seconds: float = 300,
+    max_tool_calls: int = 64,
+    user_reply: UserReply | None = None,
+    max_turns: int = 8,
+    tool_names: list[str] | None = None,
+    mcp_url: str | None = None,
+    on_tool_call: Callable[[ToolCall], None] | None = None,
+) -> list[ToolCall]:
+    """Run one MCP-only conversation and always reap the CLI process tree."""
+    from tests.e2e.conversation import ModelTurn
+    from tests.llm_plugin import codebuddy_settings
+
+    selected_model = codebuddy_settings(model)
+    allowed = set(LIFECYCLE_TOOLS if tool_names is None else tool_names)
+    config_path = root / "codebuddy_mcp.json"
+    config_path.write_text(
+        json.dumps(mcp_config(mcp_url, root), ensure_ascii=False), encoding="utf-8"
+    )
+    stderr_path = root / "codebuddy_stderr.log"
+    calls: list[ToolCall] = []
+    events: list[dict[str, Any]] = []
+    queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+    stage = "CLI startup"
+    event_log_path = os.environ.get("TRADINGDEV_CODEBUDDY_EVENTS", "").strip()
+    with (
+        stderr_path.open("w", encoding="utf-8") as stderr,
+        (
+            open(event_log_path, "a", encoding="utf-8")
+            if event_log_path
+            else nullcontext(None)
+        ) as event_log,
+    ):
+        process = await asyncio.create_subprocess_exec(
+            *codebuddy_command(
+                root,
+                selected_model,
+                config_path,
+                binary=resolve_codebuddy_binary(),
+                instructions=SERVER_INSTRUCTIONS,
+            ),
+            cwd=root,
+            env=codebuddy_environment(),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=stderr,
+            start_new_session=True,
+            limit=1024 * 1024,
+        )
+        identity = process_identity(process.pid)
+        descendants: set[Any] = set()
+
+        def observe_processes() -> None:
+            descendants.update(process_descendants(identity))
+
+        async def read_events() -> None:
+            assert process.stdout is not None
+            async for line in process.stdout:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict):
+                    await queue.put(event)
+            await queue.put(None)
+
+        async def send_message(content: str) -> None:
+            assert process.stdin is not None
+            payload = json.dumps(stream_user_message(content), ensure_ascii=False)
+            process.stdin.write(payload.encode("utf-8") + b"\n")
+            await process.stdin.drain()
+
+        reader = asyncio.create_task(read_events())
+        turn_number = 1
+        turn_event_start = 0
+        turn_call_start = 0
+        try:
+            async with asyncio.timeout(timeout_seconds):
+                observe_processes()
+                stage = f"turn {turn_number}"
+                await send_message(prompt)
+                while True:
+                    event = await queue.get()
+                    if event is None:
+                        raise AssertionError(
+                            "CodeBuddy CLI exited before returning a result"
+                        )
+                    events.append(event)
+                    if event_log is not None:
+                        event_log.write(json.dumps(event, ensure_ascii=False) + "\n")
+                        event_log.flush()
+                    if event.get("type") != "result":
+                        continue
+                    if event.get("subtype") != "success":
+                        detail = json.dumps(event, ensure_ascii=False)[:600]
+                        raise AssertionError(f"CodeBuddy failed: {detail}")
+                    turn_calls = codebuddy_calls(
+                        events[turn_event_start:], allowed_tools=allowed
+                    )
+                    assert len(calls) + len(turn_calls) <= max_tool_calls, (
+                        f"CodeBuddy exceeded {max_tool_calls} MCP tool calls"
+                    )
+                    for call in turn_calls:
+                        print(
+                            f"[codebuddy] MCP call {call.name} "
+                            f"args={_short(call.arguments)} "
+                            f"result={_short(call.result)}",
+                            flush=True,
+                        )
+                        if on_tool_call is not None:
+                            on_tool_call(call)
+                    calls.extend(turn_calls)
+                    text = final_turn_text(events[turn_event_start:])
+                    stage = f"user reply after turn {turn_number}"
+                    if user_reply is None:
+                        break
+                    reply = await user_reply(
+                        ModelTurn(turn_number, text, calls[turn_call_start:])
+                    )
+                    if reply is None:
+                        break
+                    assert reply.strip(), "Test user reply must not be empty"
+                    assert turn_number < max_turns, (
+                        f"Model exceeded {max_turns} conversation turns"
+                    )
+                    turn_number += 1
+                    turn_event_start = len(events)
+                    turn_call_start = len(calls)
+                    stage = f"turn {turn_number}"
+                    await send_message(reply)
+            if process.stdin is not None:
+                process.stdin.close()
+            await asyncio.wait_for(process.wait(), timeout=5)
+        except TimeoutError as exc:
+            detail = stderr_path.read_text(encoding="utf-8")[-2000:]
+            raise AssertionError(
+                f"CodeBuddy exceeded {timeout_seconds:g}s at {stage} "
+                f"after {len(calls)} MCP calls; stderr: {detail}"
+            ) from exc
+        except AssertionError as exc:
+            detail = stderr_path.read_text(encoding="utf-8")[-2000:]
+            raise AssertionError(f"{exc}\nCodeBuddy stderr:\n{detail}") from exc
+        finally:
+            try:
+                try:
+                    terminate_tree(identity, descendants)
+                except ProcessCleanupError as error:
+                    error.retain(root, "CodeBuddy test workspace")
+                    raise
+            finally:
+                await asyncio.wait_for(process.wait(), timeout=3)
+                if reader.done():
+                    reader.result()
+                else:
+                    reader.cancel()
+    return calls

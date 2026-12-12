@@ -9,6 +9,7 @@ from tooling import environment
 
 if TYPE_CHECKING:
     from collections.abc import Generator
+    from typing import Any
 
     import pytest
 
@@ -32,6 +33,34 @@ _SCENARIOS = (
 )
 
 
+CODEBUDDY_SCENARIOS = (
+    "test_natural_request_recovers_saved_report_version",
+    "test_llm_clarifies_ambiguous_reply_then_honors_decline",
+    "test_llm_previews_then_cleans_only_authorized_drafts",
+    "test_remote_http_reading_and_followup[report-True]",
+    "test_llm_authors_backtests_and_queries_results[sma]",
+    "test_novice_missing_input_asks_before_work[strategy_idea]",
+)
+
+
+def _codebuddy_scenario_supported(item: Any) -> bool:
+    """Accept plain scenario names or an exact parametrized node ID suffix."""
+    if getattr(item, "originalname", None) in CODEBUDDY_SCENARIOS:
+        return True
+    nodeid = getattr(item, "nodeid", "")
+    return isinstance(nodeid, str) and any(
+        "[" in scenario and nodeid.endswith(f"::{scenario}")
+        for scenario in CODEBUDDY_SCENARIOS
+    )
+
+
+def unsupported_codebuddy_selection(items: Any) -> list[str]:
+    """List selected live tests that the CodeBuddy bridge cannot execute yet."""
+    return sorted(
+        {item.nodeid for item in items if not _codebuddy_scenario_supported(item)}
+    )
+
+
 class _Prerequisites:
     def pytest_collection_finish(self, session: pytest.Session) -> None:
         import pytest
@@ -52,6 +81,16 @@ class _Prerequisites:
         from tooling.process_guard import ProcessCleanupError, report_cleanup_failure
 
         provider = session.config.getoption("llm_provider")
+        if provider == "codebuddy":
+            unsupported = unsupported_codebuddy_selection(session.items)
+            if unsupported:
+                detail = "\n".join(unsupported[:5])
+                expected = ", ".join(CODEBUDDY_SCENARIOS)
+                raise pytest.UsageError(
+                    "--llm-provider codebuddy currently supports only "
+                    f"{expected}; select one with -k. "
+                    f"Unsupported selection(s):\n{detail}"
+                )
         try:
             image = environment.require_strategy_runtime()
             if provider == "codex":
@@ -60,6 +99,8 @@ class _Prerequisites:
                 environment.require_local_service(
                     session.config.getoption("llm_base_url")
                 )
+            elif provider == "codebuddy":
+                environment.require_codebuddy()
             else:
                 raise environment.EnvironmentCheckError("Select a live model provider.")
         except ProcessCleanupError as error:
@@ -79,9 +120,11 @@ class _Prerequisites:
 
 def main() -> int:
     arguments = sys.argv[1:]
-    if not arguments or arguments[0] not in {"codex", "local"}:
+    if not arguments or arguments[0] not in {"codex", "local", "codebuddy"}:
         print(
-            "Usage: scripts/check-llm.sh codex|local [pytest options]", file=sys.stderr
+            "Usage: scripts/check-llm.sh codex|local, or "
+            "scripts/check-llm-codebuddy.sh",
+            file=sys.stderr,
         )
         return 2
     try:
@@ -101,7 +144,7 @@ def main() -> int:
                 for option in ("numprocesses", "tx", "looponfail")
             ):
                 raise pytest.UsageError(
-                    "scripts/check-llm.sh requires serial execution; remove parallel "
+                    "LLM entry script requires serial execution; remove parallel "
                     "and loop-on-failure options. "
                     "Live-test prerequisites run in this process."
                 )

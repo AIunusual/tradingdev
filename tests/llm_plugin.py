@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import math
 import os
+import re
 from typing import TYPE_CHECKING
 
 import pytest
 from tooling.environment import EnvironmentCheckError, local_service_address
+from tooling.llm_check import unsupported_codebuddy_selection
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -15,6 +17,24 @@ if TYPE_CHECKING:
 DEFAULT_CODEX_MODEL = "gpt-6.1-sol"
 DEFAULT_CODEX_REASONING_EFFORT = "high"
 CODEX_REASONING_EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
+DEFAULT_CODEBUDDY_MODEL = "default-model"
+_CODEBUDDY_MODEL_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def codebuddy_settings(model: str | None = None) -> str:
+    """Resolve the selected CodeBuddy CLI model without host model leakage."""
+    if model is None:
+        raw = os.environ.get("TRADINGDEV_CODEBUDDY_MODEL", DEFAULT_CODEBUDDY_MODEL)
+    else:
+        raw = model
+    if not raw.strip():
+        raise ValueError(
+            "CodeBuddy --llm-model must be a CLI model ID (for example: default-model)"
+        )
+    resolved = raw.strip()
+    if _CODEBUDDY_MODEL_PATTERN.fullmatch(resolved) is None:
+        raise ValueError("CodeBuddy --llm-model must be a valid model identifier")
+    return resolved
 
 
 def codex_settings(
@@ -39,7 +59,9 @@ def codex_settings(
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup("TradingDev LLM tests")
-    group.addoption("--llm-provider", choices=("codex", "local"), default=None)
+    group.addoption(
+        "--llm-provider", choices=("codex", "local", "codebuddy"), default=None
+    )
     group.addoption("--llm-model", default=None)
     group.addoption("--llm-base-url", default="http://localhost:11434/v1")
     group.addoption("--llm-timeout", type=float, default=600.0)
@@ -47,14 +69,18 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "--llm-temperature",
         type=float,
         default=None,
-        help="Local model sampling override; omitted uses the server's API defaults",
+        help=(
+            "Local model sampling override; omitted uses the server's API defaults. "
+            "Not supported by --llm-provider codebuddy"
+        ),
     )
     group.addoption(
         "--llm-reasoning-effort",
         default=None,
         help=(
             "Reasoning effort; Codex uses the explicit test baseline, "
-            "Local uses its server default"
+            "Local uses its server default. "
+            "Not supported by --llm-provider codebuddy"
         ),
     )
 
@@ -65,12 +91,21 @@ def pytest_configure(config: pytest.Config) -> None:
     if effort is not None:
         if provider is None:
             raise pytest.UsageError(
-                "--llm-reasoning-effort requires --llm-provider codex or local"
+                "--llm-reasoning-effort requires --llm-provider codex, local, "
+                "or codebuddy"
+            )
+        if provider == "codebuddy":
+            raise pytest.UsageError(
+                "--llm-reasoning-effort is not supported by --llm-provider codebuddy"
             )
         if not effort.strip():
             raise pytest.UsageError("--llm-reasoning-effort must not be empty")
     temperature = config.getoption("llm_temperature")
     if temperature is not None:
+        if provider == "codebuddy":
+            raise pytest.UsageError(
+                "--llm-temperature is not supported by --llm-provider codebuddy"
+            )
         if provider != "local":
             raise pytest.UsageError("--llm-temperature requires --llm-provider local")
         if not math.isfinite(temperature) or not 0 <= temperature <= 2:
@@ -89,6 +124,11 @@ def pytest_configure(config: pytest.Config) -> None:
             raise pytest.UsageError(str(error)) from error
         config.option.llm_model = model
         config.option.llm_reasoning_effort = effort
+    if provider == "codebuddy":
+        try:
+            config.option.llm_model = codebuddy_settings(config.getoption("llm_model"))
+        except ValueError as error:
+            raise pytest.UsageError(str(error)) from error
     if provider == "local":
         if not config.getoption("llm_model"):
             raise pytest.UsageError("Local LLM tests require --llm-model")
@@ -96,6 +136,20 @@ def pytest_configure(config: pytest.Config) -> None:
             local_service_address(config.getoption("llm_base_url"))
         except EnvironmentCheckError as error:
             raise pytest.UsageError(str(error)) from error
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    """Refuse unwired CodeBuddy scenarios before a live test calls a model."""
+    if item.config.getoption("llm_provider") != "codebuddy":
+        return
+    if item.get_closest_marker("live_llm") is None:
+        return
+    unsupported = unsupported_codebuddy_selection([item])
+    if unsupported:
+        raise pytest.UsageError(
+            "CodeBuddy supports only wired scenarios; unsupported selection: "
+            + ", ".join(unsupported)
+        )
 
 
 def pytest_collection_modifyitems(
@@ -118,8 +172,16 @@ def pytest_report_header(config: pytest.Config) -> str:
             f"model={config.getoption('llm_model')}, "
             f"reasoning_effort={config.getoption('llm_reasoning_effort')}"
         )
+    if provider == "codebuddy":
+        return (
+            "LLM tests: codebuddy (explicit opt-in); "
+            f"model={config.getoption('llm_model')}"
+        )
     return (
         f"LLM tests: {provider} (explicit opt-in)"
         if provider
-        else "LLM tests excluded; use scripts/check-llm.sh codex|local"
+        else (
+            "LLM tests excluded; use scripts/check-llm.sh codex|local or "
+            "scripts/check-llm-codebuddy.sh for codebuddy"
+        )
     )

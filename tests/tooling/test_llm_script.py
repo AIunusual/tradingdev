@@ -58,6 +58,10 @@ def _script_environment(tmp_path: Path) -> dict[str, str]:
     shutil.copy2(
         _REPOSITORY / "scripts/check-llm.sh", tmp_path / "scripts/check-llm.sh"
     )
+    shutil.copy2(
+        _REPOSITORY / "scripts/check-llm-codebuddy.sh",
+        tmp_path / "scripts/check-llm-codebuddy.sh",
+    )
     shutil.copy2(_REPOSITORY / "tests/llm_plugin.py", tmp_path / "conftest.py")
     (tmp_path / "tooling").mkdir()
     (tmp_path / "tooling/__init__.py").touch()
@@ -503,3 +507,23 @@ def test_live_launcher_preserves_unverified_cleanup_exit_status(
     assert result.returncode == 86
     assert '"code": "process_cleanup_unverified"' in result.stderr
     assert not (script_workspace / "cleanup.ran").exists()
+
+
+@pytest.mark.parametrize("override", ("--llm-provider codex", "--llm-provider=codex"))
+def test_codebuddy_launcher_rejects_provider_override(
+    script_workspace: Path, override: str
+) -> None:
+    environment = _script_environment(script_workspace)
+    result = run_captured(
+        [
+            "bash",
+            "scripts/check-llm-codebuddy.sh",
+            *override.split(" "),
+        ],
+        cwd=script_workspace,
+        env=environment,
+        timeout=20,
+    )
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "already selects the codebuddy provider" in result.stderr
+    assert not (script_workspace / "environment.ran").exists()

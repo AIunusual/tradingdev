@@ -6,8 +6,10 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from tooling.llm_check import CODEBUDDY_SCENARIOS, unsupported_codebuddy_selection
 
 _SUITE = """\
 from pathlib import Path
@@ -20,9 +22,9 @@ def test_offline():
 
 
 @pytest.mark.live_llm
-def test_model(pytestconfig):
+def test_natural_request_recovers_saved_report_version(pytestconfig):
     provider = pytestconfig.getoption("llm_provider")
-    assert provider in {"codex", "local"}
+    assert provider in {"codex", "local", "codebuddy"}
     Path("model.ran").write_text(provider, encoding="utf-8")
     Path("model_name.ran").write_text(
         repr(pytestconfig.getoption("llm_model")), encoding="utf-8")
@@ -34,13 +36,19 @@ def test_model(pytestconfig):
 
 
 def _run_selection(
-    root: Path, *arguments: str, overrides: dict[str, str] | None = None
+    root: Path,
+    *arguments: str,
+    overrides: dict[str, str] | None = None,
+    live_name: str = "test_natural_request_recovers_saved_report_version",
 ) -> subprocess.CompletedProcess[str]:
     (root / "pytest.ini").write_text(
         "[pytest]\nmarkers =\n    live_llm: explicit model test\n",
         encoding="utf-8",
     )
-    (root / "test_selection.py").write_text(_SUITE, encoding="utf-8")
+    suite = _SUITE.replace(
+        "test_natural_request_recovers_saved_report_version", live_name
+    )
+    (root / "test_selection.py").write_text(suite, encoding="utf-8")
     environment = {
         **os.environ,
         "PYTHONPATH": str(Path(__file__).resolve().parents[2]),
@@ -49,7 +57,11 @@ def _run_selection(
         "PYTEST_PLUGINS": "",
         "PYTHONDONTWRITEBYTECODE": "1",
     }
-    for key in ("TRADINGDEV_LLM_MODEL", "TRADINGDEV_LLM_REASONING_EFFORT"):
+    for key in (
+        "TRADINGDEV_LLM_MODEL",
+        "TRADINGDEV_LLM_REASONING_EFFORT",
+        "TRADINGDEV_CODEBUDDY_MODEL",
+    ):
         environment.pop(key, None)
     environment.update(overrides or {})
     return subprocess.run(  # noqa: S603
@@ -85,7 +97,11 @@ def test_default_run_deselects_live_models_without_skipping(tmp_path: Path) -> N
 
 @pytest.mark.parametrize(
     ("provider", "options"),
-    [("codex", []), ("local", ["--llm-model", "fixture-model"])],
+    [
+        ("codex", []),
+        ("local", ["--llm-model", "fixture-model"]),
+        ("codebuddy", []),
+    ],
 )
 def test_explicit_provider_includes_live_tests(
     tmp_path: Path, provider: str, options: list[str]
@@ -101,6 +117,44 @@ def test_explicit_provider_includes_live_tests(
     )
     if provider == "codex":
         assert (tmp_path / "model_name.ran").read_text() == "'gpt-6.1-sol'"
+    if provider == "codebuddy":
+        assert (tmp_path / "model_name.ran").read_text() == "'default-model'"
+
+
+def test_codebuddy_default_model_is_isolated_from_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_MODEL", "fast-model")
+
+    result = _run_selection(tmp_path, "--llm-provider", "codebuddy")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "model_name.ran").read_text(encoding="utf-8") == (
+        "'default-model'"
+    )
+
+
+def test_excluded_header_points_each_provider_to_its_script(tmp_path: Path) -> None:
+    result = _run_selection(tmp_path, "-vv")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "LLM tests excluded; use scripts/check-llm.sh codex|local" in result.stdout
+    assert "scripts/check-llm-codebuddy.sh" in result.stdout
+
+
+def test_direct_codebuddy_pytest_rejects_unwired_scenario(tmp_path: Path) -> None:
+    result = _run_selection(
+        tmp_path,
+        "--llm-provider",
+        "codebuddy",
+        live_name="test_llm_authors_backtests_and_queries_results",
+    )
+
+    assert result.returncode == pytest.ExitCode.TESTS_FAILED, (
+        result.stdout + result.stderr
+    )
+    assert "CodeBuddy supports only wired scenarios" in result.stdout + result.stderr
+    assert not (tmp_path / "model.ran").exists()
 
 
 @pytest.mark.parametrize(
@@ -371,3 +425,158 @@ def test_invalid_codex_settings_fail_before_tests(
     assert result.returncode == pytest.ExitCode.USAGE_ERROR
     assert not (tmp_path / "offline.ran").exists()
     assert not (tmp_path / "model.ran").exists()
+
+
+def test_codebuddy_guard_accepts_wired_scenarios() -> None:
+    supported = [
+        SimpleNamespace(nodeid=f"tests/e2e/scenario.py::{name}", originalname=name)
+        for name in CODEBUDDY_SCENARIOS
+    ]
+    other = SimpleNamespace(
+        nodeid="tests/e2e/test_llm_workflows.py::test_workflows",
+        originalname="test_workflows",
+    )
+
+    assert unsupported_codebuddy_selection(supported) == []
+    assert unsupported_codebuddy_selection([*supported, other]) == [other.nodeid]
+
+
+def test_codebuddy_guard_accepts_cleanup_scenario() -> None:
+    cleanup = SimpleNamespace(
+        nodeid=(
+            "tests/e2e/test_llm_cleanup.py::"
+            "test_llm_previews_then_cleans_only_authorized_drafts"
+        ),
+        originalname="test_llm_previews_then_cleans_only_authorized_drafts",
+    )
+
+    assert unsupported_codebuddy_selection([cleanup]) == []
+
+
+def test_codebuddy_guard_accepts_only_wired_http_case() -> None:
+    wired = SimpleNamespace(
+        nodeid=(
+            "tests/e2e/test_llm_http_delivery.py::"
+            "test_remote_http_reading_and_followup[report-True]"
+        ),
+        originalname="test_remote_http_reading_and_followup",
+    )
+    other = SimpleNamespace(
+        nodeid=(
+            "tests/e2e/test_llm_http_delivery.py::"
+            "test_remote_http_reading_and_followup[confirmation-True]"
+        ),
+        originalname="test_remote_http_reading_and_followup",
+    )
+
+    assert unsupported_codebuddy_selection([wired]) == []
+    assert unsupported_codebuddy_selection([other]) == [other.nodeid]
+
+
+def test_codebuddy_guard_accepts_only_wired_sma_case() -> None:
+    wired = SimpleNamespace(
+        nodeid=(
+            "tests/e2e/test_llm_workflows.py::"
+            "test_llm_authors_backtests_and_queries_results[sma]"
+        ),
+        originalname="test_llm_authors_backtests_and_queries_results",
+    )
+    other = SimpleNamespace(
+        nodeid=(
+            "tests/e2e/test_llm_workflows.py::"
+            "test_llm_authors_backtests_and_queries_results[momentum]"
+        ),
+        originalname="test_llm_authors_backtests_and_queries_results",
+    )
+
+    assert unsupported_codebuddy_selection([wired]) == []
+    assert unsupported_codebuddy_selection([other]) == [other.nodeid]
+
+
+def test_codebuddy_guard_accepts_only_wired_novice_case() -> None:
+    wired = SimpleNamespace(
+        nodeid=(
+            "tests/e2e/test_llm_novice_intake.py::"
+            "test_novice_missing_input_asks_before_work[strategy_idea]"
+        ),
+        originalname="test_novice_missing_input_asks_before_work",
+    )
+    other = SimpleNamespace(
+        nodeid=(
+            "tests/e2e/test_llm_novice_intake.py::"
+            "test_novice_missing_input_asks_before_work[instrument]"
+        ),
+        originalname="test_novice_missing_input_asks_before_work",
+    )
+
+    assert unsupported_codebuddy_selection([wired]) == []
+    assert unsupported_codebuddy_selection([other]) == [other.nodeid]
+
+
+def test_codebuddy_explicit_model_reaches_selected_tests(tmp_path: Path) -> None:
+    result = _run_selection(
+        tmp_path, "--llm-provider=codebuddy", "--llm-model=fast-model"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "model.ran").read_text(encoding="utf-8") == "codebuddy"
+    assert (tmp_path / "model_name.ran").read_text(encoding="utf-8") == "'fast-model'"
+
+
+@pytest.mark.parametrize(
+    "option",
+    ["--llm-temperature=0.7", "--llm-reasoning-effort=high"],
+    ids=["temperature", "reasoning-effort"],
+)
+def test_codebuddy_rejects_unsupported_sampling_options(
+    tmp_path: Path, option: str
+) -> None:
+    result = _run_selection(tmp_path, "--llm-provider=codebuddy", option)
+    assert result.returncode == pytest.ExitCode.USAGE_ERROR
+    assert "not supported by --llm-provider codebuddy" in result.stderr
+    assert not (tmp_path / "offline.ran").exists()
+    assert not (tmp_path / "model.ran").exists()
+
+
+def _run_codebuddy_script(*arguments: str) -> subprocess.CompletedProcess[str]:
+    root = Path(__file__).resolve().parents[2]
+    return subprocess.run(  # noqa: S603
+        ["/bin/bash", str(root / "scripts/check-llm-codebuddy.sh"), *arguments],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+
+
+def test_codebuddy_script_rejects_redundant_provider_argument() -> None:
+    result = _run_codebuddy_script("codebuddy")
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "already selects" in result.stderr
+    assert "file or directory not found" not in result.stderr
+
+
+def test_codebuddy_script_forwards_model_selection_and_timeout() -> None:
+    result = _run_codebuddy_script(
+        "--collect-only",
+        "-q",
+        "--llm-model",
+        "fixture-model",
+        "--llm-timeout",
+        "7",
+        "-k",
+        CODEBUDDY_SCENARIOS[0],
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "model=fixture-model" in result.stdout
+    assert "1/76 tests collected" in result.stdout
+
+
+def test_codebuddy_script_forwards_invalid_timeout_to_argparse() -> None:
+    result = _run_codebuddy_script("--collect-only", "--llm-timeout", "not-a-number")
+
+    assert result.returncode == pytest.ExitCode.USAGE_ERROR
+    assert "argument --llm-timeout" in result.stderr
+    assert "invalid float value" in result.stderr
