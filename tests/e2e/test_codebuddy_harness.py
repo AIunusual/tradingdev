@@ -478,3 +478,70 @@ def test_workflow_uses_codebuddy_harness(
     assert observed["timeout_seconds"] == 1800
     assert "reasoning_effort" not in observed
     assert [call.name for call in calls] == ["get_run_metrics"]
+
+
+def test_novice_intake_uses_codebuddy_harness(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.e2e import test_llm_novice_intake as intake
+
+    observed: dict[str, Any] = {}
+    user = SimpleNamespace(turns=[], read_only_tools=set())
+
+    async def fake_run(root: Any, prompt: str, **kwargs: Any) -> list[ToolCall]:
+        observed.update(root=root, prompt=prompt, **kwargs)
+        return [ToolCall("list_strategies", {}, {"success": True})]
+
+    class FakeSession:
+        async def list_tools(self) -> Any:
+            return SimpleNamespace(
+                tools=[
+                    SimpleNamespace(
+                        name="list_strategies",
+                        annotations=SimpleNamespace(read_only_hint=True),
+                    ),
+                    SimpleNamespace(
+                        name="save_strategy",
+                        annotations=SimpleNamespace(read_only_hint=False),
+                    ),
+                ]
+            )
+
+    @asynccontextmanager
+    async def connect() -> Any:
+        session = SimpleNamespace(list_tools=FakeSession().list_tools)
+        yield SimpleNamespace(session=session)
+
+    monkeypatch.setattr(intake, "run_codebuddy", fake_run)
+    options = {
+        "llm_provider": "codebuddy",
+        "llm_model": "default-model",
+        "llm_timeout": 1800,
+        "llm_reasoning_effort": None,
+        "llm_base_url": "http://localhost:11434/v1",
+        "llm_temperature": 0.2,
+    }
+    config = SimpleNamespace(getoption=options.__getitem__)
+
+    def on_tool_call(call: ToolCall) -> None:
+        pass
+
+    calls = intake._run(
+        config,  # type: ignore[arg-type]
+        SimpleNamespace(root="/workspace", connect=connect),  # type: ignore[arg-type]
+        "我想回測 BTC/USDT",
+        user,  # type: ignore[arg-type]
+        on_tool_call=on_tool_call,
+    )
+
+    assert observed["root"] == "/workspace"
+    assert observed["prompt"] == "我想回測 BTC/USDT"
+    assert observed["user_reply"] is user
+    assert observed["on_tool_call"] is on_tool_call
+    assert observed["model"] == "default-model"
+    assert observed["timeout_seconds"] == 1800
+    assert observed["tool_names"] == ["list_strategies", "save_strategy"]
+    assert "reasoning_effort" not in observed
+    assert "temperature" not in observed
+    assert user.read_only_tools == {"list_strategies"}
+    assert [call.name for call in calls] == ["list_strategies"]

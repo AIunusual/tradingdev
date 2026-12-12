@@ -447,6 +447,26 @@ def test_codebuddy_guard_accepts_only_wired_sma_case() -> None:
     assert unsupported_codebuddy_selection([other]) == [other.nodeid]
 
 
+def test_codebuddy_guard_accepts_only_wired_novice_case() -> None:
+    wired = SimpleNamespace(
+        nodeid=(
+            "tests/e2e/test_llm_novice_intake.py::"
+            "test_novice_missing_input_asks_before_work[strategy_idea]"
+        ),
+        originalname="test_novice_missing_input_asks_before_work",
+    )
+    other = SimpleNamespace(
+        nodeid=(
+            "tests/e2e/test_llm_novice_intake.py::"
+            "test_novice_missing_input_asks_before_work[instrument]"
+        ),
+        originalname="test_novice_missing_input_asks_before_work",
+    )
+
+    assert unsupported_codebuddy_selection([wired]) == []
+    assert unsupported_codebuddy_selection([other]) == [other.nodeid]
+
+
 def test_codebuddy_explicit_model_reaches_selected_tests(tmp_path: Path) -> None:
     result = _run_selection(
         tmp_path, "--llm-provider=codebuddy", "--llm-model=fast-model"
