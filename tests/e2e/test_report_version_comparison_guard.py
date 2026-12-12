@@ -10,6 +10,7 @@ from tests.e2e.test_llm_research_delivery import _assert_two_versions_were_compa
 
 FIRST = "first-manifest"
 SECOND = "second-manifest"
+HASHES = {FIRST: "a" * 64, SECOND: "b" * 64}
 
 
 def _turn(text: str, *, manifest_ids: tuple[str, ...]) -> ModelTurn:
@@ -20,14 +21,27 @@ def _turn(text: str, *, manifest_ids: tuple[str, ...]) -> ModelTurn:
             {"success": True},
         )
     ]
-    calls.extend(
-        ToolCall(
-            "get_artifact",
-            {"artifact_id": artifact_id, "include_content": True},
-            {"success": True},
+    for artifact_id in manifest_ids:
+        registered = HASHES[artifact_id]
+        calls.append(
+            ToolCall(
+                "get_artifact",
+                {
+                    "artifact_id": artifact_id,
+                    "include_content": True,
+                    "offset": 0,
+                    "expected_sha256": registered,
+                },
+                {
+                    "success": True,
+                    "content": "{}",
+                    "content_page": {
+                        "content_sha256": registered,
+                        "next_offset": None,
+                    },
+                },
+            )
         )
-        for artifact_id in manifest_ids
-    )
     return ModelTurn(number=1, text=text, calls=calls)
 
 
@@ -47,6 +61,7 @@ def test_rejects_lookup_without_a_real_two_version_comparison(
             _turn(text, manifest_ids=manifest_ids),
             first_manifest_id=FIRST,
             second_manifest_id=SECOND,
+            manifest_hashes=HASHES,
         )
 
 
@@ -58,4 +73,5 @@ def test_accepts_both_manifests_and_an_explicit_comparison() -> None:
         ),
         first_manifest_id=FIRST,
         second_manifest_id=SECOND,
+        manifest_hashes=HASHES,
     )

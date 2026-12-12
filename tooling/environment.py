@@ -183,7 +183,7 @@ def resolve_codebuddy_binary() -> str:
             raise EnvironmentCheckError(
                 f"TRADINGDEV_CODEBUDDY_BIN does not exist: {binary}"
             )
-        return str(binary)
+        return str(binary.resolve())
     found = shutil.which("codebuddy")
     if found:
         return found

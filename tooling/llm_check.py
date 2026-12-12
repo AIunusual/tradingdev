@@ -144,7 +144,7 @@ def main() -> int:
                 for option in ("numprocesses", "tx", "looponfail")
             ):
                 raise pytest.UsageError(
-                    "LLM entry scripts require serial execution; remove parallel "
+                    "LLM entry script requires serial execution; remove parallel "
                     "and loop-on-failure options. "
                     "Live-test prerequisites run in this process."
                 )

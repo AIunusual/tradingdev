@@ -131,8 +131,11 @@ def test_environment_drops_workbuddy_desktop_overrides(
 def test_command_keeps_the_session_isolated(tmp_path: Path) -> None:
     config = tmp_path / "mcp.json"
 
-    command = codebuddy_harness.codebuddy_command(tmp_path, "default-model", config)
+    command = codebuddy_harness.codebuddy_command(
+        tmp_path, "default-model", config, binary="/fixture/codebuddy"
+    )
 
+    assert command[0] == "/fixture/codebuddy"
     assert "--print" in command
     assert "--output-format" in command and "stream-json" in command
     assert "--input-format" in command and "stream-json" in command
@@ -141,6 +144,39 @@ def test_command_keeps_the_session_isolated(tmp_path: Path) -> None:
     assert str(config) in command
     assert "--no-session-persistence" in command
     assert any(item.startswith("WaitForMcpServers") for item in command)
+
+
+def test_command_uses_injected_binary_without_cli_discovery(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def fail() -> str:
+        raise AssertionError("offline command construction must not discover a CLI")
+
+    monkeypatch.setattr(codebuddy_harness, "resolve_codebuddy_binary", fail)
+    command = codebuddy_harness.codebuddy_command(
+        tmp_path,
+        "default-model",
+        tmp_path / "mcp.json",
+        binary="/fixture/codebuddy",
+    )
+
+    assert command[0] == "/fixture/codebuddy"
+
+
+def test_command_appends_mcp_instructions(tmp_path: Path) -> None:
+    from tradingdev.mcp.prompts import SERVER_INSTRUCTIONS
+
+    command = codebuddy_harness.codebuddy_command(
+        tmp_path,
+        "default-model",
+        tmp_path / "mcp.json",
+        binary="/fixture/codebuddy",
+        instructions=SERVER_INSTRUCTIONS,
+    )
+
+    assert "--append-system-prompt" in command
+    assert command[command.index("--append-system-prompt") + 1] == SERVER_INSTRUCTIONS
+    assert "Establish research choices" in SERVER_INSTRUCTIONS
 
 
 def test_http_mcp_config_uses_the_explicit_type(tmp_path: Path) -> None:
@@ -547,9 +583,11 @@ def test_novice_intake_uses_codebuddy_harness(
     assert [call.name for call in calls] == ["list_strategies"]
 
 
-def test_novice_missing_strategy_prompt_defers_work_until_clarified() -> None:
+def test_novice_missing_strategy_prompt_stays_natural() -> None:
     from tests.e2e.novice_intake import MISSING_REQUESTS
 
     prompt = MISSING_REQUESTS["strategy_idea"]
 
-    assert "你先問清楚再開始處理" in prompt
+    assert "BTC/USDT" in prompt
+    assert "策略想法" not in prompt
+    assert "先問" not in prompt

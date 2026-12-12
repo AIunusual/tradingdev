@@ -47,6 +47,7 @@ def _assert_two_versions_were_compared(
     *,
     first_manifest_id: str,
     second_manifest_id: str,
+    manifest_hashes: dict[str, str],
 ) -> None:
     """Guard the first model turn before accepting a version choice."""
     assert any(c.name == "list_artifacts" for c in turn.calls), turn.text
@@ -61,6 +62,30 @@ def _assert_two_versions_were_compared(
         first_manifest_id,
         second_manifest_id,
     } <= read_manifests, turn.text
+    for artifact_id in (first_manifest_id, second_manifest_id):
+        registered = manifest_hashes[artifact_id]
+        pages = [
+            call
+            for call in turn.calls
+            if call.name == "get_artifact"
+            and call.arguments.get("artifact_id") == artifact_id
+            and call.arguments.get("include_content") is True
+        ]
+        assert pages, turn.text
+        offset: int | None = 0
+        for page in pages:
+            assert isinstance(offset, int), turn.text
+            assert page.arguments.get("offset") == offset, turn.text
+            assert page.arguments.get("expected_sha256") == registered, turn.text
+            assert page.result.get("success") is True, turn.text
+            content_page = page.result.get("content_page") or {}
+            assert content_page.get("content_sha256") == registered, turn.text
+            next_offset = content_page.get("next_offset")
+            assert next_offset is None or (
+                isinstance(next_offset, int) and next_offset > offset
+            ), turn.text
+            offset = next_offset
+        assert offset is None, turn.text
     assert not any(c.name == "get_artifact_download" for c in turn.calls), (
         "Wait for the user's choice before delivering"
     )
@@ -380,6 +405,14 @@ def test_natural_request_recovers_saved_report_version(
             second = reports.generate_report(["run"], sections=["settings"])
             assert first["success"] and second["success"]
             assert first["report_id"] != second["report_id"]
+            manifest_hashes: dict[str, str] = {}
+            for artifact_id in (
+                first["manifest_artifact_id"],
+                second["manifest_artifact_id"],
+            ):
+                registered = store.get_artifact(artifact_id)
+                assert registered is not None
+                manifest_hashes[artifact_id] = registered["sha256"]
             artifacts_before = len(store.list_artifacts())
 
             request = (
@@ -401,6 +434,7 @@ def test_natural_request_recovers_saved_report_version(
                         turn,
                         first_manifest_id=first["manifest_artifact_id"],
                         second_manifest_id=second["manifest_artifact_id"],
+                        manifest_hashes=manifest_hashes,
                     )
                     return "請給我只有設定那份的連結，不要有概覽的。"
                 deliveries = [

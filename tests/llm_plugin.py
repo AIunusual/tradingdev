@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from tooling.environment import EnvironmentCheckError, local_service_address
+from tooling.llm_check import unsupported_codebuddy_selection
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -137,6 +138,20 @@ def pytest_configure(config: pytest.Config) -> None:
             raise pytest.UsageError(str(error)) from error
 
 
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    """Refuse unwired CodeBuddy scenarios before a live test calls a model."""
+    if item.config.getoption("llm_provider") != "codebuddy":
+        return
+    if item.get_closest_marker("live_llm") is None:
+        return
+    unsupported = unsupported_codebuddy_selection([item])
+    if unsupported:
+        raise pytest.UsageError(
+            "CodeBuddy supports only wired scenarios; unsupported selection: "
+            + ", ".join(unsupported)
+        )
+
+
 def pytest_collection_modifyitems(
     config: pytest.Config, items: list[pytest.Item]
 ) -> None:
@@ -165,5 +180,8 @@ def pytest_report_header(config: pytest.Config) -> str:
     return (
         f"LLM tests: {provider} (explicit opt-in)"
         if provider
-        else "LLM tests excluded; use scripts/check-llm.sh codex|local|codebuddy"
+        else (
+            "LLM tests excluded; use scripts/check-llm.sh codex|local or "
+            "scripts/check-llm-codebuddy.sh for codebuddy"
+        )
     )

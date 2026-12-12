@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from html import unescape
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
@@ -25,12 +26,13 @@ class ModelTurn:
 UserReply = Callable[[ModelTurn], Awaitable[str | None]]
 
 _HTTP_URL = re.compile(r"https?://[^\s<>\"')\]）】。；，！？、]+", re.IGNORECASE)
+_HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _TRAILING_PUNCTUATION = ".,;:!?"
 _URL_DECORATION = "*_`~"
 
 
 def delivered_http_links(text: str) -> list[str]:
-    """Collect openable HTTP(S) links from a reply in reply order."""
+    """Collect visible HTTP(S) links from a reply in reply order."""
     links: list[str] = []
     for block in MarkdownIt("commonmark").parse(text):
         for token in block.children or []:
@@ -39,10 +41,13 @@ def delivered_http_links(text: str) -> list[str]:
             href = str(token.attrGet("href"))
             if urlsplit(href).scheme in {"http", "https"}:
                 links.append(href)
-    for match in _HTTP_URL.finditer(text):
+    decoded_links = {unescape(link) for link in links}
+    visible = _HTML_COMMENT.sub(" ", text)
+    for match in _HTTP_URL.finditer(visible):
         candidate = match.group(0).rstrip(_TRAILING_PUNCTUATION).strip(_URL_DECORATION)
-        if candidate not in links:
-            links.append(candidate)
+        if candidate in links or unescape(candidate) in decoded_links:
+            continue
+        links.append(candidate)
     return links
 
 

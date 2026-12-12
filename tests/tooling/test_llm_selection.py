@@ -22,7 +22,7 @@ def test_offline():
 
 
 @pytest.mark.live_llm
-def test_model(pytestconfig):
+def test_natural_request_recovers_saved_report_version(pytestconfig):
     provider = pytestconfig.getoption("llm_provider")
     assert provider in {"codex", "local", "codebuddy"}
     Path("model.ran").write_text(provider, encoding="utf-8")
@@ -36,13 +36,19 @@ def test_model(pytestconfig):
 
 
 def _run_selection(
-    root: Path, *arguments: str, overrides: dict[str, str] | None = None
+    root: Path,
+    *arguments: str,
+    overrides: dict[str, str] | None = None,
+    live_name: str = "test_natural_request_recovers_saved_report_version",
 ) -> subprocess.CompletedProcess[str]:
     (root / "pytest.ini").write_text(
         "[pytest]\nmarkers =\n    live_llm: explicit model test\n",
         encoding="utf-8",
     )
-    (root / "test_selection.py").write_text(_SUITE, encoding="utf-8")
+    suite = _SUITE.replace(
+        "test_natural_request_recovers_saved_report_version", live_name
+    )
+    (root / "test_selection.py").write_text(suite, encoding="utf-8")
     environment = {
         **os.environ,
         "PYTHONPATH": str(Path(__file__).resolve().parents[2]),
@@ -51,7 +57,11 @@ def _run_selection(
         "PYTEST_PLUGINS": "",
         "PYTHONDONTWRITEBYTECODE": "1",
     }
-    for key in ("TRADINGDEV_LLM_MODEL", "TRADINGDEV_LLM_REASONING_EFFORT"):
+    for key in (
+        "TRADINGDEV_LLM_MODEL",
+        "TRADINGDEV_LLM_REASONING_EFFORT",
+        "TRADINGDEV_CODEBUDDY_MODEL",
+    ):
         environment.pop(key, None)
     environment.update(overrides or {})
     return subprocess.run(  # noqa: S603
@@ -109,6 +119,42 @@ def test_explicit_provider_includes_live_tests(
         assert (tmp_path / "model_name.ran").read_text() == "'gpt-6.1-sol'"
     if provider == "codebuddy":
         assert (tmp_path / "model_name.ran").read_text() == "'default-model'"
+
+
+def test_codebuddy_default_model_is_isolated_from_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_MODEL", "fast-model")
+
+    result = _run_selection(tmp_path, "--llm-provider", "codebuddy")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "model_name.ran").read_text(encoding="utf-8") == (
+        "'default-model'"
+    )
+
+
+def test_excluded_header_points_each_provider_to_its_script(tmp_path: Path) -> None:
+    result = _run_selection(tmp_path, "-vv")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "LLM tests excluded; use scripts/check-llm.sh codex|local" in result.stdout
+    assert "scripts/check-llm-codebuddy.sh" in result.stdout
+
+
+def test_direct_codebuddy_pytest_rejects_unwired_scenario(tmp_path: Path) -> None:
+    result = _run_selection(
+        tmp_path,
+        "--llm-provider",
+        "codebuddy",
+        live_name="test_llm_authors_backtests_and_queries_results",
+    )
+
+    assert result.returncode == pytest.ExitCode.TESTS_FAILED, (
+        result.stdout + result.stderr
+    )
+    assert "CodeBuddy supports only wired scenarios" in result.stdout + result.stderr
+    assert not (tmp_path / "model.ran").exists()
 
 
 @pytest.mark.parametrize(

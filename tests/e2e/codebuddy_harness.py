@@ -15,6 +15,7 @@ from tooling.process_guard import process_descendants, process_identity, termina
 
 from tests.e2e.codex_harness import LIFECYCLE_TOOLS, runtime_environment
 from tests.e2e.llm_client import ToolCall, tool_payload
+from tradingdev.mcp.prompts import SERVER_INSTRUCTIONS
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -63,15 +64,28 @@ def mcp_config(mcp_url: str | None = None, root: Path | None = None) -> dict[str
     return {"mcpServers": {"tradingdev": server}}
 
 
-def codebuddy_command(root: Path, model: str, config: Path) -> list[str]:
-    """Build the bounded, non-persistent headless CLI invocation."""
+def codebuddy_command(
+    root: Path,
+    model: str,
+    config: Path,
+    *,
+    binary: str | None = None,
+    instructions: str | None = None,
+) -> list[str]:
+    """Build the bounded, non-persistent headless CLI invocation.
+
+    The CLI does not forward MCP initialization instructions to the model by
+    itself, so the caller supplies the server's own instructions explicitly.
+    Offline tests inject a binary instead of requiring an installed CLI.
+    """
     del root
     return [
-        resolve_codebuddy_binary(),
+        binary or resolve_codebuddy_binary(),
         "-p",
         "--print",
         "--model",
         model,
+        *(["--append-system-prompt", instructions] if instructions else []),
         "--output-format",
         "stream-json",
         "--input-format",
@@ -195,7 +209,13 @@ async def run_codebuddy(
         ) as event_log,
     ):
         process = await asyncio.create_subprocess_exec(
-            *codebuddy_command(root, selected_model, config_path),
+            *codebuddy_command(
+                root,
+                selected_model,
+                config_path,
+                binary=resolve_codebuddy_binary(),
+                instructions=SERVER_INSTRUCTIONS,
+            ),
             cwd=root,
             env=codebuddy_environment(),
             stdin=asyncio.subprocess.PIPE,

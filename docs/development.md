@@ -582,8 +582,10 @@ uv run --locked --extra dashboard streamlit run research/mae_analysis.py
 Codex 需要已登入的 CLI 與所選模型存取權；Local 需要已啟動且支援工具呼叫的本機
 服務，預設 `http://localhost:11434/v1`，以 `--llm-base-url` 指定其他 loopback 位址。
 CodeBuddy 使用已登入的 CodeBuddy Code CLI（`codebuddy /login`，國際版 `.ai` 帳號）。
-`check-llm-codebuddy.sh` 已固定 `codebuddy` provider，不要再傳 `codebuddy` 位置參數；
-它預設 model `default-model`、timeout 1800 秒，並選取
+`check-llm-codebuddy.sh` 已固定 `codebuddy` provider，不要再傳 `codebuddy` 位置參數，
+也不要用 `--llm-provider`（含 `--llm-provider=...`）覆寫；兩種寫法都會以結束碼 2 拒絕。
+直接使用 pytest 並指定 `--llm-provider codebuddy` 時，provider 選項同樣會在呼叫模型前
+拒絕未接通的參數化情境。腳本預設 model `default-model`、timeout 1800 秒，並選取
 `test_natural_request_recovers_saved_report_version`。`CODEBUDDY_MODEL`、
 `CODEBUDDY_TIMEOUT`、`CODEBUDDY_SELECTION` 或後傳的選項可覆寫預設，例如：
 
@@ -627,9 +629,11 @@ CodeBuddy 入口在選定情境後，以隔離 workspace 執行一次最小的 `
 回覆探測確認登入；這個探測會呼叫一次模型，不使用其他情境的額度設定。啟動 CLI 前
 移除 WorkBuddy desktop 注入的 `CODEBUDDY_*` 覆蓋，避免已登入帳號被誤判為未登入。
 CLI 以 `--print`、`stream-json` 輸入／輸出、`--strict-mcp-config` 與隔離 MCP 設定執行，
-並停用 session persistence；結束時由程序防護清理 CLI 及其子程序。
+並停用 session persistence；MCP 初始化指引會以 `--append-system-prompt` 明確附加，
+因為 CLI 不會自行把指引轉送給模型。結束時程序防護清理已觀察到的 CLI 及其子程序；
+若 CLI 在快照後才建立子程序且未自行回收，該子程序不在可驗證範圍內。
 CLI 沒有已驗證的 MCP 工具白名單，harness 在事件中拒絕非允許的 MCP 工具；此檢查
-發生在 CLI 內部呼叫之後，所以只能讓情境失敗，不能阻止該次工具副作用。
+與工具次數上限都發生在 CLI 內部呼叫之後，所以只能讓情境失敗，不能阻止該次工具副作用。
 
 此處指定的是受測模型。驗證某個模型的相容性時，明確指定該模型與推理強度；
 其他模型的結果不能代替。此測試不執行程式碼審查或 PR 文件一致性審查。
