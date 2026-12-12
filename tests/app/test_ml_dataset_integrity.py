@@ -42,7 +42,7 @@ def test_rebuild_preserves_old_dataset_and_evaluation(
     tmp_path: Path,
     sample_ohlcv_df: pd.DataFrame,
 ) -> None:
-    workspace, source = _seed(tmp_path, sample_ohlcv_df)
+    workspace, _published = _seed(tmp_path, sample_ohlcv_df)
     service = MLService(workspace)
     first = _build(service)
     old_path = workspace.ml_datasets / first["dataset_id"] / "dataset.parquet"
@@ -53,7 +53,9 @@ def test_rebuild_preserves_old_dataset_and_evaluation(
     )
     changed = sample_ohlcv_df.copy()
     changed["close"] *= np.linspace(1.0, 1.2, len(changed))
-    changed.to_parquet(source, index=False)
+    # A later successful query is the supported way to change market input;
+    # rewriting a published generation in place is rejected as a mismatch.
+    seed_market_cache(workspace.processed_data, changed)
     second = _build(service)
     assert second["dataset_id"] != first["dataset_id"]
     assert old_path.read_bytes() == original

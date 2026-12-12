@@ -14,6 +14,7 @@ from tests.data_cache import cached_market_path, seed_market_cache
 
 from tradingdev.adapters.storage.filesystem import WorkspacePaths
 from tradingdev.app.ml_service import MLService
+from tradingdev.domain.data.cache import CacheContentError
 from tradingdev.domain.ml.registry import FeatureCacheStore
 
 if TYPE_CHECKING:
@@ -223,6 +224,12 @@ class TestStaleBars:
         )
         bars.to_parquet(path, index=False)
         assert path.stat().st_size == size_before
+        with pytest.raises(CacheContentError, match="no longer matches"):
+            _build(service)
+
+        # A later successful query is the supported way to change bars; the new
+        # generation keeps the row count and invalidates the feature cache.
+        seed_market_cache(workspace.processed_data, bars)
         result = _build(service)
         assert result["dataset"]["features_from_cache"] is False
         after = _rows(workspace, result)

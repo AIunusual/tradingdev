@@ -99,7 +99,7 @@ class TestBuildDataset:
     def test_requires_cached_market_data(self, tmp_path: Path) -> None:
         empty = WorkspacePaths(tmp_path / "empty")
         empty.ensure()
-        with pytest.raises(ValueError, match="ensure_data"):
+        with pytest.raises(ValueError, match="formal acquisition"):
             MLService(workspace=empty).build_dataset(
                 symbol="BTC/USDT",
                 timeframe="1h",

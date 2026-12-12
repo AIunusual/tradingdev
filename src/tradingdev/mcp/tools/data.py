@@ -53,8 +53,10 @@ def register(mcp: MCPServer, service: DataService) -> None:
         """List cached OHLCV identities: source, market, symbol, timeframe.
 
         Exact filters; sorted in that order. Reads receipts, excluding unidentified
-        legacy files. Follow next_offset; restart at 0 after changes (no snapshot).
-        inspect_dataset(config_path) reads custom roots, query bounds and observations.
+        legacy files and receipts published without a content fingerprint, which
+        cannot prove their bars. Follow next_offset; restart at 0 after changes
+        (no snapshot). inspect_dataset(config_path) reads custom roots, query
+        bounds and observations.
         """
         return service.list_available_data_page(
             symbol=symbol,

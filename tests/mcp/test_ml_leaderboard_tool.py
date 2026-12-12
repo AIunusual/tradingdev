@@ -413,7 +413,7 @@ def test_leaderboard_can_query_old_and_rebuilt_dataset_versions(
             source = cached_market_path(workspace.processed_data)
             frame = pd.read_parquet(source)
             frame["close"] *= np.linspace(1.0, 1.2, len(frame))
-            frame.to_parquet(source, index=False)
+            seed_market_cache(workspace.processed_data, frame)
         built = _dispatch(
             mcp,
             "build_dataset",

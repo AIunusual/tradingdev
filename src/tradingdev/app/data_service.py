@@ -25,7 +25,7 @@ from tradingdev.app.feature_data import FeatureData
 from tradingdev.app.market_sample import load_market_sample
 from tradingdev.app.pagination import paginate
 from tradingdev.domain.backtest.schemas import BacktestConfig
-from tradingdev.domain.data.cache import CacheReceipt, DataIdentity
+from tradingdev.domain.data.cache import CacheContentError, CacheReceipt, DataIdentity
 from tradingdev.domain.data.crawlers.registry import create_crawler, describe_sources
 from tradingdev.domain.data.loader import DataLoader
 from tradingdev.domain.data.processor import DataProcessor
@@ -256,7 +256,12 @@ class DataService:
         market_type: str = "futures/um",
         raw_config: dict[str, Any] | None = None,
     ) -> LoadedDataset:
-        """Read existing yearly files without fetching, replacing or deleting any."""
+        """Read existing yearly files without fetching, replacing or deleting any.
+
+        Each year's bars must still match the fingerprint its receipt published.
+        A missing fingerprint or a changed price fails this read with the reason
+        instead of downloading data or re-signing the file that is on disk.
+        """
         request = MarketDataRequest(
             symbol=symbol,
             timeframe=timeframe,
@@ -277,8 +282,16 @@ class DataService:
             lower, upper = self._year_bounds(request, year)
             if receipt is None or not receipt.covers(lower, upper):
                 raise ValueError(
-                    "no cached market query covers the requested interval; "
-                    "run ensure_data first"
+                    "no cached market query covers the requested interval; fetch "
+                    "it through formal acquisition with the same data configuration"
+                )
+            if not receipt.verifiable:
+                raise CacheContentError(
+                    "unverifiable",
+                    f"cached market data for {year} was published with receipt "
+                    f"version {receipt.version} and records no content fingerprint; "
+                    "re-fetch it through formal acquisition with the same data "
+                    "configuration",
                 )
             if not receipt.reusable(lower, upper):
                 raise ValueError(
@@ -286,16 +299,17 @@ class DataService:
                     "days after the requested interval ended; for recent intervals, "
                     "wait until that boundary before fetching again"
                 )
-            path = cache.processed_path(receipt)
+            frame, path = cache.load_verified(receipt)
             paths.append(path)
-            frames.append(self._loader.load_parquet(path))
+            frames.append(frame)
         frame = pd.concat(frames, ignore_index=True).sort_values("timestamp")
         frame = frame.loc[
             (frame["timestamp"] >= start) & (frame["timestamp"] <= end)
         ].reset_index(drop=True)
         if frame.empty:
             raise ValueError(
-                "no cached market data in the requested interval; run ensure_data first"
+                "no cached market data in the requested interval; fetch it through "
+                "formal acquisition with the same data configuration"
             )
         if frame["timestamp"].duplicated().any():
             raise ValueError("cached market data has duplicate timestamps")
@@ -380,11 +394,18 @@ class DataService:
     def list_available_data(
         self, raw_config: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
-        """Inventory identified cache receipts, reading no candle data."""
+        """Inventory identified cache receipts, reading no candle data.
+
+        Receipts published without a content fingerprint are preserved but not
+        listed: they cannot prove which bars they published, so they cannot
+        serve research and formal acquisition queries the provider again.
+        """
         directory = Path(self.data_config(raw_config or {}).processed_dir)
         grouped: dict[str, dict[str, Any]] = {}
         for path in sorted(directory.glob("cache-v2/*/[0-9][0-9][0-9][0-9].json")):
             receipt = CacheReceipt.model_validate_json(path.read_bytes())
+            if not receipt.verifiable:
+                continue
             identity = receipt.identity
             if identity.kind != "ohlcv" or path.parent.name != identity.key:
                 raise ValueError(f"Invalid market cache identity: {path}")

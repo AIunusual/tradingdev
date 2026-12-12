@@ -164,7 +164,7 @@ def test_legacy_flat_cache_is_preserved_but_never_advertised_as_identified(
     old.write_bytes(b"unknown source cache")
     assert service.list_available_data() == []
     assert not service.data_available("BTC/USDT", "1h", "2024-01-01", "2024-01-02")
-    with pytest.raises(ValueError, match="ensure_data"):
+    with pytest.raises(ValueError, match="formal acquisition"):
         service.load_cached(
             symbol="BTC/USDT",
             timeframe="1h",

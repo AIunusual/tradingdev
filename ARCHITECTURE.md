@@ -274,11 +274,13 @@ MCP 的 `ArtifactDownloads` 負責短效網址、公開路徑設定與 HTTP 回�
 ### 行情快取
 
 `app/data_manager.py` 協調年度查詢及更新，`domain/data/cache.py` 定義共用身分、
-成功查詢證據與重用政策，`adapters/storage/data_cache.py` 負責鎖、不可變版本與
-原子發布。DataService 的正式載入、只讀載入、可用性、檢查與取樣使用相同身分；
-不同來源、市場及原始代號不共用價格。保留舊版本讓讀取端不受更新影響，
-失敗只清除尚未發布的檔案。格式及限制見
-[Market Data Cache](docs/run_artifacts.md#market-data-cache)。
+成功查詢證據、已發布內容指紋與重用政策，`adapters/storage/data_cache.py` 負責鎖、
+不可變版本與原子發布。DataService 的正式載入、只讀載入、可用性、檢查與取樣使用
+相同身分；不同來源、市場及原始代號不共用價格。保留舊版本讓讀取端不受更新影響，
+失敗只清除尚未發布的檔案。正式載入、只讀載入與檢查核對內容指紋；正式取得可依
+既有規則重取不符的版本，只讀與檢查路徑回報原因而不下載或補簽。庫存與可用性只讀
+收據；有界取樣分批讀取有限的已發布 K 棒，但不核對內容指紋，且不重用無指紋收據。
+格式及限制見 [Market Data Cache](docs/run_artifacts.md#market-data-cache)。
 
 `app/dvol_data.py` 管理未指定本機路徑的 DVOL，以精確 UTC 區間建立獨立查詢身分，
 共用上述儲存與重用政策。準備執行時固定資料目錄，仍保留自動查詢模式；

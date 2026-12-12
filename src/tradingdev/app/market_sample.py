@@ -26,7 +26,13 @@ def load_market_sample(
     *,
     max_rows: int,
 ) -> pd.DataFrame:
-    """Search only the requested interval; the supervising worker owns the deadline."""
+    """Search only the requested interval; the supervising worker owns the deadline.
+
+    Reuse trusts the receipt instead of verifying published bars: a bounded
+    sample must not load a whole annual generation, so content fingerprints are
+    checked by ``DataService.load_cached`` and formal acquisition instead.
+    Receipts without a fingerprint are not reused here.
+    """
     if request.end_date > datetime.now(UTC):
         raise ValueError("Market request includes future timestamps")
     match = re.fullmatch(r"(\d+)(s|m|h|d|w|wk|mo|M)", request.timeframe)

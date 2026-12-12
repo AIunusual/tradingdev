@@ -8,6 +8,7 @@ import pandas as pd
 
 from tradingdev.adapters.storage.feature_samples import read_feature_sample
 from tradingdev.app.dvol_data import DVOLData
+from tradingdev.domain.data.cache import CacheContentError
 from tradingdev.domain.data.crawlers.deribit_dvol import DeribitDVOLCrawler
 
 if TYPE_CHECKING:
@@ -166,6 +167,7 @@ class FeatureData:
         path = self._resolve_data_path(feature.path) if feature.path else None
         query = None
         query_reusable = None
+        receipt = None
         if feature.type == "dvol" and not feature.path:
             managed = self.managed(feature, request, config)
             receipt = managed.receipt()
@@ -173,22 +175,35 @@ class FeatureData:
             if receipt is not None:
                 path = managed.cache.processed_path(receipt)
                 query = receipt.model_dump(
-                    mode="json", exclude={"identity", "generation", "version"}
+                    mode="json",
+                    exclude={"identity", "generation", "version", "bars_sha256"},
                 )
                 query_reusable = receipt.reusable(request.start_date, request.end_date)
         exists = bool(path and path.exists())
         missing_values: int | None = None
         rows: int | None = None
+        errors: list[str] = []
         if exists and path is not None:
             try:
                 frame = self._loader.load_parquet(path)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{path}: {exc}")
+                frame = None
+            if frame is not None and receipt is not None:
+                try:
+                    receipt.validate_bars(frame)
+                except CacheContentError as error:
+                    # Unverified observations are not readable evidence, and the
+                    # reason separates a rewritten file from a missing fingerprint.
+                    errors.append(f"{path}: {error}")
+                    query_reusable = False
+                    frame = None
+            if frame is not None:
                 rows = len(frame)
                 if feature.column in frame.columns:
                     missing_values = int(frame[feature.column].isna().sum())
                 elif feature.type == "dvol" and "dvol_close" in frame.columns:
                     missing_values = int(frame["dvol_close"].isna().sum())
-            except Exception:  # noqa: BLE001
-                missing_values = None
         return {
             "type": feature.type,
             "source": feature.source,
@@ -199,4 +214,5 @@ class FeatureData:
             "missing_values": missing_values,
             "query": query,
             "query_reusable": query_reusable,
+            "errors": errors,
         }

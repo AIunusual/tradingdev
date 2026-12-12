@@ -359,3 +359,24 @@ def test_inspect_dataset_output_validation_stays_outside_input_boundary(
             )
 
     asyncio.run(check())
+
+
+def test_list_available_data_description_states_the_fingerprint_exclusion(
+    tmp_path: Path,
+) -> None:
+    """A client reading only the tool list must know why a year can disappear."""
+    server = MCPServer("data-description")
+    data.register(server, DataService(WorkspacePaths(tmp_path / "workspace")))
+
+    async def check() -> None:
+        tool = next(
+            tool
+            for tool in await server.list_tools()
+            if tool.name == "list_available_data"
+        )
+        assert tool.description is not None
+        assert "content fingerprint" in tool.description
+        assert "legacy files" in tool.description
+        assert "inspect_dataset" in tool.description
+
+    asyncio.run(check())
