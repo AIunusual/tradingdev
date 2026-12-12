@@ -545,3 +545,11 @@ def test_novice_intake_uses_codebuddy_harness(
     assert "temperature" not in observed
     assert user.read_only_tools == {"list_strategies"}
     assert [call.name for call in calls] == ["list_strategies"]
+
+
+def test_novice_missing_strategy_prompt_defers_work_until_clarified() -> None:
+    from tests.e2e.novice_intake import MISSING_REQUESTS
+
+    prompt = MISSING_REQUESTS["strategy_idea"]
+
+    assert "你先問清楚再開始處理" in prompt
