@@ -20,6 +20,7 @@ from jsonschema import validate
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp_types import ElicitResult, PaginatedRequestParams
+from tooling.process_guard import ProcessCleanupError
 
 from tests.data_cache import seed_market_cache
 from tradingdev.adapters.execution.process_runner import (
@@ -332,17 +333,27 @@ def temporary_mcp_workspace() -> Generator[MCPWorkspace]:
     # Also used outside pytest; stop detached workers before removing files.
     directory = Path(mkdtemp(prefix="tradingdev-mcp-test-")).resolve()
     workspace = MCPWorkspace(directory)
+    retain = False
     try:
         yield workspace
+    except ProcessCleanupError as error:
+        retain = directory in error.retained_workspaces
+        raise
     finally:
-        try:
-            workspace.stop_workers()
-            from tests.runtime_cleanup import recover_test_strategy_units
+        if retain:
+            print(
+                f"MCP test workspace retained after unverified cleanup: {directory}",
+                file=sys.stderr,
+            )
+        else:
+            try:
+                workspace.stop_workers()
+                from tests.runtime_cleanup import recover_test_strategy_units
 
-            recover_test_strategy_units(directory)
-        except Exception as error:
-            raise RuntimeError(
-                f"Worker cleanup failed; temporary directory retained: {directory}"
-            ) from error
-        shutil.rmtree(directory)
-        assert not directory.exists()
+                recover_test_strategy_units(directory)
+            except Exception as error:
+                raise RuntimeError(
+                    f"Worker cleanup failed; temporary directory retained: {directory}"
+                ) from error
+            shutil.rmtree(directory)
+            assert not directory.exists()

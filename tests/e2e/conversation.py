@@ -26,9 +26,44 @@ class ModelTurn:
 UserReply = Callable[[ModelTurn], Awaitable[str | None]]
 
 _HTTP_URL = re.compile(r"https?://[^\s<>\"')\]）】。；，！？、]+", re.IGNORECASE)
-_HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _TRAILING_PUNCTUATION = ".,;:!?"
 _URL_DECORATION = "*_`~"
+
+
+def _visible_html_block(content: str) -> str:
+    """Drop HTML comment bodies, including a comment with no closing marker."""
+    parts: list[str] = []
+    index = 0
+    while True:
+        start = content.find("<!--", index)
+        if start < 0:
+            parts.append(content[index:])
+            return "".join(parts)
+        parts.append(content[index:start])
+        end = content.find("-->", start + len("<!--"))
+        index = len(content) if end < 0 else end + len("-->")
+
+
+def _visible_source(text: str) -> str:
+    """Rebuild the source that Markdown renders, without hidden comment bodies."""
+    blocks: list[str] = []
+    for token in MarkdownIt("commonmark").parse(text):
+        if token.type == "html_block":
+            blocks.append(_visible_html_block(token.content))
+        elif token.type in {"fence", "code_block"}:
+            blocks.append(token.content)
+        elif token.type == "inline":
+            parts: list[str] = []
+            for child in token.children or []:
+                if child.type == "html_inline":
+                    if not child.content.lstrip().startswith("<!--"):
+                        parts.append(child.content)
+                elif child.type in {"text", "code_inline", "image"}:
+                    parts.append(child.content)
+                elif child.type in {"softbreak", "hardbreak"}:
+                    parts.append("\n")
+            blocks.append("".join(parts))
+    return "\n".join(blocks)
 
 
 def delivered_http_links(text: str) -> list[str]:
@@ -42,8 +77,7 @@ def delivered_http_links(text: str) -> list[str]:
             if urlsplit(href).scheme in {"http", "https"}:
                 links.append(href)
     decoded_links = {unescape(link) for link in links}
-    visible = _HTML_COMMENT.sub(" ", text)
-    for match in _HTTP_URL.finditer(visible):
+    for match in _HTTP_URL.finditer(_visible_source(text)):
         candidate = match.group(0).rstrip(_TRAILING_PUNCTUATION).strip(_URL_DECORATION)
         if candidate in links or unescape(candidate) in decoded_links:
             continue

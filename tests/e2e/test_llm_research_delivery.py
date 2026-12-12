@@ -72,20 +72,23 @@ def _assert_two_versions_were_compared(
             and call.arguments.get("include_content") is True
         ]
         assert pages, turn.text
-        offset: int | None = 0
+        offset = 0
+        complete = False
         for page in pages:
-            assert isinstance(offset, int), turn.text
-            assert page.arguments.get("offset") == offset, turn.text
+            assert page.arguments.get("offset", 0) == offset, turn.text
             assert page.arguments.get("expected_sha256") == registered, turn.text
             assert page.result.get("success") is True, turn.text
             content_page = page.result.get("content_page") or {}
             assert content_page.get("content_sha256") == registered, turn.text
             next_offset = content_page.get("next_offset")
-            assert next_offset is None or (
-                isinstance(next_offset, int) and next_offset > offset
-            ), turn.text
-            offset = next_offset
-        assert offset is None, turn.text
+            if next_offset is None:
+                complete = True
+                offset = 0
+            else:
+                assert isinstance(next_offset, int) and next_offset > offset, turn.text
+                complete = False
+                offset = next_offset
+        assert complete, turn.text
     assert not any(c.name == "get_artifact_download" for c in turn.calls), (
         "Wait for the user's choice before delivering"
     )

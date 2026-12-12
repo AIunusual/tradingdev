@@ -632,7 +632,9 @@ CLI 以 `--print`、`stream-json` 輸入／輸出、`--strict-mcp-config` 與隔
 並停用 session persistence；MCP 初始化指引會以 `--append-system-prompt` 明確附加，
 因為 CLI 不會自行把指引轉送給模型。結束時程序防護清理已觀察到的 CLI 及其子程序；
 若 CLI 在快照後才建立子程序且未自行回收，該子程序不在可驗證範圍內。
-CLI 沒有已驗證的 MCP 工具白名單，harness 在事件中拒絕非允許的 MCP 工具；此檢查
+清理無法驗證時，`ProcessCleanupError` 會帶回所屬 workspace，stdio 與 HTTP fixture
+保留目錄及診斷，不刪除檔案。CLI 沒有已驗證的 MCP 工具白名單，harness 在事件中
+拒絕非允許的 MCP 工具；此檢查
 與工具次數上限都發生在 CLI 內部呼叫之後，所以只能讓情境失敗，不能阻止該次工具副作用。
 
 此處指定的是受測模型。驗證某個模型的相容性時，明確指定該模型與推理強度；

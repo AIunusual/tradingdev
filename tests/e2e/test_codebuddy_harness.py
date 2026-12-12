@@ -10,9 +10,11 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from tooling.process_guard import ProcessCleanupError
 
 from tests.e2e import codebuddy_harness
 from tests.e2e.llm_client import ToolCall
+from tests.integration.mcp_harness import MCPWorkspace, temporary_mcp_workspace
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -591,3 +593,82 @@ def test_novice_missing_strategy_prompt_stays_natural() -> None:
     assert "BTC/USDT" in prompt
     assert "策略想法" not in prompt
     assert "先問" not in prompt
+
+
+def test_cleanup_failure_retains_the_codebuddy_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    def fail_cleanup(*args: Any, **kwargs: Any) -> None:
+        raise ProcessCleanupError("injected cleanup uncertainty")
+
+    monkeypatch.setattr(codebuddy_harness, "terminate_tree", fail_cleanup)
+
+    with pytest.raises(ProcessCleanupError) as error:
+        asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
+
+    assert tmp_path.resolve() in error.value.retained_workspaces
+
+
+def test_stdio_workspace_removes_files_after_success() -> None:
+    with temporary_mcp_workspace() as workspace:
+        root = workspace.root
+        assert root.exists()
+
+    assert not root.exists()
+
+
+def test_stdio_workspace_retains_files_when_worker_cleanup_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_workers(self: MCPWorkspace) -> None:
+        raise RuntimeError("injected worker cleanup failure")
+
+    monkeypatch.setattr(MCPWorkspace, "stop_workers", fail_workers)
+    root = None
+    try:
+        with (
+            pytest.raises(RuntimeError, match="Worker cleanup failed"),
+            temporary_mcp_workspace() as workspace,
+        ):
+            root = workspace.root
+        assert root is not None and root.exists()
+    finally:
+        if root is not None and root.exists():
+            import shutil
+
+            shutil.rmtree(root)
+
+
+def test_stdio_workspace_retains_files_on_known_cleanup_failure() -> None:
+    root = None
+    failure: ProcessCleanupError | None = None
+    try:
+        try:
+            with temporary_mcp_workspace() as workspace:
+                root = workspace.root
+                failure = ProcessCleanupError(
+                    "injected cleanup uncertainty", retained_workspaces=[root]
+                )
+                raise failure
+        except ProcessCleanupError as error:
+            assert error is failure
+            assert root is not None and root.exists()
+        else:
+            pytest.fail("ProcessCleanupError was not propagated")
+    finally:
+        if root is not None and root.exists():
+            import shutil
+
+            shutil.rmtree(root)

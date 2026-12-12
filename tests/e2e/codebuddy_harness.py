@@ -11,7 +11,12 @@ from typing import TYPE_CHECKING, Any
 
 from tooling.environment import DESKTOP_OVERRIDE_KEYS as DESKTOP_OVERRIDE_KEYS
 from tooling.environment import codebuddy_clean_environment, resolve_codebuddy_binary
-from tooling.process_guard import process_descendants, process_identity, terminate_tree
+from tooling.process_guard import (
+    ProcessCleanupError,
+    process_descendants,
+    process_identity,
+    terminate_tree,
+)
 
 from tests.e2e.codex_harness import LIFECYCLE_TOOLS, runtime_environment
 from tests.e2e.llm_client import ToolCall, tool_payload
@@ -319,7 +324,11 @@ async def run_codebuddy(
             raise AssertionError(f"{exc}\nCodeBuddy stderr:\n{detail}") from exc
         finally:
             try:
-                terminate_tree(identity, descendants)
+                try:
+                    terminate_tree(identity, descendants)
+                except ProcessCleanupError as error:
+                    error.retain(root, "CodeBuddy test workspace")
+                    raise
             finally:
                 await asyncio.wait_for(process.wait(), timeout=3)
                 if reader.done():
