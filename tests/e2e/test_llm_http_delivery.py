@@ -16,6 +16,7 @@ import pytest
 
 from tests.app.test_diagnostics import analysis
 from tests.app.test_report_service import _save
+from tests.e2e.codebuddy_harness import run_codebuddy
 from tests.e2e.codex_harness import run_codex
 from tests.e2e.conversation import delivered_http_links
 from tests.e2e.conversation_user import _assert_summary, assert_undelivered_confirmation
@@ -30,6 +31,39 @@ if TYPE_CHECKING:
     from tests.e2e.llm_client import ToolCall
 
 pytestmark = pytest.mark.live_llm
+
+
+async def _model_http_reading(
+    root: Path,
+    client: Any,
+    config: pytest.Config,
+    request: str,
+    options: dict[str, Any],
+    mcp_url: str,
+) -> list[ToolCall]:
+    provider = config.getoption("llm_provider")
+    assert provider in {"codex", "local", "codebuddy"}, (
+        "Use scripts/check-llm.sh codex|local or scripts/check-llm-codebuddy.sh"
+    )
+    if provider == "codebuddy":
+        return await run_codebuddy(
+            root,
+            request,
+            model=config.getoption("llm_model"),
+            timeout_seconds=config.getoption("llm_timeout"),
+            user_reply=options["user_reply"],
+            tool_names=options["tool_names"],
+            mcp_url=mcp_url,
+        )
+    if provider == "local":
+        return await run_local_model(
+            client,
+            request,
+            base_url=config.getoption("llm_base_url"),
+            temperature=config.getoption("llm_temperature"),
+            **options,
+        )
+    return codex_calls(await run_codex(root, request, mcp_url=mcp_url, **options))
 
 
 @pytest.mark.parametrize(
@@ -174,25 +208,15 @@ def test_remote_http_reading_and_followup(
                 "user_reply": user,
                 "tool_names": names,
             }
-            calls: list[ToolCall]
-            if pytestconfig.getoption("llm_provider") == "local":
-                calls = await run_local_model(
-                    client,
-                    request,
-                    base_url=pytestconfig.getoption("llm_base_url"),
-                    temperature=pytestconfig.getoption("llm_temperature"),
-                    **options,
-                )
-            else:
-                host, port = runtime.address
-                calls = codex_calls(
-                    await run_codex(
-                        runtime.root,
-                        request,
-                        mcp_url=f"http://{host}:{port}/mcp",
-                        **options,
-                    )
-                )
+            host, port = runtime.address
+            calls = await _model_http_reading(
+                runtime.root,
+                client,
+                pytestconfig,
+                request,
+                options,
+                f"http://{host}:{port}/mcp",
+            )
             assert len(turns) == 2
             assert not any(c.name == "generate_report" for c in calls)
             assert not runtime.context.service.jobs.list_all_jobs()

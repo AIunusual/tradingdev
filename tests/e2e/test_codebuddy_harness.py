@@ -379,3 +379,60 @@ def test_cleanup_workflow_uses_codebuddy_harness(
     assert observed["timeout_seconds"] == 1800
     assert "reasoning_effort" not in observed
     assert [call.name for call in calls] == ["cleanup_strategy_drafts"]
+
+
+def test_http_delivery_uses_codebuddy_harness(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.e2e import test_llm_http_delivery as delivery
+
+    observed: dict[str, Any] = {}
+    user = object()
+
+    async def fake_run(root: Any, prompt: str, **kwargs: Any) -> list[ToolCall]:
+        observed.update(root=root, prompt=prompt, **kwargs)
+        return [
+            ToolCall(
+                "get_artifact_download",
+                {"artifact_id": "a"},
+                {"success": True},
+            )
+        ]
+
+    monkeypatch.setattr(delivery, "run_codebuddy", fake_run)
+    options = {
+        "llm_provider": "codebuddy",
+        "llm_model": "default-model",
+        "llm_timeout": 1800,
+        "llm_reasoning_effort": None,
+        "llm_base_url": "http://localhost:11434/v1",
+        "llm_temperature": 0.2,
+    }
+    config = SimpleNamespace(getoption=options.__getitem__)
+    model_options = {
+        "reasoning_effort": None,
+        "user_reply": user,
+        "tool_names": ["get_artifact_download"],
+    }
+
+    calls = asyncio.run(
+        delivery._model_http_reading(
+            tmp_path,
+            object(),
+            config,  # type: ignore[arg-type]
+            "請取得連結",
+            model_options,
+            "http://127.0.0.1:8123/mcp",
+        )
+    )
+
+    assert observed["root"] == tmp_path
+    assert observed["prompt"] == "請取得連結"
+    assert observed["model"] == "default-model"
+    assert observed["timeout_seconds"] == 1800
+    assert observed["mcp_url"] == "http://127.0.0.1:8123/mcp"
+    assert observed["user_reply"] is user
+    assert observed["tool_names"] == ["get_artifact_download"]
+    assert "reasoning_effort" not in observed
+    assert "temperature" not in observed
+    assert [call.name for call in calls] == ["get_artifact_download"]

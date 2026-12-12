@@ -37,17 +37,25 @@ CODEBUDDY_SCENARIOS = (
     "test_natural_request_recovers_saved_report_version",
     "test_llm_clarifies_ambiguous_reply_then_honors_decline",
     "test_llm_previews_then_cleans_only_authorized_drafts",
+    "test_remote_http_reading_and_followup[report-True]",
 )
+
+
+def _codebuddy_scenario_supported(item: Any) -> bool:
+    """Accept plain scenario names or an exact parametrized node ID suffix."""
+    if getattr(item, "originalname", None) in CODEBUDDY_SCENARIOS:
+        return True
+    nodeid = getattr(item, "nodeid", "")
+    return isinstance(nodeid, str) and any(
+        "[" in scenario and nodeid.endswith(f"::{scenario}")
+        for scenario in CODEBUDDY_SCENARIOS
+    )
 
 
 def unsupported_codebuddy_selection(items: Any) -> list[str]:
     """List selected live tests that the CodeBuddy bridge cannot execute yet."""
     return sorted(
-        {
-            item.nodeid
-            for item in items
-            if getattr(item, "originalname", None) not in CODEBUDDY_SCENARIOS
-        }
+        {item.nodeid for item in items if not _codebuddy_scenario_supported(item)}
     )
 
 

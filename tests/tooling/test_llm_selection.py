@@ -407,6 +407,26 @@ def test_codebuddy_guard_accepts_cleanup_scenario() -> None:
     assert unsupported_codebuddy_selection([cleanup]) == []
 
 
+def test_codebuddy_guard_accepts_only_wired_http_case() -> None:
+    wired = SimpleNamespace(
+        nodeid=(
+            "tests/e2e/test_llm_http_delivery.py::"
+            "test_remote_http_reading_and_followup[report-True]"
+        ),
+        originalname="test_remote_http_reading_and_followup",
+    )
+    other = SimpleNamespace(
+        nodeid=(
+            "tests/e2e/test_llm_http_delivery.py::"
+            "test_remote_http_reading_and_followup[confirmation-True]"
+        ),
+        originalname="test_remote_http_reading_and_followup",
+    )
+
+    assert unsupported_codebuddy_selection([wired]) == []
+    assert unsupported_codebuddy_selection([other]) == [other.nodeid]
+
+
 def test_codebuddy_explicit_model_reaches_selected_tests(tmp_path: Path) -> None:
     result = _run_selection(
         tmp_path, "--llm-provider=codebuddy", "--llm-model=fast-model"
