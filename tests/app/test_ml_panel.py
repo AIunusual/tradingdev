@@ -248,7 +248,7 @@ class TestBuildPanel:
     def test_requires_cached_data_for_every_symbol(
         self, workspace: WorkspacePaths
     ) -> None:
-        with pytest.raises(ValueError, match="ensure_data"):
+        with pytest.raises(ValueError, match="formal acquisition"):
             _build(
                 MLService(workspace=workspace),
                 symbols=["BTC/USDT", "SOL/USDT"],

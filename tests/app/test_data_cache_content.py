@@ -155,7 +155,7 @@ def test_cached_only_read_refuses_rewritten_bars_without_downloading(
     with pytest.raises(CacheContentError) as caught:
         _load_cached(service)
     assert caught.value.status == "mismatch"
-    assert "ensure_data" in str(caught.value)
+    assert "same data configuration" in str(caught.value)
     assert len(fetches) == 1, "a read-only load must never query the provider"
     assert published.processed_path.read_bytes() == rewritten
     assert receipt_path.read_bytes() == receipt_bytes, "a read must not re-sign"
@@ -587,7 +587,7 @@ def test_undescribable_bars_are_reported_as_content_not_a_crash(
     with pytest.raises(CacheContentError) as caught:
         _load_cached(service)
     assert caught.value.status == "mismatch"
-    assert "ensure_data" in str(caught.value)
+    assert "same data configuration" in str(caught.value)
     assert len(fetches) == 1
 
     config_path = tmp_path / "config.yaml"

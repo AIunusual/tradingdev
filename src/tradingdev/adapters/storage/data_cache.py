@@ -67,7 +67,8 @@ class DataCache:
                 "mismatch",
                 f"published cache content for generation {receipt.generation} can no "
                 f"longer be read in its published shape ({error!r}); re-fetch this "
-                "interval with ensure_data",
+                "interval through formal acquisition with the same data "
+                "configuration",
             ) from error
         receipt.validate_bars(frame)
         return frame, path

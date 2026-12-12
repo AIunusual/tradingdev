@@ -520,6 +520,13 @@ provider again and publishes a version 3 generation; cached-only reads fail and
 name the missing fingerprint. No read path re-signs a file that is already on
 disk.
 
+That refusal is not always repairable. A provider that no longer serves an
+interval — intraday bars outside its documented lookback, for example — cannot
+replace the refused generation, and the preserved file stays readable only by the
+release that published it. Copy the data root before upgrading if a research
+input depends on history the provider can no longer return; retrying the query
+does not restore it.
+
 The pointer is version-bound. A release that only understands version 2 cannot
 parse a version 3 receipt, so once this version has published one, an older
 release pointed at the same root fails on that year instead of reading or
@@ -527,9 +534,11 @@ refreshing it: it parses the pointer before deciding whether to query, and
 publication parses the previous pointer before replacing it. Retained generations
 stay on disk, but the previous pointer does not, so reverting application code
 alone does not restore service. To run an older release against the same root,
-remove that year's `<year>.json` pointer, or use a separate data root, and let
-that release query again. This is a format-version boundary, not a compatibility
-layer: the current version does not write a second pointer shape.
+remove the affected pointers — that year's `<year>.json` for OHLCV, and each
+managed DVOL `query-<sha256>.json` for the automatic queries — or use a separate
+data root, and let that release query again. This is a format-version boundary,
+not a compatibility layer: the current version does not write a second pointer
+shape.
 
 Bars are verified where they are read. A generation is also verified before it
 becomes the active pointer: publication checks the staged Parquet against the

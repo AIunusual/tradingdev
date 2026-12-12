@@ -282,15 +282,16 @@ class DataService:
             lower, upper = self._year_bounds(request, year)
             if receipt is None or not receipt.covers(lower, upper):
                 raise ValueError(
-                    "no cached market query covers the requested interval; "
-                    "run ensure_data first"
+                    "no cached market query covers the requested interval; fetch "
+                    "it through formal acquisition with the same data configuration"
                 )
             if not receipt.verifiable:
                 raise CacheContentError(
                     "unverifiable",
                     f"cached market data for {year} was published with receipt "
                     f"version {receipt.version} and records no content fingerprint; "
-                    "run ensure_data to fetch it again",
+                    "re-fetch it through formal acquisition with the same data "
+                    "configuration",
                 )
             if not receipt.reusable(lower, upper):
                 raise ValueError(
@@ -307,7 +308,8 @@ class DataService:
         ].reset_index(drop=True)
         if frame.empty:
             raise ValueError(
-                "no cached market data in the requested interval; run ensure_data first"
+                "no cached market data in the requested interval; fetch it through "
+                "formal acquisition with the same data configuration"
             )
         if frame["timestamp"].duplicated().any():
             raise ValueError("cached market data has duplicate timestamps")

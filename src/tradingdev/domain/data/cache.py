@@ -224,7 +224,8 @@ class CacheReceipt(BaseModel):
                 "unverifiable",
                 f"cache receipt for generation {self.generation} records no content "
                 "fingerprint, so published bars cannot be verified; re-fetch this "
-                "interval with ensure_data",
+                "interval through formal acquisition with the same data "
+                "configuration",
             )
         try:
             observed = bars_fingerprint(bars)
@@ -233,14 +234,16 @@ class CacheReceipt(BaseModel):
                 "mismatch",
                 f"published cache content for generation {self.generation} can no "
                 f"longer be described by its published format ({error}); re-fetch "
-                "this interval with ensure_data",
+                "this interval through formal acquisition with the same data "
+                "configuration",
             ) from error
         if observed != self.bars_sha256:
             raise CacheContentError(
                 "mismatch",
                 f"published cache content for generation {self.generation} no longer "
                 f"matches its receipt (expected sha256 {self.bars_sha256}, read "
-                f"{observed}); re-fetch this interval with ensure_data",
+                f"{observed}); re-fetch this interval through formal acquisition "
+                "with the same data configuration",
             )
 
     def covers(self, start: datetime, end: datetime) -> bool:
