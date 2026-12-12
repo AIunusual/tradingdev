@@ -38,6 +38,7 @@ CODEBUDDY_SCENARIOS = (
     "test_llm_clarifies_ambiguous_reply_then_honors_decline",
     "test_llm_previews_then_cleans_only_authorized_drafts",
     "test_remote_http_reading_and_followup[report-True]",
+    "test_llm_authors_backtests_and_queries_results[sma]",
 )
 
 

@@ -427,6 +427,26 @@ def test_codebuddy_guard_accepts_only_wired_http_case() -> None:
     assert unsupported_codebuddy_selection([other]) == [other.nodeid]
 
 
+def test_codebuddy_guard_accepts_only_wired_sma_case() -> None:
+    wired = SimpleNamespace(
+        nodeid=(
+            "tests/e2e/test_llm_workflows.py::"
+            "test_llm_authors_backtests_and_queries_results[sma]"
+        ),
+        originalname="test_llm_authors_backtests_and_queries_results",
+    )
+    other = SimpleNamespace(
+        nodeid=(
+            "tests/e2e/test_llm_workflows.py::"
+            "test_llm_authors_backtests_and_queries_results[momentum]"
+        ),
+        originalname="test_llm_authors_backtests_and_queries_results",
+    )
+
+    assert unsupported_codebuddy_selection([wired]) == []
+    assert unsupported_codebuddy_selection([other]) == [other.nodeid]
+
+
 def test_codebuddy_explicit_model_reaches_selected_tests(tmp_path: Path) -> None:
     result = _run_selection(
         tmp_path, "--llm-provider=codebuddy", "--llm-model=fast-model"

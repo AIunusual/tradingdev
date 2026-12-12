@@ -436,3 +436,45 @@ def test_http_delivery_uses_codebuddy_harness(
     assert "reasoning_effort" not in observed
     assert "temperature" not in observed
     assert [call.name for call in calls] == ["get_artifact_download"]
+
+
+def test_workflow_uses_codebuddy_harness(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.e2e import test_llm_workflows as workflows
+
+    observed: dict[str, Any] = {}
+    user = object()
+    scenario = SimpleNamespace(prompt="寫出策略", runtime_exit=False)
+
+    async def fake_run(root: Any, prompt: str, **kwargs: Any) -> list[ToolCall]:
+        observed.update(root=root, prompt=prompt, **kwargs)
+        return [ToolCall("get_run_metrics", {"run_id": "r-1"}, {"success": True})]
+
+    monkeypatch.setattr(workflows, "run_codebuddy", fake_run)
+    options = {
+        "llm_provider": "codebuddy",
+        "llm_model": "default-model",
+        "llm_timeout": 1800,
+        "llm_reasoning_effort": None,
+        "llm_base_url": "http://localhost:11434/v1",
+        "llm_temperature": 0.2,
+    }
+    config = SimpleNamespace(getoption=options.__getitem__)
+
+    calls = asyncio.run(
+        workflows._model_workflow(
+            SimpleNamespace(root="/workspace"),  # type: ignore[arg-type]
+            config,  # type: ignore[arg-type]
+            scenario,  # type: ignore[arg-type]
+            user,
+        )
+    )
+
+    assert observed["root"] == "/workspace"
+    assert observed["prompt"] == "寫出策略"
+    assert observed["user_reply"] is user
+    assert observed["model"] == "default-model"
+    assert observed["timeout_seconds"] == 1800
+    assert "reasoning_effort" not in observed
+    assert [call.name for call in calls] == ["get_run_metrics"]
