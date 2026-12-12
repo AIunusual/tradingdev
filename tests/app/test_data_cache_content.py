@@ -484,6 +484,9 @@ def test_feature_inspection_does_not_report_unverified_dvol_rows(
     assert feature["query_reusable"] is False
     assert feature["rows"] is None
     assert any("no longer matches" in error for error in feature["errors"])
+    assert any("DVOL feature" in error for error in feature["errors"]), (
+        "the DVOL message must name the operation that owns the generation"
+    )
 
 
 def test_inspection_reports_unreadable_generations_without_counting_rows(

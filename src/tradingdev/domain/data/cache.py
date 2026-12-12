@@ -211,6 +211,23 @@ class CacheReceipt(BaseModel):
         """Whether published bar content can be checked against this receipt."""
         return self.bars_sha256 is not None
 
+    def recovery_hint(self) -> str:
+        """Name the operation that owns this generation when a re-fetch is needed.
+
+        ``ensure_data`` only fetches OHLCV into the workspace defaults, so it is
+        never the right advice for a managed DVOL generation or for a cache under
+        a configured root.
+        """
+        if self.identity.kind == "dvol":
+            return (
+                "re-fetch this interval with a formal load that requires this DVOL "
+                "feature and the same data configuration"
+            )
+        return (
+            "re-fetch this interval through formal acquisition with the same data "
+            "configuration"
+        )
+
     def validate_bars(self, bars: pd.DataFrame) -> None:
         """Raise ``CacheContentError`` unless these bars match the published digest.
 
@@ -223,9 +240,8 @@ class CacheReceipt(BaseModel):
             raise CacheContentError(
                 "unverifiable",
                 f"cache receipt for generation {self.generation} records no content "
-                "fingerprint, so published bars cannot be verified; re-fetch this "
-                "interval through formal acquisition with the same data "
-                "configuration",
+                f"fingerprint, so published bars cannot be verified; "
+                f"{self.recovery_hint()}",
             )
         try:
             observed = bars_fingerprint(bars)
@@ -233,17 +249,15 @@ class CacheReceipt(BaseModel):
             raise CacheContentError(
                 "mismatch",
                 f"published cache content for generation {self.generation} can no "
-                f"longer be described by its published format ({error}); re-fetch "
-                "this interval through formal acquisition with the same data "
-                "configuration",
+                f"longer be described by its published format ({error}); "
+                f"{self.recovery_hint()}",
             ) from error
         if observed != self.bars_sha256:
             raise CacheContentError(
                 "mismatch",
                 f"published cache content for generation {self.generation} no longer "
                 f"matches its receipt (expected sha256 {self.bars_sha256}, read "
-                f"{observed}); re-fetch this interval through formal acquisition "
-                "with the same data configuration",
+                f"{observed}); {self.recovery_hint()}",
             )
 
     def covers(self, start: datetime, end: datetime) -> bool:

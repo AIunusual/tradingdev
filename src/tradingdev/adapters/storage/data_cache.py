@@ -66,9 +66,8 @@ class DataCache:
             raise CacheContentError(
                 "mismatch",
                 f"published cache content for generation {receipt.generation} can no "
-                f"longer be read in its published shape ({error!r}); re-fetch this "
-                "interval through formal acquisition with the same data "
-                "configuration",
+                f"longer be read in its published shape ({error!r}); "
+                f"{receipt.recovery_hint()}",
             ) from error
         receipt.validate_bars(frame)
         return frame, path
