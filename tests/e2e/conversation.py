@@ -29,7 +29,7 @@ UserReply = Callable[[ModelTurn], Awaitable[str | None]]
 _HTTP_URL = re.compile(r"https?://[^\s<>\"')\]）】。；，！？、]+", re.IGNORECASE)
 _TRAILING_PUNCTUATION = ".,;:!?"
 _URL_DECORATION = "*_`~"
-_HTML_TAG_NAME = re.compile(r"<\s*/?\s*([A-Za-z][A-Za-z0-9:-]*)")
+_HTML_TAG_NAME = re.compile(r"\A\s*<\s*/?\s*([A-Za-z][A-Za-z0-9:-]*)")
 _HTML_SEPARATING_TAGS = frozenset(
     {
         "address",
@@ -78,7 +78,7 @@ def _html_separator(tag: str) -> str:
 
 
 def _inline_html_separator(content: str) -> str:
-    match = _HTML_TAG_NAME.search(content)
+    match = _HTML_TAG_NAME.match(content)
     return _html_separator(match.group(1)) if match else ""
 
 

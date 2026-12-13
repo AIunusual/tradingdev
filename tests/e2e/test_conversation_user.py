@@ -588,6 +588,12 @@ def test_delivered_http_links_keep_inline_formatting_inside_url() -> None:
     assert delivered_http_links(text) == ["http://example.invalid/report"]
 
 
+def test_delivered_http_links_ignore_block_tag_inside_inline_comment() -> None:
+    text = "下載：http://example.invalid/re<!-- <div> -->port"
+
+    assert delivered_http_links(text) == ["http://example.invalid/report"]
+
+
 _FIRST_MANIFEST = "report:" + "a" * 64 + ":manifest"
 _SECOND_MANIFEST = "report:" + "b" * 64 + ":manifest"
 _FIRST_HASH = "c" * 64
