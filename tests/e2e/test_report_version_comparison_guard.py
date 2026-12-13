@@ -52,6 +52,7 @@ def _turn(text: str, *, manifest_ids: tuple[str, ...]) -> ModelTurn:
         ("找到含設定、不含總覽的版本。要下載嗎？", (FIRST, SECOND)),
         ("找到兩份：一份包含總覽與設定，另一份只有設定。", (FIRST,)),
         ("找到兩份：兩份都有設定與概覽，沒有章節差異。", (FIRST, SECOND)),
+        ("找到兩份：兩份都有設定與概覽。", (FIRST, SECOND)),
     ],
 )
 def test_rejects_lookup_without_a_real_two_version_comparison(

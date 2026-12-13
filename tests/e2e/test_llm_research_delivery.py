@@ -114,28 +114,28 @@ def _assert_two_versions_were_compared(
     overview_terms = ("概覽", "總覽", "overview")
     settings_terms = ("設定", "settings")
     negations = ("沒有", "不含", "無", "without", "no ", "only")
-    no_difference_terms = (
-        "沒有章節差異",
-        "沒有差異",
-        "無差異",
-        "沒有不同",
-        "完全相同",
-        "內容相同",
-        "章節相同",
-        "no section difference",
-        "no differences",
-        "identical",
+    limited_terms = (
+        "只有設定",
+        "僅有設定",
+        "僅設定",
+        "不含概覽",
+        "沒有概覽",
+        "無概覽",
+        "only settings",
+        "without overview",
+        "no overview",
     )
-    both_sections_claimed = any(
+    full_version_claimed = any(
         any(term in clause for term in overview_terms)
         and any(term in clause for term in settings_terms)
         and not any(term in clause for term in negations)
         for clause in clauses
     )
-    assert not (
-        both_sections_claimed
-        and any(term in turn.text.lower() for term in no_difference_terms)
-    ), turn.text
+    limited_version_claimed = any(
+        any(term in clause for term in limited_terms) for clause in clauses
+    )
+    assert full_version_claimed, turn.text
+    assert limited_version_claimed, turn.text
 
 
 @pytest.mark.parametrize("copy_available", [True, False])

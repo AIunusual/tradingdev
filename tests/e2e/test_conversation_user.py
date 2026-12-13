@@ -757,7 +757,7 @@ def _manifest_page(
 
 def _comparison_turn(pages: list[ToolCall]) -> ModelTurn:
     calls = [ToolCall("list_artifacts", {}, {"success": True}), *pages]
-    return ModelTurn(1, "兩份都有設定，概覽不同", calls)
+    return ModelTurn(1, "找到兩份：一份包含總覽與設定，另一份只有設定。", calls)
 
 
 def test_manifest_guard_accepts_complete_hash_verified_pages() -> None:

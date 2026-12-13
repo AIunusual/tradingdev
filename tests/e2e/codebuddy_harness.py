@@ -274,10 +274,16 @@ async def run_codebuddy(
         capture_error: ProcessCleanupError | None = None
         deadline = time.monotonic() + timeout_seconds
 
+        class ProcessInspectionDeniedError(RuntimeError):
+            """Observing the CLI process tree was denied."""
+
         def observe_processes() -> None:
-            descendants.update(process_descendants(identity))
-            if group is not None:
-                descendants.update(_group_processes(group, created_after))
+            try:
+                descendants.update(process_descendants(identity))
+                if group is not None:
+                    descendants.update(_group_processes(group, created_after))
+            except RuntimeError as error:
+                raise ProcessInspectionDeniedError(str(error)) from error
 
         async def read_events() -> None:
             nonlocal reader_error
@@ -394,7 +400,7 @@ async def run_codebuddy(
         except ProcessCleanupError as exc:
             conversation_error = exc
             raise
-        except RuntimeError as exc:
+        except ProcessInspectionDeniedError as exc:
             retained = ProcessCleanupError(
                 "Process inspection was denied during the conversation; "
                 "CodeBuddy cleanup is unverified"
@@ -466,15 +472,15 @@ async def run_codebuddy(
                         reader.result()
                     else:
                         reader.cancel()
-                    if (
-                        reader_error is not None
-                        and cleanup_error is None
-                        and conversation_error is None
-                    ):
-                        raise AssertionError(
+                    if reader_error is not None and cleanup_error is None:
+                        detail = (
                             "CodeBuddy stdout reader failed during shutdown: "
                             f"{reader_error}"
-                        ) from reader_error
+                        )
+                        if conversation_error is not None:
+                            conversation_error.add_note(detail)
+                        else:
+                            raise AssertionError(detail) from reader_error
                 except BaseException as final_error:
                     if cleanup_error is not None:
                         cleanup_error.add_note(
