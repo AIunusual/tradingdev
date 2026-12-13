@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
@@ -265,10 +266,13 @@ async def run_codebuddy(
             start_new_session=True,
             limit=1024 * 1024,
         )
-        identity = process_identity(process.pid)
-        group = _process_group(process.pid)
-        created_after = identity.create_time() - 0.01 if identity is not None else 0.0
+        identity: psutil.Process | None = None
+        group: int | None = None
+        created_after = 0.0
         descendants: set[Any] = set()
+        reader_error: BaseException | None = None
+        capture_error: ProcessCleanupError | None = None
+        deadline = time.monotonic() + timeout_seconds
 
         def observe_processes() -> None:
             descendants.update(process_descendants(identity))
@@ -276,6 +280,7 @@ async def run_codebuddy(
                 descendants.update(_group_processes(group, created_after))
 
         async def read_events() -> None:
+            nonlocal reader_error
             assert process.stdout is not None
             try:
                 async for line in process.stdout:
@@ -287,6 +292,7 @@ async def run_codebuddy(
                         await queue.put(event)
                 await queue.put(None)
             except Exception as error:
+                reader_error = error
                 await queue.put(error)
 
         async def send_message(content: str) -> None:
@@ -300,13 +306,33 @@ async def run_codebuddy(
         turn_event_start = 0
         turn_call_start = 0
         conversation_error: BaseException | None = None
+
+        def check_deadline() -> None:
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+
         try:
+            try:
+                identity = process_identity(process.pid)
+                group = _process_group(process.pid)
+                created_after = (
+                    identity.create_time() - 0.01 if identity is not None else 0.0
+                )
+            except psutil.NoSuchProcess as error:
+                capture_error = ProcessCleanupError(
+                    "Process identity capture failed; CodeBuddy cleanup is unverified"
+                )
+                capture_error.retain(root, "CodeBuddy test workspace")
+                conversation_error = capture_error
+                raise capture_error from error
             async with asyncio.timeout(timeout_seconds):
+                check_deadline()
                 observe_processes()
                 stage = f"turn {turn_number}"
                 await send_message(prompt)
                 while True:
                     event = await queue.get()
+                    check_deadline()
                     observe_processes()
                     if isinstance(event, BaseException):
                         raise AssertionError(
@@ -322,6 +348,7 @@ async def run_codebuddy(
                         event_log.flush()
                     if event.get("type") != "result":
                         continue
+                    check_deadline()
                     if event.get("subtype") != "success":
                         detail = json.dumps(event, ensure_ascii=False)[:600]
                         raise AssertionError(f"CodeBuddy failed: {detail}")
@@ -364,6 +391,18 @@ async def run_codebuddy(
             exit_code = await asyncio.wait_for(process.wait(), timeout=5)
             if exit_code != 0:
                 raise AssertionError(f"CodeBuddy exited with status {exit_code}")
+        except ProcessCleanupError as exc:
+            conversation_error = exc
+            raise
+        except RuntimeError as exc:
+            retained = ProcessCleanupError(
+                "Process inspection was denied during the conversation; "
+                "CodeBuddy cleanup is unverified"
+            )
+            retained.retain(root, "CodeBuddy test workspace")
+            retained.add_note(str(exc))
+            conversation_error = retained
+            raise retained from exc
         except TimeoutError as exc:
             detail = stderr_path.read_text(encoding="utf-8")[-2000:]
             conversation_error = AssertionError(
@@ -376,19 +415,36 @@ async def run_codebuddy(
             conversation_error = AssertionError(f"{exc}\nCodeBuddy stderr:\n{detail}")
             raise conversation_error from exc
         finally:
-            cleanup_error: BaseException | None = None
+            cleanup_error: BaseException | None = capture_error
             try:
                 inspection_error: RuntimeError | None = None
-                retained: ProcessCleanupError | None = None
-                try:
-                    observe_processes()
-                except RuntimeError as error:
-                    inspection_error = error
-                    retained = ProcessCleanupError(
-                        "Process inspection was denied; CodeBuddy cleanup is unverified"
+                final_retained: ProcessCleanupError | None = (
+                    capture_error
+                    if isinstance(capture_error, ProcessCleanupError)
+                    else None
+                )
+                if identity is None and cleanup_error is None:
+                    inspection_error = RuntimeError(
+                        "Process identity is unavailable; "
+                        "CodeBuddy cleanup is unverified"
                     )
-                    retained.retain(root, "CodeBuddy test workspace")
-                    cleanup_error = retained
+                    final_retained = ProcessCleanupError(
+                        "Process identity is unavailable; "
+                        "CodeBuddy cleanup is unverified"
+                    )
+                    final_retained.retain(root, "CodeBuddy test workspace")
+                    cleanup_error = final_retained
+                elif identity is not None:
+                    try:
+                        observe_processes()
+                    except RuntimeError as error:
+                        inspection_error = error
+                        final_retained = ProcessCleanupError(
+                            "Process inspection was denied; "
+                            "CodeBuddy cleanup is unverified"
+                        )
+                        final_retained.retain(root, "CodeBuddy test workspace")
+                        cleanup_error = final_retained
                 try:
                     terminate_tree(identity, descendants)
                 except ProcessCleanupError as error:
@@ -396,8 +452,8 @@ async def run_codebuddy(
                     if cleanup_error is None:
                         cleanup_error = error
                         raise
-                    assert retained is not None
-                    retained.add_note(
+                    assert final_retained is not None
+                    final_retained.add_note(
                         f"Termination after inspection denial failed: {error}"
                     )
                 if inspection_error is not None:
@@ -410,9 +466,22 @@ async def run_codebuddy(
                         reader.result()
                     else:
                         reader.cancel()
+                    if (
+                        reader_error is not None
+                        and cleanup_error is None
+                        and conversation_error is None
+                    ):
+                        raise AssertionError(
+                            "CodeBuddy stdout reader failed during shutdown: "
+                            f"{reader_error}"
+                        ) from reader_error
                 except BaseException as final_error:
                     if cleanup_error is not None:
-                        raise cleanup_error from final_error
+                        cleanup_error.add_note(
+                            f"Cleanup finalization failed: {final_error}"
+                        )
+                        cause = cleanup_error.__cause__
+                        raise cleanup_error from cause
                     if conversation_error is not None:
                         conversation_error.add_note(
                             f"Cleanup finalization failed: {final_error}"

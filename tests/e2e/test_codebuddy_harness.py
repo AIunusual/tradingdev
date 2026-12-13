@@ -20,6 +20,9 @@ from tooling.process_guard import (
     process_descendants as real_process_descendants,
 )
 from tooling.process_guard import (
+    process_identity as real_process_identity,
+)
+from tooling.process_guard import (
     terminate_tree as real_terminate_tree,
 )
 
@@ -283,7 +286,9 @@ def test_event_log_stays_inside_the_temporary_root(
     fake = tmp_path / "fake-codebuddy"
     fake.write_text(
         "#!" + sys.executable + "\n"
-        "import json\n"
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    break\n"
         "print(json.dumps({'type': 'result', 'subtype': 'success', "
         "'result': 'ok'}), flush=True)\n",
         encoding="utf-8",
@@ -317,7 +322,9 @@ def test_event_log_is_removed_with_the_workspace(
         fake = root / "fake-codebuddy"
         fake.write_text(
             "#!" + sys.executable + "\n"
-            "import json\n"
+            "import json, sys\n"
+            "for line in sys.stdin:\n"
+            "    break\n"
             "print(json.dumps({'type': 'result', 'subtype': 'success', "
             "'result': 'ok'}), flush=True)\n",
             encoding="utf-8",
@@ -418,6 +425,231 @@ def test_final_wait_failure_keeps_the_original_cause(
     )
 
 
+def test_identity_capture_failure_retains_the_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys, time\n"
+        "for line in sys.stdin:\n"
+        "    print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n"
+        "    time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    def failing_identity(pid: int) -> Any:
+        real = real_process_identity(pid)
+        assert real is not None
+
+        class MissingIdentity:
+            def __init__(self, process: Any) -> None:
+                self._process = process
+                self.pid = process.pid
+
+            def create_time(self) -> float:
+                raise psutil.NoSuchProcess(self.pid)
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(self._process, name)
+
+        return MissingIdentity(real)
+
+    monkeypatch.setattr(codebuddy_harness, "process_identity", failing_identity)
+
+    with pytest.raises(ProcessCleanupError, match="identity capture failed") as error:
+        asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
+
+    assert tmp_path.resolve() in error.value.retained_workspaces
+
+
+def test_unknown_identity_retains_the_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n"
+        "    break\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    def missing_identity(pid: int) -> Any:
+        del pid
+        return None
+
+    monkeypatch.setattr(codebuddy_harness, "process_identity", missing_identity)
+
+    with pytest.raises(ProcessCleanupError, match="identity is unavailable") as error:
+        asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
+
+    assert tmp_path.resolve() in error.value.retained_workspaces
+
+
+def test_capture_error_with_unknown_identity_retains_the_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n"
+        "    break\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    def missing_identity(pid: int) -> Any:
+        del pid
+        return None
+
+    def denied_group(pid: int) -> int:
+        raise psutil.NoSuchProcess(pid)
+
+    monkeypatch.setattr(codebuddy_harness, "process_identity", missing_identity)
+    monkeypatch.setattr(codebuddy_harness, "_process_group", denied_group)
+
+    with pytest.raises(ProcessCleanupError, match="identity capture failed") as error:
+        asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
+
+    assert tmp_path.resolve() in error.value.retained_workspaces
+
+
+def test_deadline_is_enforced_while_draining_ready_events(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys, time\n"
+        "for line in sys.stdin:\n"
+        "    for _ in range(40):\n"
+        "        print(json.dumps({'type': 'system', 'subtype': 'init', "
+        "'tools': []}), flush=True)\n"
+        "    print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n"
+        "    time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    def slow_observation(identity: Any) -> Any:
+        time.sleep(0.02)
+        return real_process_descendants(identity)
+
+    monkeypatch.setattr(codebuddy_harness, "process_descendants", slow_observation)
+
+    with pytest.raises(AssertionError, match="exceeded 0.2s"):
+        asyncio.run(
+            codebuddy_harness.run_codebuddy(tmp_path, "prompt", timeout_seconds=0.2)
+        )
+
+
+def test_deadline_precedes_queued_reader_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import sys, time\n"
+        "for line in sys.stdin:\n"
+        "    time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    class DeadlineQueue(asyncio.Queue[Any]):
+        def __init__(self) -> None:
+            super().__init__()
+            self.injected = False
+
+        async def get(self) -> Any:
+            if not self.injected:
+                self.injected = True
+                return {"type": "system", "subtype": "init", "tools": []}
+            return RuntimeError("queued reader error")
+
+    monkeypatch.setattr(asyncio, "Queue", DeadlineQueue)
+
+    def slow_observation(identity: Any) -> Any:
+        time.sleep(0.25)
+        return real_process_descendants(identity)
+
+    monkeypatch.setattr(codebuddy_harness, "process_descendants", slow_observation)
+
+    with pytest.raises(AssertionError, match="exceeded 0.2s"):
+        asyncio.run(
+            codebuddy_harness.run_codebuddy(tmp_path, "prompt", timeout_seconds=0.2)
+        )
+
+
+def test_reader_failure_during_shutdown_fails_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n"
+        "    print('x' * (1024 * 1024 + 1), flush=True)\n"
+        "    break\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    with pytest.raises(AssertionError, match="reader failed during shutdown"):
+        asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
+
+
+def test_conversation_inspection_denial_retains_the_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys, time\n"
+        "for line in sys.stdin:\n"
+        "    print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n"
+        "    time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+    calls = 0
+
+    def deny_once(identity: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("injected conversation inspection denial")
+        return real_process_descendants(identity)
+
+    monkeypatch.setattr(codebuddy_harness, "process_descendants", deny_once)
+
+    with pytest.raises(ProcessCleanupError, match="inspection was denied") as error:
+        asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
+
+    assert tmp_path.resolve() in error.value.retained_workspaces
+    assert calls >= 3
+
+
 def test_nonzero_cli_exit_fails_the_conversation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -444,37 +676,35 @@ def test_nonzero_cli_exit_fails_the_conversation(
 def test_timeout_stops_a_live_child_then_removes_the_workspace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    root = None
-    child_pid: int | None = None
-    try:
-        with temporary_mcp_workspace() as workspace:
-            root = workspace.root
-            observed_marker = root / "observed"
-            child_marker = root / "child.pid"
-            fake = root / "fake-codebuddy"
-            fake.write_text(
-                "#!" + sys.executable + "\n"
-                "import subprocess, sys, time\n"
-                "from pathlib import Path\n"
-                f"while not Path({str(observed_marker)!r}).exists(): time.sleep(0.01)\n"
-                "child = subprocess.Popen([sys.executable, '-c', "
-                "'import time; time.sleep(30)'], start_new_session=True)\n"
-                f"Path({str(child_marker)!r}).write_text(str(child.pid))\n"
-                "for line in sys.stdin:\n"
-                "    pass\n",
-                encoding="utf-8",
-            )
-            fake.chmod(0o755)
-            monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+    with temporary_mcp_workspace() as workspace:
+        root = workspace.root
+        observed_marker = root / "observed"
+        child_marker = root / "child.pid"
+        fake = root / "fake-codebuddy"
+        fake.write_text(
+            "#!" + sys.executable + "\n"
+            "import subprocess, sys, time\n"
+            "from pathlib import Path\n"
+            f"while not Path({str(observed_marker)!r}).exists(): time.sleep(0.01)\n"
+            "child = subprocess.Popen([sys.executable, '-c', "
+            "'import time; time.sleep(30)'], start_new_session=True)\n"
+            f"Path({str(child_marker)!r}).write_text(str(child.pid))\n"
+            "for line in sys.stdin:\n"
+            "    pass\n",
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+        monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
 
-            def observe_after_start(identity: Any) -> Any:
-                observed_marker.touch()
-                return real_process_descendants(identity)
+        def observe_after_start(identity: Any) -> Any:
+            observed_marker.touch()
+            return real_process_descendants(identity)
 
-            monkeypatch.setattr(
-                codebuddy_harness, "process_descendants", observe_after_start
-            )
+        monkeypatch.setattr(
+            codebuddy_harness, "process_descendants", observe_after_start
+        )
 
+        try:
             try:
                 asyncio.run(
                     codebuddy_harness.run_codebuddy(root, "prompt", timeout_seconds=2)
@@ -483,28 +713,29 @@ def test_timeout_stops_a_live_child_then_removes_the_workspace(
                 assert "exceeded" in str(error)
             else:
                 pytest.fail("The conversation did not reach its deadline")
-
-            child_pid = int(child_marker.read_text(encoding="utf-8"))
-            deadline = time.monotonic() + 5
-            while True:
-                try:
-                    state = psutil.Process(child_pid).status()
-                except psutil.NoSuchProcess, psutil.ZombieProcess:
-                    break
-                if state == psutil.STATUS_ZOMBIE:
-                    break
-                assert time.monotonic() < deadline, "Timed-out child was not stopped"
-                time.sleep(0.05)
-        assert root is not None and not root.exists()
-    finally:
-        if child_pid is not None:
-            with suppress(
-                psutil.NoSuchProcess, psutil.ZombieProcess, psutil.AccessDenied
-            ):
-                child = psutil.Process(child_pid)
-                if child.is_running() and child.status() != psutil.STATUS_ZOMBIE:
-                    child.kill()
-                    child.wait(timeout=5)
+        finally:
+            child_pid: int | None = None
+            capture_deadline = time.monotonic() + 5
+            while not child_marker.exists() and time.monotonic() < capture_deadline:
+                time.sleep(0.01)
+            if child_marker.exists():
+                child_pid = int(child_marker.read_text(encoding="utf-8"))
+                with suppress(psutil.NoSuchProcess, psutil.ZombieProcess):
+                    real_terminate_tree(psutil.Process(child_pid))
+            if child_pid is not None:
+                deadline = time.monotonic() + 5
+                while True:
+                    try:
+                        state = psutil.Process(child_pid).status()
+                    except psutil.NoSuchProcess, psutil.ZombieProcess:
+                        break
+                    if state == psutil.STATUS_ZOMBIE:
+                        break
+                    assert time.monotonic() < deadline, (
+                        "Timed-out child was not stopped"
+                    )
+                    time.sleep(0.05)
+    assert not root.exists()
 
 
 def test_run_codebuddy_reaps_a_child_started_after_the_initial_snapshot(
@@ -624,7 +855,9 @@ def test_run_codebuddy_without_a_process_group_still_completes(
     fake = tmp_path / "fake-codebuddy"
     fake.write_text(
         "#!" + sys.executable + "\n"
-        "import json\n"
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    break\n"
         "print(json.dumps({'type': 'result', 'subtype': 'success', "
         "'result': 'ok'}), flush=True)\n",
         encoding="utf-8",
@@ -642,7 +875,9 @@ def test_process_inspection_denial_retains_the_workspace(
     fake = tmp_path / "fake-codebuddy"
     fake.write_text(
         "#!" + sys.executable + "\n"
-        "import json\n"
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    break\n"
         "print(json.dumps({'type': 'result', 'subtype': 'success', "
         "'result': 'ok'}), flush=True)\n",
         encoding="utf-8",
@@ -716,7 +951,9 @@ def test_inspection_denial_keeps_cleanup_failure_as_a_diagnostic(
     fake = tmp_path / "fake-codebuddy"
     fake.write_text(
         "#!" + sys.executable + "\n"
-        "import json\n"
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    break\n"
         "print(json.dumps({'type': 'result', 'subtype': 'success', "
         "'result': 'ok'}), flush=True)\n",
         encoding="utf-8",

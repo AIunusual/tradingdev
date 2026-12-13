@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 import zipfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -109,6 +110,32 @@ def _assert_two_versions_were_compared(
         "another",
     )
     assert any(marker in turn.text.lower() for marker in comparison_markers), turn.text
+    clauses = re.split(r"[，,;；。\n]", turn.text.lower())
+    overview_terms = ("概覽", "總覽", "overview")
+    settings_terms = ("設定", "settings")
+    negations = ("沒有", "不含", "無", "without", "no ", "only")
+    no_difference_terms = (
+        "沒有章節差異",
+        "沒有差異",
+        "無差異",
+        "沒有不同",
+        "完全相同",
+        "內容相同",
+        "章節相同",
+        "no section difference",
+        "no differences",
+        "identical",
+    )
+    both_sections_claimed = any(
+        any(term in clause for term in overview_terms)
+        and any(term in clause for term in settings_terms)
+        and not any(term in clause for term in negations)
+        for clause in clauses
+    )
+    assert not (
+        both_sections_claimed
+        and any(term in turn.text.lower() for term in no_difference_terms)
+    ), turn.text
 
 
 @pytest.mark.parametrize("copy_available", [True, False])

@@ -634,7 +634,10 @@ CLI 以 `--print`、`stream-json` 輸入／輸出、`--strict-mcp-config` 與隔
 並停用 session persistence；MCP 初始化指引會以 `--append-system-prompt` 明確附加，
 因為 CLI 不會自行把指引轉送給模型。`TRADINGDEV_CODEBUDDY_EVENTS` 的非空值只用來啟用
 原始事件記錄，固定寫入該次 workspace 的 `codebuddy_events.jsonl`，不接受外部路徑，
-workspace 清理時一併刪除。stdout 讀取失敗會立即結束對話並保留原始例外，不等待逾時；
+workspace 清理時一併刪除。工具參數與結果的節錄仍會輸出到執行進度串流；截斷只限制長度，
+不保證去除敏感資訊，所以該串流不可視為已遮蔽的事件檔；若保留進度輸出，其中的節錄可能比
+workspace 更長壽，應另行遮蔽或避免保留。
+stdout 讀取失敗會立即結束對話或 finalization 並保留原始例外，不等待逾時；
 即使模型回合回報成功，CLI 仍須以退出碼 0 結束。結束時程序防護清理已觀察到的 CLI 及其子程序；
 工作階段中每次事件都會重新觀察，並依 CLI 啟動時建立的獨立 process group 追蹤快照後
 才建立、且可能比 CLI 晚結束的子程序；無法確認停止時保留 workspace。

@@ -83,38 +83,47 @@ def _inline_html_separator(content: str) -> str:
 
 
 _HIDDEN_HTML_BODIES = frozenset({"script", "style"})
-_HIDDEN_HTML_ATTRIBUTES = frozenset({"hidden", "aria-hidden"})
 
 
 def _hidden_attribute(attrs: list[tuple[str, str | None]]) -> bool:
     return any(
-        name.lower() in _HIDDEN_HTML_ATTRIBUTES and value not in {"false", "0"}
+        name.lower() == "hidden"
+        or (
+            name.lower() == "aria-hidden"
+            and (value or "").strip().lower() not in {"false", "0"}
+        )
         for name, value in attrs
     )
 
 
 class _HTMLVisibility(HTMLParser):
-    """Track HTML elements whose contents are not visible to the reader."""
+    """Track every open element and whether its contents are hidden."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self.hidden_tags: list[str] = []
+        self.elements: list[tuple[str, bool]] = []
 
     @property
     def hidden(self) -> bool:
-        return bool(self.hidden_tags)
+        return any(hidden for _, hidden in self.elements)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag.lower() in _HIDDEN_HTML_BODIES or _hidden_attribute(attrs):
-            self.hidden_tags.append(tag.lower())
+        lowered = tag.lower()
+        self.elements.append(
+            (
+                lowered,
+                self.hidden
+                or lowered in _HIDDEN_HTML_BODIES
+                or _hidden_attribute(attrs),
+            )
+        )
 
     def handle_endtag(self, tag: str) -> None:
         lowered = tag.lower()
-        if lowered not in self.hidden_tags:
-            return
-        while self.hidden_tags:
-            if self.hidden_tags.pop() == lowered:
-                break
+        for index in range(len(self.elements) - 1, -1, -1):
+            if self.elements[index][0] == lowered:
+                del self.elements[index:]
+                return
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         return
@@ -251,7 +260,9 @@ def delivered_http_links(text: str) -> list[str]:
             for child in block.children or []:
                 if child.type == "link_open":
                     flush(parts)
-                    destinations.append(str(child.attrGet("href") or ""))
+                    destinations.append(
+                        "" if hidden.hidden else str(child.attrGet("href") or "")
+                    )
                 elif child.type == "link_close":
                     flush(parts)
                     add(destinations.pop())

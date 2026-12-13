@@ -600,6 +600,26 @@ def test_delivered_http_links_ignore_nested_hidden_html_text() -> None:
     assert delivered_http_links(text) == []
 
 
+def test_delivered_http_links_keep_outer_hidden_until_its_matching_close() -> None:
+    hidden_url = "http://example.invalid/nested-hidden"
+    text = f"下載：<span hidden><span>過期</span>{hidden_url}</span> {_DOWNLOAD_URL}"
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
+def test_delivered_http_links_ignore_hidden_attribute_with_false_value() -> None:
+    text = f'<div hidden="false">{_DOWNLOAD_URL}</div>\n仍可取得。'
+
+    assert delivered_http_links(text) == []
+
+
+def test_delivered_http_links_ignore_markdown_link_opened_while_hidden() -> None:
+    hidden_url = "http://example.invalid/hidden-markdown"
+    text = f"下載：<span hidden>[隱藏]({hidden_url})</span> [可見]({_DOWNLOAD_URL})"
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
 def test_delivered_http_links_ignore_non_http_anchor_href() -> None:
     text = f'下載：<a href="ftp://example.invalid/file">開啟</a> {_DOWNLOAD_URL}'
 
