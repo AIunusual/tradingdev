@@ -82,20 +82,29 @@ def _inline_html_separator(content: str) -> str:
     return _html_separator(match.group(1)) if match else ""
 
 
+_HIDDEN_HTML_BODIES = frozenset({"script", "style"})
+
+
 class _VisibleHTMLText(HTMLParser):
-    """Retain rendered HTML text but drop tags and their attribute values."""
+    """Retain rendered HTML text but drop tags, attributes and hidden bodies."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
+        self._hidden_depth = 0
 
     def handle_data(self, data: str) -> None:
-        self.parts.append(data)
+        if not self._hidden_depth:
+            self.parts.append(data)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() in _HIDDEN_HTML_BODIES:
+            self._hidden_depth += 1
         self.parts.append(_html_separator(tag))
 
     def handle_endtag(self, tag: str) -> None:
+        if tag.lower() in _HIDDEN_HTML_BODIES:
+            self._hidden_depth = max(0, self._hidden_depth - 1)
         self.parts.append(_html_separator(tag))
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -123,43 +132,53 @@ def _visible_html_block(content: str) -> str:
         index = len(content) if end < 0 else end + len("-->")
 
 
-def _visible_source(text: str) -> str:
-    """Rebuild the source that Markdown renders, without hidden comment bodies."""
-    blocks: list[str] = []
-    for token in MarkdownIt("commonmark").parse(text):
-        if token.type == "html_block":
-            blocks.append(_visible_html_block(token.content))
-        elif token.type in {"fence", "code_block"}:
-            blocks.append(token.content)
-        elif token.type == "inline":
-            parts: list[str] = []
-            for child in token.children or []:
-                if child.type == "html_inline":
-                    parts.append(_inline_html_separator(child.content))
-                elif child.type in {"text", "code_inline", "image"}:
-                    parts.append(child.content)
-                elif child.type in {"softbreak", "hardbreak"}:
-                    parts.append("\n")
-            blocks.append("".join(parts))
-    return "\n".join(blocks)
+def _http_candidate(value: str) -> str:
+    return value.rstrip(_TRAILING_PUNCTUATION).strip(_URL_DECORATION)
 
 
 def delivered_http_links(text: str) -> list[str]:
-    """Collect visible HTTP(S) links from a reply in reply order."""
+    """Collect visible HTTP(S) links from a reply in source encounter order."""
     links: list[str] = []
+    seen: set[str] = set()
+
+    def add(link: str) -> None:
+        decoded = unescape(link)
+        if urlsplit(decoded).scheme not in {"http", "https"} or decoded in seen:
+            return
+        seen.add(decoded)
+        links.append(decoded)
+
+    def add_visible(content: str) -> None:
+        for match in _HTTP_URL.finditer(content):
+            add(_http_candidate(match.group(0)))
+
+    def flush(parts: list[str]) -> None:
+        if parts:
+            add_visible("".join(parts))
+            parts.clear()
+
     for block in MarkdownIt("commonmark").parse(text):
-        for token in block.children or []:
-            if token.type != "link_open":
-                continue
-            href = str(token.attrGet("href"))
-            if urlsplit(href).scheme in {"http", "https"}:
-                links.append(href)
-    decoded_links = {unescape(link) for link in links}
-    for match in _HTTP_URL.finditer(_visible_source(text)):
-        candidate = match.group(0).rstrip(_TRAILING_PUNCTUATION).strip(_URL_DECORATION)
-        if candidate in links or unescape(candidate) in decoded_links:
-            continue
-        links.append(candidate)
+        if block.type == "html_block":
+            add_visible(_visible_html_block(block.content))
+        elif block.type in {"fence", "code_block"}:
+            add_visible(block.content)
+        elif block.type == "inline":
+            parts: list[str] = []
+            destinations: list[str] = []
+            for child in block.children or []:
+                if child.type == "link_open":
+                    flush(parts)
+                    destinations.append(str(child.attrGet("href") or ""))
+                elif child.type == "link_close":
+                    flush(parts)
+                    add(destinations.pop())
+                elif child.type == "html_inline":
+                    parts.append(_inline_html_separator(child.content))
+                elif child.type in {"text", "code_inline"}:
+                    parts.append(child.content)
+                elif child.type in {"softbreak", "hardbreak"}:
+                    parts.append("\n")
+            flush(parts)
     return links
 
 

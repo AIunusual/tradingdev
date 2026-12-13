@@ -447,6 +447,22 @@ def test_codebuddy_binary_override_is_absolute_before_cwd_changes(
     assert Path(resolved) == binary.resolve()
 
 
+def test_codebuddy_binary_found_via_relative_path_is_absolute(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    binary = tmp_path / "codebuddy"
+    binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    binary.chmod(0o755)
+    monkeypatch.delenv("TRADINGDEV_CODEBUDDY_BIN", raising=False)
+    monkeypatch.setenv("PATH", ".")
+    monkeypatch.chdir(tmp_path)
+
+    resolved = environment.resolve_codebuddy_binary()
+
+    assert Path(resolved).is_absolute()
+    assert Path(resolved) == binary.resolve()
+
+
 @pytest.mark.parametrize("unauthenticated", [False, True])
 def test_codebuddy_probe_uses_a_clean_environment_and_hides_diagnostics(
     tmp_path: Path,

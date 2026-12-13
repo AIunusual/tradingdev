@@ -594,6 +594,38 @@ def test_delivered_http_links_ignore_block_tag_inside_inline_comment() -> None:
     assert delivered_http_links(text) == ["http://example.invalid/report"]
 
 
+@pytest.mark.parametrize("tag", ["script", "style"])
+def test_delivered_http_links_ignore_script_and_style_bodies(tag: str) -> None:
+    text = f"<{tag}>{_DOWNLOAD_URL}</{tag}>"
+
+    assert delivered_http_links(text) == []
+
+
+def test_delivered_http_links_ignore_image_alt_text() -> None:
+    alt = "https://example.invalid/image-alt"
+    image = (
+        "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+    )
+    text = f"![{alt}]({image})"
+
+    assert delivered_http_links(text) == []
+
+
+def test_delivered_http_links_keep_bare_url_before_markdown_destination() -> None:
+    first = "https://example.invalid/first"
+    second = "https://example.invalid/second"
+    text = f"{first} [說明]({second})"
+
+    assert delivered_http_links(text) == [first, second]
+
+
+def test_delivered_http_links_deduplicate_repeated_markdown_destinations() -> None:
+    url = "https://example.invalid/repeated"
+    text = f"[下載]({url}) 再次 [開啟]({url})"
+
+    assert delivered_http_links(text) == [url]
+
+
 _FIRST_MANIFEST = "report:" + "a" * 64 + ":manifest"
 _SECOND_MANIFEST = "report:" + "b" * 64 + ":manifest"
 _FIRST_HASH = "c" * 64

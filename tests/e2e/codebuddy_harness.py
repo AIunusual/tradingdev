@@ -9,6 +9,7 @@ import sys
 from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
+import psutil
 from tooling.environment import DESKTOP_OVERRIDE_KEYS as DESKTOP_OVERRIDE_KEYS
 from tooling.environment import codebuddy_clean_environment, resolve_codebuddy_binary
 from tooling.process_guard import (
@@ -31,6 +32,40 @@ if TYPE_CHECKING:
 DISCOVERY_TOOLS = ("WaitForMcpServers", "ToolSearch")
 INTERNAL_TOOLS = (*DISCOVERY_TOOLS, "DeferExecuteTool")
 MCP_PREFIX = "mcp__tradingdev__"
+
+
+def _process_group(pid: int) -> int | None:
+    """Capture the dedicated process group created for this CLI session."""
+    try:
+        return os.getpgid(pid)
+    except ProcessLookupError, PermissionError:
+        return None
+
+
+def _group_processes(group: int, created_after: float) -> set[psutil.Process]:
+    """Find children born in this CLI's group, even after its leader exits."""
+    members: set[psutil.Process] = set()
+    for process in psutil.process_iter():
+        try:
+            if process.pid == os.getpid():
+                continue
+            if process.create_time() < created_after:
+                continue
+            if os.getpgid(process.pid) != group:
+                continue
+            members.add(process)
+        except (
+            psutil.NoSuchProcess,
+            psutil.ZombieProcess,
+            psutil.AccessDenied,
+            ProcessLookupError,
+            PermissionError,
+            KeyError,
+            TypeError,
+            ValueError,
+        ):
+            continue
+    return members
 
 
 def _short(value: Any) -> str:
@@ -230,10 +265,14 @@ async def run_codebuddy(
             limit=1024 * 1024,
         )
         identity = process_identity(process.pid)
+        group = _process_group(process.pid)
+        created_after = identity.create_time() - 0.01 if identity is not None else 0.0
         descendants: set[Any] = set()
 
         def observe_processes() -> None:
             descendants.update(process_descendants(identity))
+            if group is not None:
+                descendants.update(_group_processes(group, created_after))
 
         async def read_events() -> None:
             assert process.stdout is not None
@@ -263,6 +302,7 @@ async def run_codebuddy(
                 await send_message(prompt)
                 while True:
                     event = await queue.get()
+                    observe_processes()
                     if event is None:
                         raise AssertionError(
                             "CodeBuddy CLI exited before returning a result"
@@ -325,6 +365,15 @@ async def run_codebuddy(
         finally:
             cleanup_error: BaseException | None = None
             try:
+                try:
+                    observe_processes()
+                except RuntimeError as error:
+                    retained = ProcessCleanupError(
+                        "Process inspection was denied; CodeBuddy cleanup is unverified"
+                    )
+                    retained.retain(root, "CodeBuddy test workspace")
+                    cleanup_error = retained
+                    raise retained from error
                 try:
                     terminate_tree(identity, descendants)
                 except ProcessCleanupError as error:

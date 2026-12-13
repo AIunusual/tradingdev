@@ -631,11 +631,14 @@ CodeBuddy 入口在選定情境後，以隔離 workspace 執行一次最小的 `
 CLI 以 `--print`、`stream-json` 輸入／輸出、`--strict-mcp-config` 與隔離 MCP 設定執行，
 並停用 session persistence；MCP 初始化指引會以 `--append-system-prompt` 明確附加，
 因為 CLI 不會自行把指引轉送給模型。結束時程序防護清理已觀察到的 CLI 及其子程序；
-若 CLI 在快照後才建立子程序且未自行回收，該子程序不在可驗證範圍內。
-清理無法驗證時，`ProcessCleanupError` 會帶回所屬 workspace；stdio fixture 仍會嘗試
-停止 worker，並把額外失敗記錄在原錯誤，HTTP fixture 會從 exception group 辨識巢狀
-retain 紀錄。最後的等待或 reader 失敗不得覆蓋已標記的清理錯誤與 retain 資訊；
-fixture 保留目錄及診斷，不刪除檔案。CLI 沒有已驗證的 MCP 工具白名單，harness 在事件中
+工作階段中每次事件都會重新觀察，並依 CLI 啟動時建立的獨立 process group 追蹤快照後
+才建立、且可能比 CLI 晚結束的子程序；無法確認停止時保留 workspace。
+清理無法驗證時，`ProcessCleanupError` 會帶回所屬 workspace；stdio 與 HTTP fixture 都會
+從巢狀 exception group 辨識 retain 紀錄，stdio fixture 仍會嘗試停止 worker，並把額外失敗
+記錄在原錯誤。最後的等待或 reader 失敗不得覆蓋已標記的清理錯誤與 retain 資訊；
+fixture 保留目錄及診斷，不刪除檔案。CLI 行程沿用宿主環境，只移除 WorkBuddy desktop
+注入的覆蓋；登入所需的既有憑證因此可被 CLI 讀取，但未驗證它們會傳給模型或 provider。
+CLI 沒有已驗證的 MCP 工具白名單，harness 在事件中
 拒絕非允許的 MCP 工具；此檢查
 與工具次數上限都發生在 CLI 內部呼叫之後，所以只能讓情境失敗，不能阻止該次工具副作用。
 

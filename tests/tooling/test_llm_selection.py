@@ -539,9 +539,11 @@ def test_codebuddy_rejects_unsupported_sampling_options(
 
 def _run_codebuddy_script(*arguments: str) -> subprocess.CompletedProcess[str]:
     root = Path(__file__).resolve().parents[2]
+    environment = {**os.environ, "PYTEST_ADDOPTS": ""}
     return subprocess.run(  # noqa: S603
         ["/bin/bash", str(root / "scripts/check-llm-codebuddy.sh"), *arguments],
         cwd=root,
+        env=environment,
         capture_output=True,
         text=True,
         check=False,
@@ -571,6 +573,21 @@ def test_codebuddy_script_forwards_model_selection_and_timeout() -> None:
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "model=fixture-model" in result.stdout
+    assert "1/76 tests collected" in result.stdout
+
+
+def test_codebuddy_script_clears_parent_pytest_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-n 2")
+    result = _run_codebuddy_script(
+        "--collect-only",
+        "-q",
+        "-k",
+        CODEBUDDY_SCENARIOS[0],
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
     assert "1/76 tests collected" in result.stdout
 
 

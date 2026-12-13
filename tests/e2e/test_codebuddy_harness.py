@@ -4,13 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
+import psutil
 import pytest
-from tooling.process_guard import ProcessCleanupError
+from tooling.process_guard import (
+    ProcessCleanupError,
+)
+from tooling.process_guard import (
+    process_descendants as real_process_descendants,
+)
+from tooling.process_guard import (
+    terminate_tree as real_terminate_tree,
+)
 
 from tests.e2e import codebuddy_harness
 from tests.e2e.llm_client import ToolCall
@@ -256,6 +266,160 @@ def test_run_codebuddy_drives_two_stream_turns_and_reaps_the_process(
     logged = [json.loads(line) for line in events_path.read_text().splitlines()]
     assert any(event.get("type") == "result" for event in logged)
     assert "[codebuddy] MCP call list_strategies" in capsys.readouterr().out
+
+
+def test_run_codebuddy_reaps_a_child_started_after_the_initial_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    observed_marker = tmp_path / "observed"
+    child_marker = tmp_path / "child.pid"
+    child_observed = tmp_path / "child-observed"
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, subprocess, sys, time\n"
+        "from pathlib import Path\n"
+        f"while not Path({str(observed_marker)!r}).exists(): time.sleep(0.01)\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; "
+        "time.sleep(30)'])\n"
+        f"Path({str(child_marker)!r}).write_text(str(child.pid))\n"
+        "print(json.dumps({'type': 'system', 'subtype': 'init', 'tools': []}), "
+        "flush=True)\n"
+        f"while not Path({str(child_observed)!r}).exists(): time.sleep(0.01)\n"
+        "print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+    observed_descendants: set[int] = set()
+    real_group_processes = codebuddy_harness._group_processes
+
+    def observe_after_snapshot(identity: Any) -> Any:
+        observed_marker.touch()
+        return real_process_descendants(identity)
+
+    def observe_group(group: int, created_after: float) -> Any:
+        members = real_group_processes(group, created_after)
+        if child_marker.exists() and int(child_marker.read_text()) in {
+            process.pid for process in members
+        }:
+            child_observed.touch()
+        return members
+
+    def record_descendants(leader: Any, descendants: Any = None, **kwargs: Any) -> Any:
+        if descendants:
+            observed_descendants.update(process.pid for process in descendants)
+        return real_terminate_tree(leader, descendants, **kwargs)
+
+    monkeypatch.setattr(
+        codebuddy_harness, "process_descendants", observe_after_snapshot
+    )
+    monkeypatch.setattr(codebuddy_harness, "_group_processes", observe_group)
+    monkeypatch.setattr(codebuddy_harness, "terminate_tree", record_descendants)
+    try:
+        asyncio.run(
+            codebuddy_harness.run_codebuddy(tmp_path, "prompt", timeout_seconds=10)
+        )
+
+        child_pid = int(child_marker.read_text(encoding="utf-8"))
+        assert child_observed.exists()
+        assert child_pid in observed_descendants
+        with suppress(psutil.NoSuchProcess, psutil.ZombieProcess):
+            assert psutil.Process(child_pid).status() == psutil.STATUS_ZOMBIE
+    finally:
+        if child_marker.exists():
+            with suppress(
+                psutil.NoSuchProcess, psutil.ZombieProcess, psutil.AccessDenied
+            ):
+                child = psutil.Process(int(child_marker.read_text(encoding="utf-8")))
+                if child.is_running() and child.status() != psutil.STATUS_ZOMBIE:
+                    child.kill()
+                    child.wait(timeout=5)
+
+
+def test_process_group_lookup_failure_is_not_fatal() -> None:
+    process_group = codebuddy_harness._process_group
+
+    assert process_group(-1) is None
+
+
+def test_group_member_scan_skips_uninspectable_processes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class OpaqueProcess:
+        pid = 999_999
+
+        def create_time(self) -> float:
+            return 1.0
+
+    def deny(*_: Any) -> int:
+        raise PermissionError
+
+    monkeypatch.setattr(psutil, "process_iter", lambda: [OpaqueProcess()])
+    monkeypatch.setattr(os, "getpgid", deny)
+    group_processes = codebuddy_harness._group_processes
+
+    assert group_processes(123, 0.0) == set()
+
+
+def test_group_member_scan_ignores_other_process_groups(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class OtherGroupProcess:
+        pid = 999_999
+
+        def create_time(self) -> float:
+            return 1.0
+
+    monkeypatch.setattr(psutil, "process_iter", lambda: [OtherGroupProcess()])
+    monkeypatch.setattr(os, "getpgid", lambda _: 999)
+    group_processes = codebuddy_harness._group_processes
+
+    assert group_processes(123, 0.0) == set()
+
+
+def test_run_codebuddy_without_a_process_group_still_completes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json\n"
+        "print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+    monkeypatch.setattr(codebuddy_harness, "_process_group", lambda _: None)
+
+    assert asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt")) == []
+
+
+def test_process_inspection_denial_retains_the_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json\n"
+        "print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    def deny(*_: Any) -> None:
+        raise RuntimeError("injected inspection denial")
+
+    monkeypatch.setattr(codebuddy_harness, "process_descendants", deny)
+
+    with pytest.raises(ProcessCleanupError, match="inspection was denied") as error:
+        asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
+
+    assert tmp_path.resolve() in error.value.retained_workspaces
 
 
 def test_execution_plan_workflow_uses_codebuddy_harness(
@@ -748,6 +912,32 @@ def test_stdio_workspace_removes_files_after_success() -> None:
     assert not root.exists()
 
 
+def test_stdio_workspace_removes_files_on_unrelated_failure() -> None:
+    root = None
+    with (
+        pytest.raises(RuntimeError, match="unrelated"),
+        temporary_mcp_workspace() as workspace,
+    ):
+        root = workspace.root
+        raise RuntimeError("unrelated test failure")
+    assert root is not None and not root.exists()
+
+
+def test_stdio_workspace_removes_files_on_unrelated_exception_group() -> None:
+    root = None
+    failure = ExceptionGroup(
+        "unrelated group", [RuntimeError("unrelated test failure")]
+    )
+    with (
+        pytest.raises(BaseExceptionGroup) as caught,
+        temporary_mcp_workspace() as workspace,
+    ):
+        root = workspace.root
+        raise failure
+    assert caught.value is failure
+    assert root is not None and not root.exists()
+
+
 def test_stdio_workspace_retains_files_when_worker_cleanup_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -845,6 +1035,41 @@ def test_stdio_workspace_notes_worker_failure_on_retained_path(
             "injected worker cleanup failure" in note
             for note in getattr(error.value, "__notes__", ())
         )
+    finally:
+        if root is not None and root.exists():
+            import shutil
+
+            shutil.rmtree(root)
+
+
+def _nested_exceptions(error: BaseException) -> list[BaseException]:
+    if not isinstance(error, BaseExceptionGroup):
+        return [error]
+    nested: list[BaseException] = []
+    for child in error.exceptions:
+        nested.extend(_nested_exceptions(child))
+    return nested
+
+
+def test_stdio_workspace_retains_cleanup_error_raised_inside_connect() -> None:
+    root: Path | None = None
+    failure: ProcessCleanupError | None = None
+
+    async def check() -> None:
+        nonlocal root, failure
+        with temporary_mcp_workspace() as workspace:
+            root = workspace.root
+            failure = ProcessCleanupError(
+                "injected cleanup uncertainty", retained_workspaces=[root]
+            )
+            async with workspace.connect():
+                raise failure
+
+    try:
+        with pytest.raises(BaseExceptionGroup) as caught:
+            asyncio.run(check())
+        assert any(nested is failure for nested in _nested_exceptions(caught.value))
+        assert root is not None and root.exists()
     finally:
         if root is not None and root.exists():
             import shutil

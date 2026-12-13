@@ -186,7 +186,7 @@ def resolve_codebuddy_binary() -> str:
         return str(binary.resolve())
     found = shutil.which("codebuddy")
     if found:
-        return found
+        return str(Path(found).resolve())
     installed = Path.home() / ".npm-global/bin/codebuddy"
     if installed.is_file():
         return str(installed)

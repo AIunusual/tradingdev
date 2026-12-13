@@ -328,6 +328,14 @@ def worker_is_alive(process: psutil.Process) -> bool:
         return False
 
 
+def _retains_workspace(error: BaseException, root: Path) -> bool:
+    if isinstance(error, ProcessCleanupError):
+        return root in error.retained_workspaces
+    if isinstance(error, BaseExceptionGroup):
+        return any(_retains_workspace(child, root) for child in error.exceptions)
+    return False
+
+
 @contextmanager
 def temporary_mcp_workspace() -> Generator[MCPWorkspace]:
     # Also used outside pytest; stop detached workers before removing files.
@@ -343,8 +351,8 @@ def temporary_mcp_workspace() -> Generator[MCPWorkspace]:
 
     try:
         yield workspace
-    except ProcessCleanupError as error:
-        retain = directory in error.retained_workspaces
+    except (ProcessCleanupError, BaseExceptionGroup) as error:
+        retain = _retains_workspace(error, directory)
         try:
             stop_workers()
         except Exception as cleanup_failure:
