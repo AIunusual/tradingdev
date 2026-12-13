@@ -6,6 +6,7 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from html import unescape
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
@@ -30,6 +31,24 @@ _TRAILING_PUNCTUATION = ".,;:!?"
 _URL_DECORATION = "*_`~"
 
 
+class _VisibleHTMLText(HTMLParser):
+    """Retain rendered HTML text but drop tags and their attribute values."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+
+    def handle_data(self, data: str) -> None:
+        self.parts.append(data)
+
+
+def _visible_html_text(content: str) -> str:
+    parser = _VisibleHTMLText()
+    parser.feed(content)
+    parser.close()
+    return "".join(parser.parts)
+
+
 def _visible_html_block(content: str) -> str:
     """Drop HTML comment bodies, including a comment with no closing marker."""
     parts: list[str] = []
@@ -38,7 +57,7 @@ def _visible_html_block(content: str) -> str:
         start = content.find("<!--", index)
         if start < 0:
             parts.append(content[index:])
-            return "".join(parts)
+            return _visible_html_text("".join(parts))
         parts.append(content[index:start])
         end = content.find("-->", start + len("<!--"))
         index = len(content) if end < 0 else end + len("-->")
@@ -56,9 +75,8 @@ def _visible_source(text: str) -> str:
             parts: list[str] = []
             for child in token.children or []:
                 if child.type == "html_inline":
-                    if not child.content.lstrip().startswith("<!--"):
-                        parts.append(child.content)
-                elif child.type in {"text", "code_inline", "image"}:
+                    continue
+                if child.type in {"text", "code_inline", "image"}:
                     parts.append(child.content)
                 elif child.type in {"softbreak", "hardbreak"}:
                     parts.append("\n")

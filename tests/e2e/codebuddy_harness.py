@@ -323,16 +323,23 @@ async def run_codebuddy(
             detail = stderr_path.read_text(encoding="utf-8")[-2000:]
             raise AssertionError(f"{exc}\nCodeBuddy stderr:\n{detail}") from exc
         finally:
+            cleanup_error: BaseException | None = None
             try:
                 try:
                     terminate_tree(identity, descendants)
                 except ProcessCleanupError as error:
                     error.retain(root, "CodeBuddy test workspace")
+                    cleanup_error = error
                     raise
             finally:
-                await asyncio.wait_for(process.wait(), timeout=3)
-                if reader.done():
-                    reader.result()
-                else:
-                    reader.cancel()
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=3)
+                    if reader.done():
+                        reader.result()
+                    else:
+                        reader.cancel()
+                except BaseException as final_error:
+                    if cleanup_error is not None:
+                        raise cleanup_error from final_error
+                    raise
     return calls

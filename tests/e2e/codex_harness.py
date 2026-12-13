@@ -259,14 +259,21 @@ async def run_codex(
             details = stderr_path.read_text(encoding="utf-8")[-4000:]
             raise AssertionError(f"{exc}\nCodex stderr:\n{details}") from exc
         finally:
+            cleanup_error: BaseException | None = None
             try:
                 try:
                     terminate_tree(identity, descendants)
                 except ProcessCleanupError as error:
                     error.retain(root, "Codex test workspace")
+                    cleanup_error = error
                     raise
             finally:
-                await asyncio.wait_for(process.wait(), timeout=3)
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=3)
+                except BaseException as final_error:
+                    if cleanup_error is not None:
+                        raise cleanup_error from final_error
+                    raise
 
 
 def verify_generated_strategy(

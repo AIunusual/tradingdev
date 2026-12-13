@@ -30,6 +30,14 @@ if TYPE_CHECKING:
     import pytest
 
 
+def _retains_workspace(error: BaseException, root: Path) -> bool:
+    if isinstance(error, ProcessCleanupError):
+        return root in error.retained_workspaces
+    if isinstance(error, BaseExceptionGroup):
+        return any(_retains_workspace(child, root) for child in error.exceptions)
+    return False
+
+
 @dataclass
 class HTTPPlanServer:
     root: Path
@@ -164,8 +172,8 @@ async def http_plan_server(
                 assert not server.server_state.tasks
                 assert not server.server_state.connections
                 stopped = True
-    except ProcessCleanupError as error:
-        retain = root in error.retained_workspaces
+    except (ProcessCleanupError, BaseExceptionGroup) as error:
+        retain = _retains_workspace(error, root)
         raise
     finally:
         if not stopped:

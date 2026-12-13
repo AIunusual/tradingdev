@@ -334,10 +334,24 @@ def temporary_mcp_workspace() -> Generator[MCPWorkspace]:
     directory = Path(mkdtemp(prefix="tradingdev-mcp-test-")).resolve()
     workspace = MCPWorkspace(directory)
     retain = False
+
+    def stop_workers() -> None:
+        workspace.stop_workers()
+        from tests.runtime_cleanup import recover_test_strategy_units
+
+        recover_test_strategy_units(directory)
+
     try:
         yield workspace
     except ProcessCleanupError as error:
         retain = directory in error.retained_workspaces
+        try:
+            stop_workers()
+        except Exception as cleanup_failure:
+            error.add_note(
+                f"Worker cleanup failed; temporary directory retained: "
+                f"{directory}: {cleanup_failure}"
+            )
         raise
     finally:
         if retain:
@@ -347,10 +361,7 @@ def temporary_mcp_workspace() -> Generator[MCPWorkspace]:
             )
         else:
             try:
-                workspace.stop_workers()
-                from tests.runtime_cleanup import recover_test_strategy_units
-
-                recover_test_strategy_units(directory)
+                stop_workers()
             except Exception as error:
                 raise RuntimeError(
                     f"Worker cleanup failed; temporary directory retained: {directory}"

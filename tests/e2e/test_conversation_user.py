@@ -551,6 +551,18 @@ def test_delivered_http_links_keep_url_after_visible_html_tag() -> None:
     assert delivered_http_links(text) == [other]
 
 
+def test_delivered_http_links_ignore_url_in_html_block_attribute() -> None:
+    text = f'<div data-download="{_DOWNLOAD_URL}">15 分鐘</div>'
+
+    assert delivered_http_links(text) == []
+
+
+def test_delivered_http_links_ignore_url_in_inline_html_attribute() -> None:
+    text = f'目前狀態：<span data-download="{_DOWNLOAD_URL}">15 分鐘</span>'
+
+    assert delivered_http_links(text) == []
+
+
 _FIRST_MANIFEST = "report:" + "a" * 64 + ":manifest"
 _SECOND_MANIFEST = "report:" + "b" * 64 + ":manifest"
 _FIRST_HASH = "c" * 64

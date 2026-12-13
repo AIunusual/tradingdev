@@ -510,6 +510,52 @@ def test_codex_cleanup_failure_retains_the_workspace(
         assert root.resolve() in error.value.retained_workspaces
 
 
+def test_codex_cleanup_failure_survives_final_wait_timeout(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    def fail_cleanup(leader: Any, descendants: Any = None) -> None:
+        verified_terminate_tree(leader, descendants)
+        raise ProcessCleanupError("injected cleanup uncertainty")
+
+    async def wait(process: asyncio.subprocess.Process) -> int:
+        await asyncio.sleep(30)
+        return 0
+
+    monkeypatch.setattr(codex_harness, "terminate_tree", fail_cleanup)
+    monkeypatch.setattr(
+        codex_harness,
+        "_command",
+        lambda root, model, reasoning_effort: [sys.executable, "-c", _WAITING_CLIENT],
+    )
+    monkeypatch.setattr(asyncio.subprocess.Process, "wait", wait)
+
+    with TemporaryDirectory(prefix="tradingdev-codex-retention-wait-") as temporary:
+        root = Path(temporary)
+        with pytest.raises(ProcessCleanupError) as error:
+            asyncio.run(codex_harness.run_codex(root, "prompt", timeout_seconds=0.2))
+        assert root.resolve() in error.value.retained_workspaces
+
+
+def test_codex_final_wait_failure_propagates_without_cleanup_error(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    async def wait(process: asyncio.subprocess.Process) -> int:
+        await asyncio.sleep(30)
+        return 0
+
+    monkeypatch.setattr(
+        codex_harness,
+        "_command",
+        lambda root, model, reasoning_effort: [sys.executable, "-c", _WAITING_CLIENT],
+    )
+    monkeypatch.setattr(asyncio.subprocess.Process, "wait", wait)
+
+    with TemporaryDirectory(prefix="tradingdev-codex-wait-") as temporary:
+        root = Path(temporary)
+        with pytest.raises(TimeoutError):
+            asyncio.run(codex_harness.run_codex(root, "prompt", timeout_seconds=0.2))
+
+
 def test_verifier_reaps_process_when_cleanup_verification_fails(
     monkeypatch: MonkeyPatch,
 ) -> None:

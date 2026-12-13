@@ -621,6 +621,125 @@ def test_cleanup_failure_retains_the_codebuddy_workspace(
     assert tmp_path.resolve() in error.value.retained_workspaces
 
 
+def test_cleanup_failure_survives_pending_final_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    def fail_cleanup(*args: Any, **kwargs: Any) -> None:
+        raise ProcessCleanupError("injected cleanup uncertainty")
+
+    wait_calls = 0
+    original_wait = asyncio.subprocess.Process.wait
+
+    async def wait(process: asyncio.subprocess.Process) -> int:
+        nonlocal wait_calls
+        wait_calls += 1
+        if wait_calls == 2:
+            await asyncio.sleep(30)
+        return await original_wait(process)
+
+    monkeypatch.setattr(codebuddy_harness, "terminate_tree", fail_cleanup)
+    monkeypatch.setattr(asyncio.subprocess.Process, "wait", wait)
+
+    with pytest.raises(ProcessCleanupError) as error:
+        asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
+
+    assert wait_calls == 2
+    assert tmp_path.resolve() in error.value.retained_workspaces
+
+
+def test_cleanup_failure_survives_reader_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    def fail_cleanup(*args: Any, **kwargs: Any) -> None:
+        raise ProcessCleanupError("injected cleanup uncertainty")
+
+    original_create_task = asyncio.create_task
+
+    class FailingReader:
+        def __init__(self, task: asyncio.Task[Any]) -> None:
+            self.task = task
+
+        def done(self) -> bool:
+            return True
+
+        def result(self) -> Any:
+            raise RuntimeError("injected reader failure")
+
+        def cancel(self) -> bool:
+            return self.task.cancel()
+
+    def create_task(coroutine: Any, **kwargs: Any) -> Any:
+        task = original_create_task(coroutine, **kwargs)
+        if getattr(coroutine, "__qualname__", "").endswith("read_events"):
+            return FailingReader(task)
+        return task
+
+    monkeypatch.setattr(codebuddy_harness, "terminate_tree", fail_cleanup)
+    monkeypatch.setattr(asyncio, "create_task", create_task)
+
+    with pytest.raises(ProcessCleanupError) as error:
+        asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
+
+    assert tmp_path.resolve() in error.value.retained_workspaces
+
+
+def test_final_wait_failure_propagates_without_cleanup_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    wait_calls = 0
+    original_wait = asyncio.subprocess.Process.wait
+
+    async def wait(process: asyncio.subprocess.Process) -> int:
+        nonlocal wait_calls
+        wait_calls += 1
+        if wait_calls == 2:
+            await asyncio.sleep(30)
+        return await original_wait(process)
+
+    monkeypatch.setattr(asyncio.subprocess.Process, "wait", wait)
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
+
+    assert wait_calls == 2
+
+
 def test_stdio_workspace_removes_files_after_success() -> None:
     with temporary_mcp_workspace() as workspace:
         root = workspace.root
@@ -667,6 +786,65 @@ def test_stdio_workspace_retains_files_on_known_cleanup_failure() -> None:
             assert root is not None and root.exists()
         else:
             pytest.fail("ProcessCleanupError was not propagated")
+    finally:
+        if root is not None and root.exists():
+            import shutil
+
+            shutil.rmtree(root)
+
+
+def test_stdio_workspace_stops_workers_on_known_cleanup_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stopped: list[Path] = []
+    recovered: list[Path] = []
+    monkeypatch.setattr(
+        MCPWorkspace, "stop_workers", lambda self: stopped.append(self.root)
+    )
+    monkeypatch.setattr(
+        "tests.runtime_cleanup.recover_test_strategy_units", recovered.append
+    )
+    root = None
+    try:
+        with (
+            pytest.raises(ProcessCleanupError),
+            temporary_mcp_workspace() as workspace,
+        ):
+            root = workspace.root
+            raise ProcessCleanupError(
+                "injected cleanup uncertainty", retained_workspaces=[root]
+            )
+        assert root is not None
+        assert stopped == [root]
+        assert recovered == [root]
+    finally:
+        if root is not None and root.exists():
+            import shutil
+
+            shutil.rmtree(root)
+
+
+def test_stdio_workspace_notes_worker_failure_on_retained_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_workers(self: MCPWorkspace) -> None:
+        raise RuntimeError("injected worker cleanup failure")
+
+    monkeypatch.setattr(MCPWorkspace, "stop_workers", fail_workers)
+    root = None
+    try:
+        with (
+            pytest.raises(ProcessCleanupError) as error,
+            temporary_mcp_workspace() as workspace,
+        ):
+            root = workspace.root
+            raise ProcessCleanupError(
+                "injected cleanup uncertainty", retained_workspaces=[root]
+            )
+        assert any(
+            "injected worker cleanup failure" in note
+            for note in getattr(error.value, "__notes__", ())
+        )
     finally:
         if root is not None and root.exists():
             import shutil
