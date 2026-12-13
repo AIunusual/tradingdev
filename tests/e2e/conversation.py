@@ -29,6 +29,57 @@ UserReply = Callable[[ModelTurn], Awaitable[str | None]]
 _HTTP_URL = re.compile(r"https?://[^\s<>\"')\]）】。；，！？、]+", re.IGNORECASE)
 _TRAILING_PUNCTUATION = ".,;:!?"
 _URL_DECORATION = "*_`~"
+_HTML_TAG_NAME = re.compile(r"<\s*/?\s*([A-Za-z][A-Za-z0-9:-]*)")
+_HTML_SEPARATING_TAGS = frozenset(
+    {
+        "address",
+        "article",
+        "aside",
+        "blockquote",
+        "br",
+        "dd",
+        "div",
+        "dl",
+        "dt",
+        "fieldset",
+        "figcaption",
+        "figure",
+        "footer",
+        "form",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "header",
+        "hr",
+        "li",
+        "main",
+        "nav",
+        "ol",
+        "p",
+        "pre",
+        "section",
+        "table",
+        "tbody",
+        "td",
+        "tfoot",
+        "th",
+        "thead",
+        "tr",
+        "ul",
+    }
+)
+
+
+def _html_separator(tag: str) -> str:
+    return "\n" if tag.lower() in _HTML_SEPARATING_TAGS else ""
+
+
+def _inline_html_separator(content: str) -> str:
+    match = _HTML_TAG_NAME.search(content)
+    return _html_separator(match.group(1)) if match else ""
 
 
 class _VisibleHTMLText(HTMLParser):
@@ -40,6 +91,15 @@ class _VisibleHTMLText(HTMLParser):
 
     def handle_data(self, data: str) -> None:
         self.parts.append(data)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.parts.append(_html_separator(tag))
+
+    def handle_endtag(self, tag: str) -> None:
+        self.parts.append(_html_separator(tag))
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.parts.append(_html_separator(tag))
 
 
 def _visible_html_text(content: str) -> str:
@@ -75,8 +135,8 @@ def _visible_source(text: str) -> str:
             parts: list[str] = []
             for child in token.children or []:
                 if child.type == "html_inline":
-                    continue
-                if child.type in {"text", "code_inline", "image"}:
+                    parts.append(_inline_html_separator(child.content))
+                elif child.type in {"text", "code_inline", "image"}:
                     parts.append(child.content)
                 elif child.type in {"softbreak", "hardbreak"}:
                     parts.append("\n")

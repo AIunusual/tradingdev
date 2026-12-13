@@ -563,6 +563,31 @@ def test_delivered_http_links_ignore_url_in_inline_html_attribute() -> None:
     assert delivered_http_links(text) == []
 
 
+def test_delivered_http_links_keep_url_before_adjacent_html_block() -> None:
+    text = f"<div>{_DOWNLOAD_URL}</div><div>15 分鐘</div>"
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
+@pytest.mark.parametrize("break_tag", ["<br>", "<br/>"])
+def test_delivered_http_links_keep_url_before_block_html_break(break_tag: str) -> None:
+    text = f"<div>{_DOWNLOAD_URL}{break_tag}15 分鐘</div>"
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
+def test_delivered_http_links_keep_url_before_inline_html_break() -> None:
+    text = f"目前狀態：{_DOWNLOAD_URL}<br/>15 分鐘"
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
+def test_delivered_http_links_keep_inline_formatting_inside_url() -> None:
+    text = "下載：http://example.invalid/<b>report</b>"
+
+    assert delivered_http_links(text) == ["http://example.invalid/report"]
+
+
 _FIRST_MANIFEST = "report:" + "a" * 64 + ":manifest"
 _SECOND_MANIFEST = "report:" + "b" * 64 + ":manifest"
 _FIRST_HASH = "c" * 64
