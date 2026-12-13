@@ -606,6 +606,16 @@ def test_delivered_http_links_ignore_non_http_anchor_href() -> None:
     assert delivered_http_links(text) == [_DOWNLOAD_URL]
 
 
+def test_delivered_http_links_ignore_anchor_inside_inline_hidden_element() -> None:
+    hidden_url = "http://example.invalid/hidden-report"
+    text = (
+        f'<span hidden><a href="{hidden_url}">隱藏報告</a></span> '
+        f'<a href="{_DOWNLOAD_URL}">開啟報告</a>'
+    )
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
 def test_delivered_http_links_keep_url_before_adjacent_html_block() -> None:
     text = f"<div>{_DOWNLOAD_URL}</div><div>15 分鐘</div>"
 

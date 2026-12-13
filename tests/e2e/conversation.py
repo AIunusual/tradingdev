@@ -256,7 +256,8 @@ def delivered_http_links(text: str) -> list[str]:
                     flush(parts)
                     add(destinations.pop())
                 elif child.type == "html_inline":
-                    hrefs = _anchor_hrefs(child.content)
+                    was_hidden = hidden.hidden
+                    hrefs = [] if was_hidden else _anchor_hrefs(child.content)
                     separator = _inline_html_separator(child.content)
                     hidden.feed(child.content)
                     if hrefs or separator:

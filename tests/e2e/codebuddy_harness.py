@@ -414,6 +414,10 @@ async def run_codebuddy(
                     if cleanup_error is not None:
                         raise cleanup_error from final_error
                     if conversation_error is not None:
-                        raise conversation_error from final_error
+                        conversation_error.add_note(
+                            f"Cleanup finalization failed: {final_error}"
+                        )
+                        cause = conversation_error.__cause__
+                        raise conversation_error from cause
                     raise
     return calls

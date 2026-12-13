@@ -306,6 +306,33 @@ def test_event_log_stays_inside_the_temporary_root(
         outside.unlink(missing_ok=True)
 
 
+def test_event_log_is_removed_with_the_workspace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = None
+    log_path = None
+    with temporary_mcp_workspace() as workspace:
+        root = workspace.root
+        log_path = root / "codebuddy_events.jsonl"
+        fake = root / "fake-codebuddy"
+        fake.write_text(
+            "#!" + sys.executable + "\n"
+            "import json\n"
+            "print(json.dumps({'type': 'result', 'subtype': 'success', "
+            "'result': 'ok'}), flush=True)\n",
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+        monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+        monkeypatch.setenv("TRADINGDEV_CODEBUDDY_EVENTS", "1")
+
+        asyncio.run(codebuddy_harness.run_codebuddy(root, "prompt"))
+        assert log_path.exists()
+
+    assert root is not None and not root.exists()
+    assert log_path is not None and not log_path.exists()
+
+
 def test_reader_failure_wakes_the_conversation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -357,12 +384,12 @@ def test_malformed_and_non_object_events_are_ignored(
     assert asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt")) == []
 
 
-def test_final_wait_failure_keeps_the_conversation_error(
+def test_final_wait_failure_keeps_the_original_cause(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake = tmp_path / "fake-codebuddy"
     fake.write_text(
-        "#!" + sys.executable + "\npass\n",
+        "#!" + sys.executable + "\nimport sys\nfor line in sys.stdin:\n    pass\n",
         encoding="utf-8",
     )
     fake.chmod(0o755)
@@ -379,12 +406,16 @@ def test_final_wait_failure_keeps_the_conversation_error(
 
     monkeypatch.setattr(asyncio, "wait_for", fail_final_wait)
 
-    with pytest.raises(
-        AssertionError, match="CLI exited before returning a result"
-    ) as error:
-        asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
+    with pytest.raises(AssertionError, match="exceeded 1s") as error:
+        asyncio.run(
+            codebuddy_harness.run_codebuddy(tmp_path, "prompt", timeout_seconds=1)
+        )
 
-    assert isinstance(error.value.__cause__, RuntimeError)
+    assert isinstance(error.value.__cause__, TimeoutError)
+    assert any(
+        "Cleanup finalization failed: final wait failed" in note
+        for note in error.value.__notes__
+    )
 
 
 def test_nonzero_cli_exit_fails_the_conversation(
@@ -833,6 +864,8 @@ def test_plan_prompt_requires_clickable_markdown_link() -> None:
     assert "[確認單](<完整路徑>)" in prompt
     assert "percent-encoding" in prompt
     assert "不要只貼純文字路徑" in prompt
+    assert "保留完整路徑" in prompt
+    assert "不加 file://" in prompt
 
 
 def test_cleanup_workflow_uses_codebuddy_harness(
