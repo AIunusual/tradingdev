@@ -626,6 +626,25 @@ def test_delivered_http_links_deduplicate_repeated_markdown_destinations() -> No
     assert delivered_http_links(text) == [url]
 
 
+@pytest.mark.parametrize("spaced", [False, True])
+def test_delivered_http_links_stop_before_fullwidth_opening_parenthesis(
+    spaced: bool,
+) -> None:
+    separator = " " if spaced else ""
+    text = f"{_DOWNLOAD_URL}{separator}（15 分鐘內有效）"
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+def test_delivered_http_links_keep_url_after_comment_marker_in_attribute(
+    quote: str,
+) -> None:
+    text = f"<div title={quote}<!--{quote}>{_DOWNLOAD_URL}</div>"
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
 _FIRST_MANIFEST = "report:" + "a" * 64 + ":manifest"
 _SECOND_MANIFEST = "report:" + "b" * 64 + ":manifest"
 _FIRST_HASH = "c" * 64

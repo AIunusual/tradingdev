@@ -329,10 +329,24 @@ def worker_is_alive(process: psutil.Process) -> bool:
 
 
 def _retains_workspace(error: BaseException, root: Path) -> bool:
-    if isinstance(error, ProcessCleanupError):
-        return root in error.retained_workspaces
-    if isinstance(error, BaseExceptionGroup):
-        return any(_retains_workspace(child, root) for child in error.exceptions)
+    pending: list[BaseException] = [error]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if (
+            isinstance(current, ProcessCleanupError)
+            and root in current.retained_workspaces
+        ):
+            return True
+        if isinstance(current, BaseExceptionGroup):
+            pending.extend(current.exceptions)
+        if current.__cause__ is not None:
+            pending.append(current.__cause__)
+        if current.__context__ is not None:
+            pending.append(current.__context__)
     return False
 
 
@@ -351,7 +365,7 @@ def temporary_mcp_workspace() -> Generator[MCPWorkspace]:
 
     try:
         yield workspace
-    except (ProcessCleanupError, BaseExceptionGroup) as error:
+    except BaseException as error:
         retain = _retains_workspace(error, directory)
         try:
             stop_workers()

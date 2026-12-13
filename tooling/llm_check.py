@@ -61,6 +61,18 @@ def unsupported_codebuddy_selection(items: Any) -> list[str]:
     )
 
 
+def require_codebuddy_provider(config: Any) -> None:
+    """Keep the launcher's provider fixed after pytest expands response files."""
+    import pytest
+
+    provider = config.getoption("llm_provider")
+    if provider != "codebuddy":
+        raise pytest.UsageError(
+            "scripts/check-llm-codebuddy.sh is fixed to codebuddy; "
+            f"got --llm-provider {provider!r}"
+        )
+
+
 class _Prerequisites:
     def pytest_collection_finish(self, session: pytest.Session) -> None:
         import pytest
@@ -150,6 +162,18 @@ def main() -> int:
                 )
             return (yield)
 
+    class FixedCodeBuddyProvider:
+        @pytest.hookimpl(wrapper=True, tryfirst=True)
+        def pytest_cmdline_main(
+            self, config: pytest.Config
+        ) -> Generator[None, int, int]:
+            require_codebuddy_provider(config)
+            return (yield)
+
+    plugins: list[Any] = [_Prerequisites(), SerialExecution()]
+    if arguments[0] == "codebuddy":
+        plugins.append(FixedCodeBuddyProvider())
+
     return int(
         pytest.main(
             [
@@ -165,7 +189,7 @@ def main() -> int:
                 "--durations=3",
                 *arguments[1:],
             ],
-            plugins=[_Prerequisites(), SerialExecution()],
+            plugins=plugins,
         )
     )
 

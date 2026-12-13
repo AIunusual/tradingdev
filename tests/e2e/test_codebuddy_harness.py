@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import sys
+import time
 from contextlib import asynccontextmanager, suppress
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -420,6 +421,88 @@ def test_process_inspection_denial_retains_the_workspace(
         asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
 
     assert tmp_path.resolve() in error.value.retained_workspaces
+
+
+def test_process_inspection_denial_still_terminates_a_running_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid_file = tmp_path / "cli.pid"
+    ready_file = tmp_path / "cli.ready"
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, os, sys, time\n"
+        f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
+        "for line in sys.stdin:\n"
+        f"    open({str(ready_file)!r}, 'w').write('ready')\n"
+        "    print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    def deny_after_start(identity: Any) -> Any:
+        if not ready_file.exists():
+            return real_process_descendants(identity)
+        raise RuntimeError("injected inspection denial")
+
+    monkeypatch.setattr(codebuddy_harness, "process_descendants", deny_after_start)
+
+    with pytest.raises(ProcessCleanupError) as error:
+        asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
+
+    assert tmp_path.resolve() in error.value.retained_workspaces
+    assert isinstance(error.value.__cause__, RuntimeError)
+    deadline = time.monotonic() + 3
+    while not pid_file.exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert pid_file.exists(), "Fake CLI never recorded its PID"
+    pid = int(pid_file.read_text(encoding="utf-8"))
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            state = psutil.Process(pid).status()
+        except psutil.NoSuchProcess, psutil.ZombieProcess:
+            break
+        if state == psutil.STATUS_ZOMBIE:
+            break
+        assert time.monotonic() < deadline, f"CLI {pid} was not terminated"
+        time.sleep(0.05)
+
+
+def test_inspection_denial_keeps_cleanup_failure_as_a_diagnostic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json\n"
+        "print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    def deny(*_: Any) -> Any:
+        raise RuntimeError("injected inspection denial")
+
+    def fail_cleanup(*_: Any, **__: Any) -> None:
+        raise ProcessCleanupError("injected cleanup uncertainty")
+
+    monkeypatch.setattr(codebuddy_harness, "process_descendants", deny)
+    monkeypatch.setattr(codebuddy_harness, "terminate_tree", fail_cleanup)
+
+    with pytest.raises(ProcessCleanupError, match="inspection was denied") as error:
+        asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
+
+    assert tmp_path.resolve() in error.value.retained_workspaces
+    assert any(
+        "Termination after inspection denial failed" in note
+        for note in error.value.__notes__
+    )
 
 
 def test_execution_plan_workflow_uses_codebuddy_harness(

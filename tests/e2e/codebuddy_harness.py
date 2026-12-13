@@ -365,21 +365,31 @@ async def run_codebuddy(
         finally:
             cleanup_error: BaseException | None = None
             try:
+                inspection_error: RuntimeError | None = None
+                retained: ProcessCleanupError | None = None
                 try:
                     observe_processes()
                 except RuntimeError as error:
+                    inspection_error = error
                     retained = ProcessCleanupError(
                         "Process inspection was denied; CodeBuddy cleanup is unverified"
                     )
                     retained.retain(root, "CodeBuddy test workspace")
                     cleanup_error = retained
-                    raise retained from error
                 try:
                     terminate_tree(identity, descendants)
                 except ProcessCleanupError as error:
                     error.retain(root, "CodeBuddy test workspace")
-                    cleanup_error = error
-                    raise
+                    if cleanup_error is None:
+                        cleanup_error = error
+                        raise
+                    assert retained is not None
+                    retained.add_note(
+                        f"Termination after inspection denial failed: {error}"
+                    )
+                if inspection_error is not None:
+                    assert cleanup_error is not None
+                    raise cleanup_error from inspection_error
             finally:
                 try:
                     await asyncio.wait_for(process.wait(), timeout=3)

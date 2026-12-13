@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+from typing import TYPE_CHECKING
 
 import pytest
+from tests.mcp import http_harness
 from tests.mcp.http_harness import http_plan_server
 from tooling.process_guard import ProcessCleanupError
 
 from tradingdev.mcp.prompts import SERVER_INSTRUCTIONS
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def test_http_client_receives_server_initialization_instructions(
@@ -54,6 +59,15 @@ def test_http_workspace_retains_files_on_known_cleanup_failure(
             shutil.rmtree(root)
 
 
+def test_http_retain_scan_handles_cyclic_exception_contexts(tmp_path: Path) -> None:
+    first = RuntimeError("first failure")
+    second = RuntimeError("second failure")
+    first.__context__ = second
+    second.__context__ = first
+
+    assert http_harness._retains_workspace(first, tmp_path) is False
+
+
 def test_http_workspace_removes_files_on_unrelated_exception_group(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -82,6 +96,29 @@ def _nested_exceptions(error: BaseException) -> list[BaseException]:
     for child in error.exceptions:
         nested.extend(_nested_exceptions(child))
     return nested
+
+
+@pytest.mark.parametrize("link", ["context", "cause"])
+def test_http_retains_workspace_from_chained_error(tmp_path: Path, link: str) -> None:
+    retained = ProcessCleanupError(
+        "injected cleanup uncertainty", retained_workspaces=[tmp_path]
+    )
+    if link == "cause":
+        replacement = RuntimeError("injected worker stop failure")
+        try:
+            raise replacement from retained
+        except RuntimeError as error:
+            replacement = error
+    else:
+        try:
+            raise retained
+        except ProcessCleanupError:
+            try:
+                raise RuntimeError("injected worker stop failure")
+            except RuntimeError as error:
+                replacement = error
+
+    assert http_harness._retains_workspace(replacement, tmp_path)
 
 
 def test_http_workspace_retains_cleanup_error_raised_inside_connect(

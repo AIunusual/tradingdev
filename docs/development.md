@@ -584,6 +584,8 @@ Codex 需要已登入的 CLI 與所選模型存取權；Local 需要已啟動且
 CodeBuddy 使用已登入的 CodeBuddy Code CLI（`codebuddy /login`，國際版 `.ai` 帳號）。
 `check-llm-codebuddy.sh` 已固定 `codebuddy` provider，不要再傳 `codebuddy` 位置參數，
 也不要用 `--llm-provider`（含 `--llm-provider=...`）覆寫；兩種寫法都會以結束碼 2 拒絕。
+pytest 的 `@檔案` 參數會在解析時展開，因此 provider 在展開後、環境確認與模型呼叫前
+再次核對；response file 可以帶其他 pytest 選項，但不能把 provider 改成其他值。
 直接使用 pytest 並指定 `--llm-provider codebuddy` 時，provider 選項同樣會在呼叫模型前
 拒絕未接通的參數化情境。腳本預設 model `default-model`、timeout 1800 秒，並選取
 `test_natural_request_recovers_saved_report_version`。`CODEBUDDY_MODEL`、
@@ -633,9 +635,12 @@ CLI 以 `--print`、`stream-json` 輸入／輸出、`--strict-mcp-config` 與隔
 因為 CLI 不會自行把指引轉送給模型。結束時程序防護清理已觀察到的 CLI 及其子程序；
 工作階段中每次事件都會重新觀察，並依 CLI 啟動時建立的獨立 process group 追蹤快照後
 才建立、且可能比 CLI 晚結束的子程序；無法確認停止時保留 workspace。
+即使工作階段中的程序觀察被拒絕，仍會對已知 CLI 與已觀察子程序送出停止要求，再保留
+該觀察錯誤；若這時停止也失敗，兩份診斷都保留在回報的 `ProcessCleanupError`。
 清理無法驗證時，`ProcessCleanupError` 會帶回所屬 workspace；stdio 與 HTTP fixture 都會
-從巢狀 exception group 辨識 retain 紀錄，stdio fixture 仍會嘗試停止 worker，並把額外失敗
-記錄在原錯誤。最後的等待或 reader 失敗不得覆蓋已標記的清理錯誤與 retain 資訊；
+從 exception group、`__cause__` 與 `__context__` 組成的完整錯誤鏈辨識 retain 紀錄，即使
+worker 停止失敗被另一個例外取代、之後重試成功也不刪除目錄；stdio fixture 仍會嘗試
+停止 worker，並把額外失敗記錄在原錯誤。最後的等待或 reader 失敗不得覆蓋已標記的清理錯誤與 retain 資訊；
 fixture 保留目錄及診斷，不刪除檔案。CLI 行程沿用宿主環境，只移除 WorkBuddy desktop
 注入的覆蓋；登入所需的既有憑證因此可被 CLI 讀取，但未驗證它們會傳給模型或 provider。
 CLI 沒有已驗證的 MCP 工具白名單，harness 在事件中

@@ -26,7 +26,7 @@ class ModelTurn:
 
 UserReply = Callable[[ModelTurn], Awaitable[str | None]]
 
-_HTTP_URL = re.compile(r"https?://[^\s<>\"')\]）】。；，！？、]+", re.IGNORECASE)
+_HTTP_URL = re.compile(r"https?://[^\s<>\"')\]（）】。；，！？、]+", re.IGNORECASE)
 _TRAILING_PUNCTUATION = ".,;:!?"
 _URL_DECORATION = "*_`~"
 _HTML_TAG_NAME = re.compile(r"\A\s*<\s*/?\s*([A-Za-z][A-Za-z0-9:-]*)")
@@ -118,12 +118,29 @@ def _visible_html_text(content: str) -> str:
     return "".join(parser.parts)
 
 
+def _comment_start_outside_quotes(content: str, index: int) -> int:
+    """Find a comment marker that is not part of a quoted attribute value."""
+    quote: str | None = None
+    position = index
+    while position < len(content):
+        char = content[position]
+        if quote is not None:
+            if char == quote:
+                quote = None
+        elif char in {'"', "'"}:
+            quote = char
+        elif content.startswith("<!--", position):
+            return position
+        position += 1
+    return -1
+
+
 def _visible_html_block(content: str) -> str:
     """Drop HTML comment bodies, including a comment with no closing marker."""
     parts: list[str] = []
     index = 0
     while True:
-        start = content.find("<!--", index)
+        start = _comment_start_outside_quotes(content, index)
         if start < 0:
             parts.append(content[index:])
             return _visible_html_text("".join(parts))
