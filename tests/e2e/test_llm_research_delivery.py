@@ -70,6 +70,7 @@ def _assert_two_versions_were_compared(
             if call.name == "get_artifact"
             and call.arguments.get("artifact_id") == artifact_id
             and call.arguments.get("include_content") is True
+            and call.result.get("success") is True
         ]
         assert pages, turn.text
         offset = 0

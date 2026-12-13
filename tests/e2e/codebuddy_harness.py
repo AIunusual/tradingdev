@@ -237,14 +237,15 @@ async def run_codebuddy(
     stderr_path = root / "codebuddy_stderr.log"
     calls: list[ToolCall] = []
     events: list[dict[str, Any]] = []
-    queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+    queue: asyncio.Queue[dict[str, Any] | None | BaseException] = asyncio.Queue()
     stage = "CLI startup"
-    event_log_path = os.environ.get("TRADINGDEV_CODEBUDDY_EVENTS", "").strip()
+    event_log_enabled = bool(os.environ.get("TRADINGDEV_CODEBUDDY_EVENTS", "").strip())
+    event_log_path = root / "codebuddy_events.jsonl"
     with (
         stderr_path.open("w", encoding="utf-8") as stderr,
         (
-            open(event_log_path, "a", encoding="utf-8")
-            if event_log_path
+            event_log_path.open("a", encoding="utf-8")
+            if event_log_enabled
             else nullcontext(None)
         ) as event_log,
     ):
@@ -276,14 +277,17 @@ async def run_codebuddy(
 
         async def read_events() -> None:
             assert process.stdout is not None
-            async for line in process.stdout:
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(event, dict):
-                    await queue.put(event)
-            await queue.put(None)
+            try:
+                async for line in process.stdout:
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(event, dict):
+                        await queue.put(event)
+                await queue.put(None)
+            except Exception as error:
+                await queue.put(error)
 
         async def send_message(content: str) -> None:
             assert process.stdin is not None
@@ -295,6 +299,7 @@ async def run_codebuddy(
         turn_number = 1
         turn_event_start = 0
         turn_call_start = 0
+        conversation_error: BaseException | None = None
         try:
             async with asyncio.timeout(timeout_seconds):
                 observe_processes()
@@ -303,6 +308,10 @@ async def run_codebuddy(
                 while True:
                     event = await queue.get()
                     observe_processes()
+                    if isinstance(event, BaseException):
+                        raise AssertionError(
+                            f"CodeBuddy stdout reader failed at {stage}: {event}"
+                        ) from event
                     if event is None:
                         raise AssertionError(
                             "CodeBuddy CLI exited before returning a result"
@@ -352,16 +361,20 @@ async def run_codebuddy(
                     await send_message(reply)
             if process.stdin is not None:
                 process.stdin.close()
-            await asyncio.wait_for(process.wait(), timeout=5)
+            exit_code = await asyncio.wait_for(process.wait(), timeout=5)
+            if exit_code != 0:
+                raise AssertionError(f"CodeBuddy exited with status {exit_code}")
         except TimeoutError as exc:
             detail = stderr_path.read_text(encoding="utf-8")[-2000:]
-            raise AssertionError(
+            conversation_error = AssertionError(
                 f"CodeBuddy exceeded {timeout_seconds:g}s at {stage} "
                 f"after {len(calls)} MCP calls; stderr: {detail}"
-            ) from exc
+            )
+            raise conversation_error from exc
         except AssertionError as exc:
             detail = stderr_path.read_text(encoding="utf-8")[-2000:]
-            raise AssertionError(f"{exc}\nCodeBuddy stderr:\n{detail}") from exc
+            conversation_error = AssertionError(f"{exc}\nCodeBuddy stderr:\n{detail}")
+            raise conversation_error from exc
         finally:
             cleanup_error: BaseException | None = None
             try:
@@ -400,5 +413,7 @@ async def run_codebuddy(
                 except BaseException as final_error:
                     if cleanup_error is not None:
                         raise cleanup_error from final_error
+                    if conversation_error is not None:
+                        raise conversation_error from final_error
                     raise
     return calls

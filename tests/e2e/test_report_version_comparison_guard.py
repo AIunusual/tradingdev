@@ -75,3 +75,30 @@ def test_accepts_both_manifests_and_an_explicit_comparison() -> None:
         second_manifest_id=SECOND,
         manifest_hashes=HASHES,
     )
+
+
+def test_accepts_a_failed_read_followed_by_a_verified_recovery() -> None:
+    turn = _turn(
+        "找到兩份：一份包含總覽與設定，另一份只有設定。",
+        manifest_ids=(FIRST, SECOND),
+    )
+    turn.calls.insert(
+        1,
+        ToolCall(
+            "get_artifact",
+            {
+                "artifact_id": FIRST,
+                "include_content": True,
+                "offset": 0,
+                "expected_sha256": "c" * 64,
+            },
+            {"success": False, "error": "artifact hash mismatch"},
+        ),
+    )
+
+    _assert_two_versions_were_compared(
+        turn,
+        first_manifest_id=FIRST,
+        second_manifest_id=SECOND,
+        manifest_hashes=HASHES,
+    )

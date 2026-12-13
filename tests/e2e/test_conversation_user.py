@@ -563,6 +563,49 @@ def test_delivered_http_links_ignore_url_in_inline_html_attribute() -> None:
     assert delivered_http_links(text) == []
 
 
+def test_delivered_http_links_keep_bare_url_outside_a_hidden_html_element() -> None:
+    text = f"{_DOWNLOAD_URL}\n<div hidden>已失效的連結</div>"
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
+def test_delivered_http_links_keep_href_from_a_labelled_html_anchor() -> None:
+    text = f'下載：<a href="{_DOWNLOAD_URL}">開啟報告</a>'
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
+def test_delivered_http_links_ignore_hidden_html_element_text() -> None:
+    text = f"<div hidden>{_DOWNLOAD_URL}</div>\n連結已過期，請重新取得。"
+
+    assert delivered_http_links(text) == []
+
+
+def test_delivered_http_links_ignore_inline_hidden_attribute_text() -> None:
+    text = f"目前狀態：<span hidden>{_DOWNLOAD_URL}</span>"
+
+    assert delivered_http_links(text) == []
+
+
+@pytest.mark.parametrize("tag", ["div", "span"])
+def test_delivered_http_links_ignore_hidden_attribute_text(tag: str) -> None:
+    text = f'<{tag} aria-hidden="true">{_DOWNLOAD_URL}</{tag}>'
+
+    assert delivered_http_links(text) == []
+
+
+def test_delivered_http_links_ignore_nested_hidden_html_text() -> None:
+    text = f"<div hidden><span hidden>{_DOWNLOAD_URL}</div></span>"
+
+    assert delivered_http_links(text) == []
+
+
+def test_delivered_http_links_ignore_non_http_anchor_href() -> None:
+    text = f'下載：<a href="ftp://example.invalid/file">開啟</a> {_DOWNLOAD_URL}'
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
 def test_delivered_http_links_keep_url_before_adjacent_html_block() -> None:
     text = f"<div>{_DOWNLOAD_URL}</div><div>15 分鐘</div>"
 

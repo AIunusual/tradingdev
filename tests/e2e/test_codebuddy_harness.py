@@ -264,9 +264,216 @@ def test_run_codebuddy_drives_two_stream_turns_and_reaps_the_process(
         (1, "reply 0", ["list_strategies"]),
         (2, "reply 1", ["get_artifact"]),
     ]
-    logged = [json.loads(line) for line in events_path.read_text().splitlines()]
+    assert not events_path.exists()
+    logged = [
+        json.loads(line)
+        for line in (tmp_path / "codebuddy_events.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
     assert any(event.get("type") == "result" for event in logged)
     assert "[codebuddy] MCP call list_strategies" in capsys.readouterr().out
+
+
+def test_event_log_stays_inside_the_temporary_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside = tmp_path.parent / f"{tmp_path.name}-outside-events.jsonl"
+    outside.unlink(missing_ok=True)
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json\n"
+        "print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_EVENTS", str(outside))
+    try:
+        asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
+
+        assert not outside.exists()
+        logged = [
+            json.loads(line)
+            for line in (tmp_path / "codebuddy_events.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        assert any(event.get("type") == "result" for event in logged)
+    finally:
+        outside.unlink(missing_ok=True)
+
+
+def test_reader_failure_wakes_the_conversation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "print('x' * (1024 * 1024 + 1), flush=True)\n"
+        "import sys\n"
+        "for line in sys.stdin:\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+    started = time.monotonic()
+
+    with pytest.raises(AssertionError, match="stdout reader failed") as error:
+        asyncio.run(
+            codebuddy_harness.run_codebuddy(tmp_path, "prompt", timeout_seconds=10)
+        )
+
+    chain: list[BaseException] = []
+    current: BaseException | None = error.value
+    while current is not None and current not in chain:
+        chain.append(current)
+        current = current.__cause__ or current.__context__
+    assert any(isinstance(item, ValueError) for item in chain)
+    assert time.monotonic() - started < 5
+
+
+def test_malformed_and_non_object_events_are_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys\n"
+        "print('not json', flush=True)\n"
+        "print('[]', flush=True)\n"
+        "print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n"
+        "for line in sys.stdin:\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    assert asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt")) == []
+
+
+def test_final_wait_failure_keeps_the_conversation_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\npass\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+    real_wait_for = asyncio.wait_for
+
+    def fail_final_wait(awaitable: Any, timeout: float | None) -> Any:
+        if timeout == 3:
+            close = getattr(awaitable, "close", None)
+            if close is not None:
+                close()
+            raise RuntimeError("final wait failed")
+        return real_wait_for(awaitable, timeout)
+
+    monkeypatch.setattr(asyncio, "wait_for", fail_final_wait)
+
+    with pytest.raises(
+        AssertionError, match="CLI exited before returning a result"
+    ) as error:
+        asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
+
+    assert isinstance(error.value.__cause__, RuntimeError)
+
+
+def test_nonzero_cli_exit_fails_the_conversation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n"
+        "print('cli failed after the turn', file=sys.stderr, flush=True)\n"
+        "sys.exit(1)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    with pytest.raises(AssertionError, match="exited with status 1") as error:
+        asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
+
+    assert "cli failed after the turn" in str(error.value)
+
+
+def test_timeout_stops_a_live_child_then_removes_the_workspace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = None
+    child_pid: int | None = None
+    try:
+        with temporary_mcp_workspace() as workspace:
+            root = workspace.root
+            observed_marker = root / "observed"
+            child_marker = root / "child.pid"
+            fake = root / "fake-codebuddy"
+            fake.write_text(
+                "#!" + sys.executable + "\n"
+                "import subprocess, sys, time\n"
+                "from pathlib import Path\n"
+                f"while not Path({str(observed_marker)!r}).exists(): time.sleep(0.01)\n"
+                "child = subprocess.Popen([sys.executable, '-c', "
+                "'import time; time.sleep(30)'], start_new_session=True)\n"
+                f"Path({str(child_marker)!r}).write_text(str(child.pid))\n"
+                "for line in sys.stdin:\n"
+                "    pass\n",
+                encoding="utf-8",
+            )
+            fake.chmod(0o755)
+            monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+            def observe_after_start(identity: Any) -> Any:
+                observed_marker.touch()
+                return real_process_descendants(identity)
+
+            monkeypatch.setattr(
+                codebuddy_harness, "process_descendants", observe_after_start
+            )
+
+            try:
+                asyncio.run(
+                    codebuddy_harness.run_codebuddy(root, "prompt", timeout_seconds=2)
+                )
+            except AssertionError as error:
+                assert "exceeded" in str(error)
+            else:
+                pytest.fail("The conversation did not reach its deadline")
+
+            child_pid = int(child_marker.read_text(encoding="utf-8"))
+            deadline = time.monotonic() + 5
+            while True:
+                try:
+                    state = psutil.Process(child_pid).status()
+                except psutil.NoSuchProcess, psutil.ZombieProcess:
+                    break
+                if state == psutil.STATUS_ZOMBIE:
+                    break
+                assert time.monotonic() < deadline, "Timed-out child was not stopped"
+                time.sleep(0.05)
+        assert root is not None and not root.exists()
+    finally:
+        if child_pid is not None:
+            with suppress(
+                psutil.NoSuchProcess, psutil.ZombieProcess, psutil.AccessDenied
+            ):
+                child = psutil.Process(child_pid)
+                if child.is_running() and child.status() != psutil.STATUS_ZOMBIE:
+                    child.kill()
+                    child.wait(timeout=5)
 
 
 def test_run_codebuddy_reaps_a_child_started_after_the_initial_snapshot(
@@ -623,7 +830,8 @@ def test_plan_prompt_requires_clickable_markdown_link() -> None:
 
     prompt = _prompt("optimization", None)
 
-    assert "[確認單](完整路徑)" in prompt
+    assert "[確認單](<完整路徑>)" in prompt
+    assert "percent-encoding" in prompt
     assert "不要只貼純文字路徑" in prompt
 
 

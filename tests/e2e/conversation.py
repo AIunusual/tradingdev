@@ -83,32 +83,97 @@ def _inline_html_separator(content: str) -> str:
 
 
 _HIDDEN_HTML_BODIES = frozenset({"script", "style"})
+_HIDDEN_HTML_ATTRIBUTES = frozenset({"hidden", "aria-hidden"})
 
 
-class _VisibleHTMLText(HTMLParser):
-    """Retain rendered HTML text but drop tags, attributes and hidden bodies."""
+def _hidden_attribute(attrs: list[tuple[str, str | None]]) -> bool:
+    return any(
+        name.lower() in _HIDDEN_HTML_ATTRIBUTES and value not in {"false", "0"}
+        for name, value in attrs
+    )
+
+
+class _HTMLVisibility(HTMLParser):
+    """Track HTML elements whose contents are not visible to the reader."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
+        self.hidden_tags: list[str] = []
+
+    @property
+    def hidden(self) -> bool:
+        return bool(self.hidden_tags)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() in _HIDDEN_HTML_BODIES or _hidden_attribute(attrs):
+            self.hidden_tags.append(tag.lower())
+
+    def handle_endtag(self, tag: str) -> None:
+        lowered = tag.lower()
+        if lowered not in self.hidden_tags:
+            return
+        while self.hidden_tags:
+            if self.hidden_tags.pop() == lowered:
+                break
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        return
+
+
+class _VisibleHTMLText(_HTMLVisibility):
+    """Retain rendered HTML text but drop tags, attributes and hidden bodies."""
+
+    def __init__(self) -> None:
+        super().__init__()
         self.parts: list[str] = []
-        self._hidden_depth = 0
 
     def handle_data(self, data: str) -> None:
-        if not self._hidden_depth:
+        if not self.hidden:
             self.parts.append(data)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag.lower() in _HIDDEN_HTML_BODIES:
-            self._hidden_depth += 1
+        super().handle_starttag(tag, attrs)
         self.parts.append(_html_separator(tag))
 
     def handle_endtag(self, tag: str) -> None:
-        if tag.lower() in _HIDDEN_HTML_BODIES:
-            self._hidden_depth = max(0, self._hidden_depth - 1)
+        super().handle_endtag(tag)
         self.parts.append(_html_separator(tag))
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        super().handle_startendtag(tag, attrs)
         self.parts.append(_html_separator(tag))
+
+
+class _AnchorHrefs(_HTMLVisibility):
+    """Collect HTTP(S) destinations from visible HTML anchors only."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hrefs: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        was_hidden = self.hidden
+        super().handle_starttag(tag, attrs)
+        if tag.lower() != "a" or was_hidden or self.hidden:
+            return
+        for name, value in attrs:
+            if (
+                name.lower() == "href"
+                and value
+                and urlsplit(value).scheme
+                in {
+                    "http",
+                    "https",
+                }
+            ):
+                self.hrefs.append(value)
+
+
+def _anchor_hrefs(content: str) -> list[str]:
+    parser = _AnchorHrefs()
+    parser.feed(content)
+    parser.close()
+    return parser.hrefs
 
 
 def _visible_html_text(content: str) -> str:
@@ -182,6 +247,7 @@ def delivered_http_links(text: str) -> list[str]:
         elif block.type == "inline":
             parts: list[str] = []
             destinations: list[str] = []
+            hidden = _HTMLVisibility()
             for child in block.children or []:
                 if child.type == "link_open":
                     flush(parts)
@@ -190,9 +256,17 @@ def delivered_http_links(text: str) -> list[str]:
                     flush(parts)
                     add(destinations.pop())
                 elif child.type == "html_inline":
-                    parts.append(_inline_html_separator(child.content))
+                    hrefs = _anchor_hrefs(child.content)
+                    separator = _inline_html_separator(child.content)
+                    hidden.feed(child.content)
+                    if hrefs or separator:
+                        flush(parts)
+                    for href in hrefs:
+                        add(href)
+                    parts.append(separator)
                 elif child.type in {"text", "code_inline"}:
-                    parts.append(child.content)
+                    if not hidden.hidden:
+                        parts.append(child.content)
                 elif child.type in {"softbreak", "hardbreak"}:
                     parts.append("\n")
             flush(parts)
