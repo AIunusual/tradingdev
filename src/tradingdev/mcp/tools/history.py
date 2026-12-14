@@ -203,6 +203,9 @@ def register(
         Recipes are optional. The client chooses sections and writes interpretation;
         the backend renders saved evidence. Read section descriptions before choosing
         ledger (order/account reconciliation) or trades (paired-trade PnL).
+        For a previously published version, do not call generate_report: use
+        list_artifacts/get_artifact, list differences, and
+        wait for the user's choice before get_artifact_download.
         """
         return ReportSectionCatalog.model_validate(reports.get_report_sections())
 

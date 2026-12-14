@@ -91,6 +91,26 @@ def _mock_client(
     return MCPClient(session, "Use MCP tools."), session.call_tool
 
 
+def test_local_model_requires_mcp_initialization_instructions() -> None:
+    client, _ = _mock_client()
+    client.instructions = ""
+
+    def fail_if_called(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("The model must not run without MCP instructions")
+
+    with pytest.raises(AssertionError, match="MCP initialization instructions"):
+        asyncio.run(
+            run_local_model(
+                client,
+                "Inspect the tool result",
+                model="fixture",
+                base_url="http://fixture/v1",
+                timeout_seconds=5,
+                transport=httpx.MockTransport(fail_if_called),
+            )
+        )
+
+
 @pytest.mark.parametrize("is_error", [False, True])
 def test_local_model_receives_sdk_wire_aliases_and_compacted_structured_result(
     is_error: bool,

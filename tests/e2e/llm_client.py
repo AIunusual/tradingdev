@@ -248,6 +248,9 @@ async def run_local_model(
     An optional observer receives an isolated completed call before the next
     model request, so a later failure does not discard that evidence.
     """
+    assert client.instructions.strip(), (
+        "MCP initialization instructions must be forwarded to the model"
+    )
     calls: list[ToolCall] = []
     recent_results: list[str] = []
     stage = "MCP tool discovery"

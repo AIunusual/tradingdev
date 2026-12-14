@@ -436,6 +436,50 @@ the download from the dashboard and display an error. A failed generation also
 clears the previous download, so an integrity error cannot fall back to a stale
 file. Reads do not repair or regenerate the report.
 
+## Finding a previously published report version
+
+One run can have several general performance reports, and one report can cover
+several runs. Each publication keeps its own immutable `report_id`, `report:<report_id>:html` and
+`report:<report_id>:manifest` artifacts. An identical request reuses an intact
+registered report; a request with different content creates another version and
+never replaces an earlier one. The manifest records `sections`,
+`omitted_sections`, `template_version`, `run_ids`, `content_sha256`, commentary and
+analysis, so earlier versions can be distinguished from saved evidence alone.
+
+When a request refers to a report the user saw before ("the earlier one", "the one
+with only settings"), do not call `generate_report`. Do not infer the saved report's
+scope from the request: it may name one run even when the report covered several.
+Always page both `list_artifacts(run_id=..., artifact_type="research_report_manifest")`
+and the matching `research_report_html` rows, and page
+`list_artifacts(artifact_type="research_report_manifest")` without a run filter.
+The unfiltered lookup is required regardless of whether the scope is known, because
+a multi-run report is registered with `run_id=None` and the run-scoped filter cannot
+find it. Read each unfiltered artifact's `metadata.run_ids` with `get_artifact`.
+When the user explicitly limits the scope (for example "only run A", or an exact
+set of runs), keep only rows whose complete saved `run_ids` equal the requested
+set; an A+B report never satisfies a request for only A. Keep containment when
+the requested scope is unknown: keep rows whose saved `run_ids` contain the
+requested runs. Read each
+matching manifest with paged
+`get_artifact(include_content=true, expected_sha256=...)`, passing the registered
+`artifact.sha256` on every page rather than an unverified first-page digest, and
+concatenate all pages before parsing the JSON. Compare the complete saved `run_ids`,
+`sections`, `template_version`, commentary and
+publication time with the user's identifying conditions. If more than one version
+matches, list the differences that let the user tell them apart and
+wait for the user's choice; never pick one silently or regenerate a substitute.
+
+Deliver the selected version with `get_artifact_download` using its registered HTML
+artifact ID and `sha256` from `list_artifacts` or `get_artifact`, then verify the
+returned bytes against that SHA-256. For a client copy, page `get_artifact` with
+`expected_sha256` on every read and verify the concatenated saved bytes. If the
+original saved sources (`performance.json` or `observations.json`) become
+unreadable later, an intact registered HTML is still delivered;
+never regenerate it. A changed or missing HTML fails with an explicit artifact error and
+no content, without falling back to the manifest, another version or a fresh
+report. Lookup and delivery must never start a backtest, publish a report or
+rewrite original files and versions.
+
 ## Research interpretation and diagnostic providers
 
 `get_run_diagnostics(run_id, scope)` reads verified saved results without fetching
