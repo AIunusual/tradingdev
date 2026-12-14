@@ -82,7 +82,26 @@ def _inline_html_separator(content: str) -> str:
     return _html_separator(match.group(1)) if match else ""
 
 
-_HIDDEN_HTML_BODIES = frozenset({"script", "style"})
+_HIDDEN_HTML_BODIES = frozenset({"script", "style", "template"})
+
+_HTML_VOID_ELEMENTS = frozenset(
+    {
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "param",
+        "source",
+        "track",
+        "wbr",
+    }
+)
 
 
 def _hidden_attribute(attrs: list[tuple[str, str | None]]) -> bool:
@@ -99,9 +118,9 @@ def _hidden_attribute(attrs: list[tuple[str, str | None]]) -> bool:
 class _HTMLVisibility(HTMLParser):
     """Track every open element and whether its contents are hidden."""
 
-    def __init__(self) -> None:
+    def __init__(self, elements: list[tuple[str, bool]] | None = None) -> None:
         super().__init__(convert_charrefs=True)
-        self.elements: list[tuple[str, bool]] = []
+        self.elements = elements if elements is not None else []
 
     @property
     def hidden(self) -> bool:
@@ -109,6 +128,8 @@ class _HTMLVisibility(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         lowered = tag.lower()
+        if lowered in _HTML_VOID_ELEMENTS:
+            return
         self.elements.append(
             (
                 lowered,
@@ -132,8 +153,8 @@ class _HTMLVisibility(HTMLParser):
 class _VisibleHTMLText(_HTMLVisibility):
     """Retain rendered HTML text but drop tags, attributes and hidden bodies."""
 
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, state: _HTMLVisibility | None = None) -> None:
+        super().__init__(state.elements if state is not None else None)
         self.parts: list[str] = []
 
     def handle_data(self, data: str) -> None:
@@ -185,13 +206,6 @@ def _anchor_hrefs(content: str) -> list[str]:
     return parser.hrefs
 
 
-def _visible_html_text(content: str) -> str:
-    parser = _VisibleHTMLText()
-    parser.feed(content)
-    parser.close()
-    return "".join(parser.parts)
-
-
 def _comment_start_outside_quotes(content: str, index: int) -> int:
     """Find a comment marker that is not part of a quoted attribute value."""
     quote: str | None = None
@@ -209,15 +223,18 @@ def _comment_start_outside_quotes(content: str, index: int) -> int:
     return -1
 
 
-def _visible_html_block(content: str) -> str:
-    """Drop HTML comment bodies, including a comment with no closing marker."""
+def _visible_html_block(content: str, state: _HTMLVisibility) -> str:
+    """Drop HTML comments and keep the shared hidden-container state."""
     parts: list[str] = []
     index = 0
     while True:
         start = _comment_start_outside_quotes(content, index)
         if start < 0:
             parts.append(content[index:])
-            return _visible_html_text("".join(parts))
+            parser = _VisibleHTMLText(state)
+            parser.feed("".join(parts))
+            parser.close()
+            return "".join(parser.parts)
         parts.append(content[index:start])
         end = content.find("-->", start + len("<!--"))
         index = len(content) if end < 0 else end + len("-->")
@@ -248,15 +265,16 @@ def delivered_http_links(text: str) -> list[str]:
             add_visible("".join(parts))
             parts.clear()
 
+    visibility = _HTMLVisibility()
     for block in MarkdownIt("commonmark").parse(text):
         if block.type == "html_block":
-            add_visible(_visible_html_block(block.content))
+            add_visible(_visible_html_block(block.content, visibility))
         elif block.type in {"fence", "code_block"}:
             add_visible(block.content)
         elif block.type == "inline":
             parts: list[str] = []
             destinations: list[str] = []
-            hidden = _HTMLVisibility()
+            hidden = visibility
             for child in block.children or []:
                 if child.type == "link_open":
                     flush(parts)
@@ -283,6 +301,11 @@ def delivered_http_links(text: str) -> list[str]:
                     parts.append("\n")
             flush(parts)
     return links
+
+
+def redact_http_links(text: str) -> str:
+    """Remove signed HTTP(S) destinations from diagnostic output."""
+    return _HTTP_URL.sub("[redacted]", text)
 
 
 def links_to_file(text: str, path: Path) -> bool:

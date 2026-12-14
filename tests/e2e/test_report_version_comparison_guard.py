@@ -79,6 +79,23 @@ def test_accepts_both_manifests_and_an_explicit_comparison() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "找到兩份：第一份包含總覽，也包含設定；另一份只有設定。",
+        "找到两个版本：第一份包含总览与设置，另一份只有设置。",
+        "Found two versions: one has overview and settings; the other only settings.",
+    ],
+)
+def test_accepts_explicit_comparisons_across_scripts_and_clauses(text: str) -> None:
+    _assert_two_versions_were_compared(
+        _turn(text, manifest_ids=(FIRST, SECOND)),
+        first_manifest_id=FIRST,
+        second_manifest_id=SECOND,
+        manifest_hashes=HASHES,
+    )
+
+
 def test_accepts_a_failed_read_followed_by_a_verified_recovery() -> None:
     turn = _turn(
         "找到兩份：一份包含總覽與設定，另一份只有設定。",

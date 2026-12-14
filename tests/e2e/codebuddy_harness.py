@@ -307,6 +307,11 @@ async def run_codebuddy(
             process.stdin.write(payload.encode("utf-8") + b"\n")
             await process.stdin.drain()
 
+        async def close_stdin() -> None:
+            if process.stdin is not None:
+                process.stdin.close()
+                await process.stdin.wait_closed()
+
         reader = asyncio.create_task(read_events())
         turn_number = 1
         turn_event_start = 0
@@ -330,6 +335,7 @@ async def run_codebuddy(
                 )
                 capture_error.retain(root, "CodeBuddy test workspace")
                 conversation_error = capture_error
+                await close_stdin()
                 raise capture_error from error
             async with asyncio.timeout(timeout_seconds):
                 check_deadline()
@@ -381,6 +387,7 @@ async def run_codebuddy(
                     reply = await user_reply(
                         ModelTurn(turn_number, text, calls[turn_call_start:])
                     )
+                    check_deadline()
                     if reply is None:
                         break
                     assert reply.strip(), "Test user reply must not be empty"
@@ -392,11 +399,7 @@ async def run_codebuddy(
                     turn_call_start = len(calls)
                     stage = f"turn {turn_number}"
                     await send_message(reply)
-            if process.stdin is not None:
-                process.stdin.close()
-            exit_code = await asyncio.wait_for(process.wait(), timeout=5)
-            if exit_code != 0:
-                raise AssertionError(f"CodeBuddy exited with status {exit_code}")
+            await close_stdin()
         except ProcessCleanupError as exc:
             conversation_error = exc
             raise
@@ -410,14 +413,14 @@ async def run_codebuddy(
             conversation_error = retained
             raise retained from exc
         except TimeoutError as exc:
-            detail = stderr_path.read_text(encoding="utf-8")[-2000:]
+            detail = stderr_path.read_text(encoding="utf-8", errors="replace")[-2000:]
             conversation_error = AssertionError(
                 f"CodeBuddy exceeded {timeout_seconds:g}s at {stage} "
                 f"after {len(calls)} MCP calls; stderr: {detail}"
             )
             raise conversation_error from exc
         except AssertionError as exc:
-            detail = stderr_path.read_text(encoding="utf-8")[-2000:]
+            detail = stderr_path.read_text(encoding="utf-8", errors="replace")[-2000:]
             conversation_error = AssertionError(f"{exc}\nCodeBuddy stderr:\n{detail}")
             raise conversation_error from exc
         finally:
@@ -467,11 +470,21 @@ async def run_codebuddy(
                     raise cleanup_error from inspection_error
             finally:
                 try:
-                    await asyncio.wait_for(process.wait(), timeout=3)
+                    exit_code = await asyncio.wait_for(process.wait(), timeout=3)
+                    if not reader.done():
+                        try:
+                            await asyncio.wait_for(asyncio.shield(reader), timeout=1)
+                        except TimeoutError as error:
+                            reader.cancel()
+                            detail = "CodeBuddy stdout reader did not finish"
+                            if conversation_error is not None:
+                                conversation_error.add_note(detail)
+                                raise
+                            failure = AssertionError(detail)
+                            conversation_error = failure
+                            raise failure from error
                     if reader.done():
                         reader.result()
-                    else:
-                        reader.cancel()
                     if reader_error is not None and cleanup_error is None:
                         detail = (
                             "CodeBuddy stdout reader failed during shutdown: "
@@ -481,6 +494,21 @@ async def run_codebuddy(
                             conversation_error.add_note(detail)
                         else:
                             raise AssertionError(detail) from reader_error
+                    if (
+                        exit_code != 0
+                        and conversation_error is None
+                        and cleanup_error is None
+                        and reader_error is None
+                    ):
+                        detail = stderr_path.read_text(
+                            encoding="utf-8", errors="replace"
+                        )[-2000:]
+                        failure = AssertionError(
+                            f"CodeBuddy exited with status {exit_code}\n"
+                            f"CodeBuddy stderr:\n{detail}"
+                        )
+                        conversation_error = failure
+                        raise failure
                 except BaseException as final_error:
                     if cleanup_error is not None:
                         cleanup_error.add_note(

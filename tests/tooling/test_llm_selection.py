@@ -43,6 +43,7 @@ def _run_selection(
     *arguments: str,
     overrides: dict[str, str] | None = None,
     live_name: str = "test_natural_request_recovers_saved_report_version",
+    extra_live_name: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     (root / "pytest.ini").write_text(
         "[pytest]\nmarkers =\n    live_llm: explicit model test\n",
@@ -51,6 +52,13 @@ def _run_selection(
     suite = _SUITE.replace(
         "test_natural_request_recovers_saved_report_version", live_name
     )
+    if extra_live_name is not None:
+        suite += (
+            "\n\n@pytest.mark.live_llm\n"
+            f"def {extra_live_name}(pytestconfig):\n"
+            "    del pytestconfig\n"
+            "    Path('unwired.ran').write_text('bad', encoding='utf-8')\n"
+        )
     (root / "test_selection.py").write_text(suite, encoding="utf-8")
     environment = {
         **os.environ,
@@ -124,6 +132,22 @@ def test_explicit_provider_includes_live_tests(
         assert (tmp_path / "model_name.ran").read_text() == "'default-model'"
 
 
+def test_direct_codebuddy_rejects_a_mixed_selection_before_any_model_call(
+    tmp_path: Path,
+) -> None:
+    result = _run_selection(
+        tmp_path,
+        "--llm-provider",
+        "codebuddy",
+        extra_live_name="test_llm_authors_backtests_and_queries_results",
+    )
+
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "CodeBuddy supports only wired scenarios" in result.stdout + result.stderr
+    assert not (tmp_path / "model.ran").exists()
+    assert not (tmp_path / "unwired.ran").exists()
+
+
 def test_codebuddy_default_model_is_isolated_from_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -153,7 +177,7 @@ def test_direct_codebuddy_pytest_rejects_unwired_scenario(tmp_path: Path) -> Non
         live_name="test_llm_authors_backtests_and_queries_results",
     )
 
-    assert result.returncode == pytest.ExitCode.TESTS_FAILED, (
+    assert result.returncode == pytest.ExitCode.USAGE_ERROR, (
         result.stdout + result.stderr
     )
     assert "CodeBuddy supports only wired scenarios" in result.stdout + result.stderr

@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 import pytest
 
-from tests.e2e.conversation import ModelTurn, delivered_http_links
+from tests.e2e.conversation import ModelTurn, delivered_http_links, redact_http_links
 from tests.e2e.conversation_user import (
     ObservedPlanUser,
     _assert_summary,
@@ -636,6 +636,39 @@ def test_delivered_http_links_ignore_anchor_inside_inline_hidden_element() -> No
     assert delivered_http_links(text) == [_DOWNLOAD_URL]
 
 
+def test_redact_http_links_keeps_diagnostics_but_hides_signed_urls() -> None:
+    redacted = redact_http_links(f"下載：{_DOWNLOAD_URL}（15 分鐘到期）")
+
+    assert _DOWNLOAD_URL not in redacted
+    assert "15 分鐘到期" in redacted
+
+
+@pytest.mark.parametrize("img", ["<img hidden>", "<img hidden/>"])
+def test_delivered_http_links_ignore_hidden_void_element_then_keep_visible_link(
+    img: str,
+) -> None:
+    hidden_url = "http://example.invalid/void-hidden"
+    text = f"Download: {hidden_url} {img} [下載]({_DOWNLOAD_URL})"
+
+    assert delivered_http_links(text) == [hidden_url, _DOWNLOAD_URL]
+
+
+def test_delivered_http_links_ignore_a_link_inside_a_hidden_html_block() -> None:
+    text = f"<div hidden>\n\n[下載]({_DOWNLOAD_URL})\n\n</div>"
+    visible = f"<div>\n\n[下載]({_DOWNLOAD_URL})\n\n</div>"
+
+    assert delivered_http_links(text) == []
+    assert delivered_http_links(visible) == [_DOWNLOAD_URL]
+
+
+def test_delivered_http_links_ignore_a_link_inside_an_html_template() -> None:
+    text = f'<template><a href="{_DOWNLOAD_URL}">下載</a></template>\n\n15 分鐘到期'
+    visible = f"[下載]({_DOWNLOAD_URL})\n\n<template>已失效</template>"
+
+    assert delivered_http_links(text) == []
+    assert delivered_http_links(visible) == [_DOWNLOAD_URL]
+
+
 def test_delivered_http_links_keep_url_before_adjacent_html_block() -> None:
     text = f"<div>{_DOWNLOAD_URL}</div><div>15 分鐘</div>"
 
@@ -810,6 +843,29 @@ def test_manifest_guard_accepts_default_offset_on_first_page() -> None:
             _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 1, None, expected=_FIRST_HASH),
             _manifest_page(
                 _SECOND_MANIFEST, _SECOND_HASH, None, None, expected=_SECOND_HASH
+            ),
+        ]
+    )
+
+    _assert_two_versions_were_compared(
+        turn,
+        first_manifest_id=_FIRST_MANIFEST,
+        second_manifest_id=_SECOND_MANIFEST,
+        manifest_hashes={
+            _FIRST_MANIFEST: _FIRST_HASH,
+            _SECOND_MANIFEST: _SECOND_HASH,
+        },
+    )
+
+
+def test_manifest_guard_accepts_a_restart_after_an_incomplete_read() -> None:
+    turn = _comparison_turn(
+        [
+            _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 0, 1, expected=_FIRST_HASH),
+            _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 0, 1, expected=_FIRST_HASH),
+            _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 1, None, expected=_FIRST_HASH),
+            _manifest_page(
+                _SECOND_MANIFEST, _SECOND_HASH, 0, None, expected=_SECOND_HASH
             ),
         ]
     )

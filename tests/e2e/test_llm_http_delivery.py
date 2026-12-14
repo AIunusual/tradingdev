@@ -18,7 +18,7 @@ from tests.app.test_diagnostics import analysis
 from tests.app.test_report_service import _save
 from tests.e2e.codebuddy_harness import run_codebuddy
 from tests.e2e.codex_harness import run_codex
-from tests.e2e.conversation import delivered_http_links
+from tests.e2e.conversation import delivered_http_links, redact_http_links
 from tests.e2e.conversation_user import _assert_summary, assert_undelivered_confirmation
 from tests.e2e.llm_client import codex_calls, run_local_model
 from tests.mcp.http_harness import http_plan_server
@@ -128,7 +128,11 @@ def test_remote_http_reading_and_followup(
 
             async def user(turn: ModelTurn) -> str | None:
                 turns.append(turn)
-                print(f"[HTTP {kind}] Reply {len(turns)}:\n{turn.text}", flush=True)
+                print(
+                    f"[HTTP {kind}] Reply {len(turns)}:\n"
+                    f"{redact_http_links(turn.text)}",
+                    flush=True,
+                )
                 assert str(workspace.root) not in unquote(turn.text), turn.text
                 assert not runtime.context.service.jobs.list_all_jobs()
                 assert not any(

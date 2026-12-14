@@ -638,11 +638,14 @@ workspace 清理時一併刪除。工具參數與結果的節錄仍會輸出到�
 不保證去除敏感資訊，所以該串流不可視為已遮蔽的事件檔；若保留進度輸出，其中的節錄可能比
 workspace 更長壽，應另行遮蔽或避免保留。
 stdout 讀取失敗會立即結束對話或 finalization 並保留原始例外，不等待逾時；
-即使模型回合回報成功，CLI 仍須以退出碼 0 結束。結束時程序防護清理已觀察到的 CLI 及其子程序；
-工作階段中每次事件都會重新觀察，並依 CLI 啟動時建立的獨立 process group 追蹤快照後
-才建立、且可能比 CLI 晚結束的子程序；無法確認停止時保留 workspace。
+finalization 先停止已觀察子程序，再檢查 CLI 退出碼，並給 reader 有界等待到 EOF；
+未在期限內結束即回報失敗，不把取消當作正常 EOF。即使模型回合回報成功，CLI 仍須以退出碼 0 結束。
+結束時程序防護清理已觀察到的 CLI 及其子程序；工作階段中每次事件都會重新觀察，並依 CLI
+啟動時建立的獨立 process group 追蹤快照後才建立、且可能比 CLI 晚結束的子程序；無法確認停止時保留 workspace。
 即使工作階段中的程序觀察被拒絕，仍會對已知 CLI 與已觀察子程序送出停止要求，再保留
 該觀察錯誤；若這時停止也失敗，兩份診斷都保留在回報的 `ProcessCleanupError`。
+process group 查核失敗時該次掃描略過，無權讀取的候選程序也不納入；此路徑不是
+descendant observation 的替代品，目前沒有案例顯示子程序因此殘留，故列為已知限制。
 清理無法驗證時，`ProcessCleanupError` 會帶回所屬 workspace；stdio 與 HTTP fixture 都會
 從 exception group、`__cause__` 與 `__context__` 組成的完整錯誤鏈辨識 retain 紀錄，即使
 worker 停止失敗被另一個例外取代、之後重試成功也不刪除目錄；stdio fixture 仍會嘗試

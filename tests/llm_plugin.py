@@ -164,6 +164,23 @@ def pytest_collection_modifyitems(
     config.hook.pytest_deselected(items=deselected)
 
 
+def pytest_collection_finish(session: pytest.Session) -> None:
+    """Reject an entire CodeBuddy selection after -k deselection, before setup."""
+    if session.config.getoption("llm_provider") != "codebuddy":
+        return
+    supported_live = [
+        item
+        for item in session.items
+        if item.get_closest_marker("live_llm") is not None
+    ]
+    unsupported = unsupported_codebuddy_selection(supported_live)
+    if unsupported:
+        raise pytest.UsageError(
+            "CodeBuddy supports only wired scenarios; unsupported selection: "
+            + ", ".join(unsupported)
+        )
+
+
 def pytest_report_header(config: pytest.Config) -> str:
     provider = config.getoption("llm_provider")
     if provider == "codex":

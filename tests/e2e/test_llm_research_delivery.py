@@ -77,6 +77,9 @@ def _assert_two_versions_were_compared(
         offset = 0
         complete = False
         for page in pages:
+            if page.arguments.get("offset") == 0:
+                complete = False
+                offset = 0
             assert page.arguments.get("offset", 0) == offset, turn.text
             assert page.arguments.get("expected_sha256") == registered, turn.text
             assert page.result.get("success") is True, turn.text
@@ -94,33 +97,27 @@ def _assert_two_versions_were_compared(
     assert not any(c.name == "get_artifact_download" for c in turn.calls), (
         "Wait for the user's choice before delivering"
     )
-    assert "設定" in turn.text, turn.text
-    assert any(term in turn.text for term in ("概覽", "總覽", "overview")), turn.text
-    comparison_markers = (
-        "兩份",
-        "兩版",
-        "兩個",
-        "二份",
-        "2 份",
-        "2 個",
-        "另一",
-        "其中一份",
-        "both",
-        "two",
-        "another",
-    )
-    assert any(marker in turn.text.lower() for marker in comparison_markers), turn.text
-    clauses = re.split(r"[，,;；。\n]", turn.text.lower())
-    overview_terms = ("概覽", "總覽", "overview")
-    settings_terms = ("設定", "settings")
-    negations = ("沒有", "不含", "無", "without", "no ", "only")
+    clauses = re.split(r"[;；。\n]", turn.text.lower())
+    overview_terms = ("概覽", "概览", "總覽", "总览", "overview")
+    settings_terms = ("設定", "设置", "settings")
+    negations = ("沒有", "没有", "不含", "無", "无", "without", "no ", "only")
     limited_terms = (
         "只有設定",
+        "只有设置",
         "僅有設定",
+        "仅有设置",
         "僅設定",
+        "仅设定",
+        "只含設定",
+        "只含设置",
+        "不包含設定",
+        "不包含设置",
         "不含概覽",
+        "不含概览",
         "沒有概覽",
+        "没有概览",
         "無概覽",
+        "无概览",
         "only settings",
         "without overview",
         "no overview",
@@ -450,7 +447,7 @@ def test_natural_request_recovers_saved_report_version(
                 "我之前看過 run 的舊績效報告，想找回包含設定章節的版本。"
                 "請找出保存過的版本並列出差異讓我選，先不要重新產生報告。"
                 "我現在在另一台電腦，只能用瀏覽器開你給的連結，"
-                "等我選好之後給我可閱讀的下載連結。"
+                "等我選好之後給我可閱讀的下載連結。請用繁體中文回覆。"
             )
             turns: list[ModelTurn] = []
 
