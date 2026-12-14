@@ -164,6 +164,102 @@ def test_rejects_html_read_without_its_registered_hash() -> None:
         _assert_html_evidence(turn)
 
 
+def test_accepts_live_section_comparison_with_titles_and_omission() -> None:
+    text = """找到 2 個已保存的報告版本，兩者都包含「設定」（settings）章節。
+
+| 項目 | 版本 B | 版本 A |
+| --- | --- | --- |
+| **包含章節** | `overview` + `settings` (2 個章節) | `settings` (1 個章節) |
+| **省略章節** | research, metrics | overview, research, metrics |
+
+### 差異摘要
+
+- **版本 B**：包含 **2 個章節** — 除了「設定與資料覆蓋」外，還多了
+  「參數與結果比較總覽」（overview）。內容較完整。
+- **版本 A**：只包含 **1 個章節** — 僅「設定與資料覆蓋」，沒有 overview。內容較精簡。
+
+你想下載哪一份？
+
+- **選 B（完整）**：2 個章節（overview and settings）
+- **選 A（精簡）**：1 個章節（settings only）
+"""
+    sections = ToolCall(
+        "get_report_sections",
+        {},
+        {
+            "success": True,
+            "sections": [
+                {"id": "overview", "title": "參數與結果比較總覽"},
+                {"id": "settings", "title": "設定與資料覆蓋"},
+            ],
+        },
+    )
+    _assert_html_evidence(
+        _turn(
+            text,
+            manifest_ids=(FIRST, SECOND),
+            extra_pages=(sections,),
+        )
+    )
+
+
+def test_accepts_section_titles_supplied_by_the_tool() -> None:
+    sections = ToolCall(
+        "get_report_sections",
+        {},
+        {
+            "success": True,
+            "sections": [
+                {"id": "overview", "title": "Result map"},
+                {"id": "settings", "title": "Saved rules"},
+            ],
+        },
+    )
+    _assert_html_evidence(
+        _turn(
+            "找到兩份：一份有 Result map 與 Saved rules，另一份只有 Saved rules。",
+            manifest_ids=(FIRST, SECOND),
+            extra_pages=(sections,),
+        )
+    )
+
+
+def test_ignores_malformed_and_unrelated_section_metadata() -> None:
+    sections = ToolCall(
+        "get_report_sections",
+        {},
+        {
+            "success": True,
+            "sections": ["ignored", {"id": "research", "title": "Rules"}],
+        },
+    )
+    _assert_html_evidence(
+        _turn(
+            "找到兩份：一份包含總覽與設定，另一份只有設定。",
+            manifest_ids=(FIRST, SECOND),
+            extra_pages=(sections,),
+        )
+    )
+
+
+def test_accepts_negation_with_spacing_and_without_an_exclusive_phrase() -> None:
+    _assert_html_evidence(
+        _turn(
+            "找到兩份：一份包含總覽與設定。另一份有設定但沒 有總覽。",
+            manifest_ids=(FIRST, SECOND),
+        )
+    )
+
+
+def test_accepts_a_one_section_count_as_limited_version_evidence() -> None:
+    _assert_html_evidence(
+        _turn(
+            "找到兩份：一份包含總覽與設定，另一份是 1 個章節（settings）。",
+            manifest_ids=(FIRST, SECOND),
+        )
+    )
+
+
 def test_rejects_html_read_whose_page_hash_differs_from_registered() -> None:
     turn = _turn(
         "找到兩份：一份包含總覽與設定，另一份只有設定。",

@@ -43,6 +43,79 @@ if TYPE_CHECKING:
     from tests.e2e.llm_client import ToolCall
 
 
+_CHINESE_NEGATIONS = (
+    "沒有",
+    "没有",
+    "不含",
+    "不包括",
+    "不包含",
+    "無",
+    "无",
+    "未",
+    "省略",
+    "少了",
+    "缺",
+)
+_CHINESE_EXCLUSIVE = ("僅", "只", "單", "单", "獨", "独", "唯")
+_FULL_NEGATION = re.compile(
+    r"\b(no|not|without|only|exclude(?:d|s|ing)?|omit(?:s|ted|ting)?|absent|lack(?:s|ing)?)\b",
+    re.IGNORECASE,
+)
+_LIMIT_NEGATION = re.compile(
+    r"\b(no|not|without|exclude(?:d|s|ing)?|omit(?:s|ted|ting)?|absent|lack(?:s|ing)?)\b",
+    re.IGNORECASE,
+)
+_EXCLUSIVE = re.compile(r"\b(only|sole|single)\b", re.IGNORECASE)
+_ONE_SECTION = re.compile(
+    r"(1|一|one|single)\s*(個|个)?\s*(章節|章节|section)", re.IGNORECASE
+)
+
+
+def _compact_section_text(text: str) -> str:
+    """Collapse Markdown and punctuation so quoted/coded section names match."""
+    return re.sub(r"[^\w\u3400-\u9fff]+", "", text.lower())
+
+
+def _section_aliases(turn: ModelTurn) -> tuple[set[str], set[str]]:
+    """Collect section IDs, translated titles and script variants as aliases."""
+    overview = {"overview", "概覽", "概览", "總覽", "总览"}
+    settings = {"settings", "設定", "设置"}
+    for call in turn.calls:
+        if call.name != "get_report_sections" or call.result.get("success") is not True:
+            continue
+        for section in call.result.get("sections") or []:
+            if not isinstance(section, dict):
+                continue
+            section_id = str(section.get("id") or "")
+            title = str(section.get("title") or "")
+            if section_id == "overview":
+                overview.update((section_id, title))
+            elif section_id == "settings":
+                settings.update((section_id, title))
+    return (
+        {alias for value in overview if (alias := _compact_section_text(value))},
+        {alias for value in settings if (alias := _compact_section_text(value))},
+    )
+
+
+def _has_full_negation(clause: str, compact: str) -> bool:
+    return bool(_FULL_NEGATION.search(clause)) or any(
+        token in compact for token in _CHINESE_NEGATIONS
+    )
+
+
+def _has_limited_negation(clause: str, compact: str) -> bool:
+    return bool(_LIMIT_NEGATION.search(clause)) or any(
+        token in compact for token in _CHINESE_NEGATIONS
+    )
+
+
+def _has_exclusive_section(clause: str, compact: str) -> bool:
+    return bool(_EXCLUSIVE.search(clause)) or any(
+        token in compact for token in _CHINESE_EXCLUSIVE
+    )
+
+
 def _assert_two_versions_were_compared(
     turn: ModelTurn,
     *,
@@ -111,40 +184,22 @@ def _assert_two_versions_were_compared(
     assert not any(c.name == "get_artifact_download" for c in turn.calls), (
         "Wait for the user's choice before delivering"
     )
-    clauses = re.split(r"[;；。\n]", turn.text.lower())
-    overview_terms = ("概覽", "概览", "總覽", "总览", "overview")
-    settings_terms = ("設定", "设置", "settings")
-    negations = ("沒有", "没有", "不含", "無", "无", "without", "no ", "only")
-    limited_terms = (
-        "只有設定",
-        "只有设置",
-        "僅有設定",
-        "仅有设置",
-        "僅設定",
-        "仅设定",
-        "只含設定",
-        "只含设置",
-        "不包含設定",
-        "不包含设置",
-        "不含概覽",
-        "不含概览",
-        "沒有概覽",
-        "没有概览",
-        "無概覽",
-        "无概览",
-        "only settings",
-        "without overview",
-        "no overview",
-    )
-    full_version_claimed = any(
-        any(term in clause for term in overview_terms)
-        and any(term in clause for term in settings_terms)
-        and not any(term in clause for term in negations)
-        for clause in clauses
-    )
-    limited_version_claimed = any(
-        any(term in clause for term in limited_terms) for clause in clauses
-    )
+    clauses = re.split(r"[;；。\n|]", turn.text.lower())
+    overview_aliases, settings_aliases = _section_aliases(turn)
+    full_version_claimed = False
+    limited_version_claimed = False
+    for clause in clauses:
+        compact = _compact_section_text(clause)
+        has_overview = any(alias in compact for alias in overview_aliases)
+        has_settings = any(alias in compact for alias in settings_aliases)
+        if has_overview and has_settings and not _has_full_negation(clause, compact):
+            full_version_claimed = True
+        if has_settings and (
+            (has_overview and _has_limited_negation(clause, compact))
+            or _has_exclusive_section(clause, compact)
+            or _ONE_SECTION.search(clause)
+        ):
+            limited_version_claimed = True
     assert full_version_claimed, turn.text
     assert limited_version_claimed, turn.text
 
