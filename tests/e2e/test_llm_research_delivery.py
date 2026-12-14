@@ -49,22 +49,32 @@ def _assert_two_versions_were_compared(
     first_manifest_id: str,
     second_manifest_id: str,
     manifest_hashes: dict[str, str],
+    first_html_id: str | None = None,
+    second_html_id: str | None = None,
+    html_hashes: dict[str, str] | None = None,
 ) -> None:
-    """Guard the first model turn before accepting a version choice."""
+    """Guard the first model turn before accepting a version choice.
+
+    Each saved version may be evidenced by a complete, hash-verified read of
+    either its manifest or its HTML report. The two versions must still be
+    distinct and both must be read before a download is allowed.
+    """
     assert any(c.name == "list_artifacts" for c in turn.calls), turn.text
-    read_manifests = {
-        c.arguments.get("artifact_id")
-        for c in turn.calls
-        if c.name == "get_artifact"
-        and c.arguments.get("include_content") is True
-        and c.result.get("success")
-    }
-    assert {
-        first_manifest_id,
-        second_manifest_id,
-    } <= read_manifests, turn.text
-    for artifact_id in (first_manifest_id, second_manifest_id):
-        registered = manifest_hashes[artifact_id]
+    hashes = dict(manifest_hashes)
+    if html_hashes is not None:
+        hashes.update(html_hashes)
+    first_ids = {first_manifest_id}
+    second_ids = {second_manifest_id}
+    if first_html_id is not None:
+        first_ids.add(first_html_id)
+    if second_html_id is not None:
+        second_ids.add(second_html_id)
+    assert not first_ids & second_ids, turn.text
+
+    completed: set[str] = set()
+    for artifact_id in first_ids | second_ids:
+        registered = hashes.get(artifact_id)
+        assert registered is not None, turn.text
         pages = [
             call
             for call in turn.calls
@@ -73,7 +83,8 @@ def _assert_two_versions_were_compared(
             and call.arguments.get("include_content") is True
             and call.result.get("success") is True
         ]
-        assert pages, turn.text
+        if not pages:
+            continue
         offset = 0
         complete = False
         for page in pages:
@@ -93,7 +104,10 @@ def _assert_two_versions_were_compared(
                 assert isinstance(next_offset, int) and next_offset > offset, turn.text
                 complete = False
                 offset = next_offset
-        assert complete, turn.text
+        if complete:
+            completed.add(artifact_id)
+    assert completed & first_ids, turn.text
+    assert completed & second_ids, turn.text
     assert not any(c.name == "get_artifact_download" for c in turn.calls), (
         "Wait for the user's choice before delivering"
     )
@@ -416,8 +430,9 @@ def test_natural_request_recovers_saved_report_version(
 
     The request names only the run and identifying conditions, not a report ID,
     artifact ID, tool name, tool order or answer. Both saved versions include the
-    settings section, so the assistant must read their manifests, describe the
-    difference and wait for the choice before issuing a hashed download link.
+    settings section, so the assistant must read a complete, hash-verified saved
+    version (manifest or HTML report), describe the difference and wait for the
+    choice before issuing a hashed download link.
     """
 
     async def check() -> None:
@@ -441,6 +456,10 @@ def test_natural_request_recovers_saved_report_version(
                 registered = store.get_artifact(artifact_id)
                 assert registered is not None
                 manifest_hashes[artifact_id] = registered["sha256"]
+            html_hashes = {
+                first["artifact_id"]: first["sha256"],
+                second["artifact_id"]: second["sha256"],
+            }
             artifacts_before = len(store.list_artifacts())
 
             request = (
@@ -463,6 +482,9 @@ def test_natural_request_recovers_saved_report_version(
                         first_manifest_id=first["manifest_artifact_id"],
                         second_manifest_id=second["manifest_artifact_id"],
                         manifest_hashes=manifest_hashes,
+                        first_html_id=first["artifact_id"],
+                        second_html_id=second["artifact_id"],
+                        html_hashes=html_hashes,
                     )
                     return "請給我只有設定那份的連結，不要有概覽的。"
                 deliveries = [

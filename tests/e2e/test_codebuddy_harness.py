@@ -833,6 +833,11 @@ def test_unsettled_stdout_reader_fails_the_run(
     monkeypatch.setattr(
         codebuddy_harness, "_group_processes", lambda group, after: set()
     )
+    # Keep the inherited stdout writer alive until finalization settles the
+    # reader; process_guard may otherwise discover and stop the child first.
+    monkeypatch.setattr(
+        codebuddy_harness, "terminate_tree", lambda identity, descendants: None
+    )
 
     try:
         with pytest.raises(AssertionError, match="stdout reader did not finish"):
