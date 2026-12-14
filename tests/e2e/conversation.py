@@ -105,14 +105,22 @@ _HTML_VOID_ELEMENTS = frozenset(
 
 
 def _hidden_attribute(attrs: list[tuple[str, str | None]]) -> bool:
-    return any(
-        name.lower() == "hidden"
-        or (
-            name.lower() == "aria-hidden"
-            and (value or "").strip().lower() not in {"false", "0"}
-        )
-        for name, value in attrs
-    )
+    for name, value in attrs:
+        lowered = name.lower()
+        if lowered == "hidden":
+            return True
+        if lowered == "aria-hidden" and (value or "").strip().lower() not in {
+            "false",
+            "0",
+        }:
+            return True
+        if lowered == "style":
+            style = (value or "").lower()
+            if re.search(r"display\s*:\s*none", style) or re.search(
+                r"visibility\s*:\s*hidden", style
+            ):
+                return True
+    return False
 
 
 class _HTMLVisibility(HTMLParser):
@@ -223,18 +231,48 @@ def _comment_start_outside_quotes(content: str, index: int) -> int:
     return -1
 
 
-def _visible_html_block(content: str, state: _HTMLVisibility) -> str:
-    """Drop HTML comments and keep the shared hidden-container state."""
+class _VisibleBlockHTML(_HTMLVisibility):
+    """Collect visible block anchors and text in encounter order."""
+
+    def __init__(self, state: _HTMLVisibility) -> None:
+        super().__init__(state.elements)
+        self.tokens: list[tuple[str, str]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        was_hidden = self.hidden
+        super().handle_starttag(tag, attrs)
+        self.tokens.append(("text", _html_separator(tag)))
+        if tag.lower() != "a" or was_hidden or self.hidden:
+            return
+        for name, value in attrs:
+            if (
+                name.lower() == "href"
+                and value
+                and urlsplit(value).scheme in {"http", "https"}
+            ):
+                self.tokens.append(("link", value))
+
+    def handle_data(self, data: str) -> None:
+        if not self.hidden:
+            self.tokens.append(("text", data))
+
+    def handle_endtag(self, tag: str) -> None:
+        super().handle_endtag(tag)
+        self.tokens.append(("text", _html_separator(tag)))
+
+
+def _visible_html_block(content: str, state: _HTMLVisibility) -> list[tuple[str, str]]:
+    """Drop HTML comments and keep visible block tokens with shared state."""
     parts: list[str] = []
     index = 0
     while True:
         start = _comment_start_outside_quotes(content, index)
         if start < 0:
             parts.append(content[index:])
-            parser = _VisibleHTMLText(state)
+            parser = _VisibleBlockHTML(state)
             parser.feed("".join(parts))
             parser.close()
-            return "".join(parser.parts)
+            return parser.tokens
         parts.append(content[index:start])
         end = content.find("-->", start + len("<!--"))
         index = len(content) if end < 0 else end + len("-->")
@@ -268,9 +306,14 @@ def delivered_http_links(text: str) -> list[str]:
     visibility = _HTMLVisibility()
     for block in MarkdownIt("commonmark").parse(text):
         if block.type == "html_block":
-            add_visible(_visible_html_block(block.content, visibility))
+            for kind, value in _visible_html_block(block.content, visibility):
+                if kind == "link":
+                    add(value)
+                else:
+                    add_visible(value)
         elif block.type in {"fence", "code_block"}:
-            add_visible(block.content)
+            if not visibility.hidden:
+                add_visible(block.content)
         elif block.type == "inline":
             parts: list[str] = []
             destinations: list[str] = []

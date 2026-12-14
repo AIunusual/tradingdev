@@ -33,6 +33,20 @@ if TYPE_CHECKING:
 DISCOVERY_TOOLS = ("WaitForMcpServers", "ToolSearch")
 INTERNAL_TOOLS = (*DISCOVERY_TOOLS, "DeferExecuteTool")
 MCP_PREFIX = "mcp__tradingdev__"
+_LEADER_GRACE_SECONDS = 5.0
+_FINAL_WAIT_SECONDS = 3.0
+_READER_SETTLE_SECONDS = 1.0
+
+
+def _attach_retention_marker(
+    error: BaseException, marker: ProcessCleanupError, detail: str
+) -> None:
+    """Keep the primary failure while making its retained workspace discoverable."""
+    error.add_note(detail)
+    current = error
+    while current.__cause__ is not None:
+        current = current.__cause__
+    current.__cause__ = marker
 
 
 def _process_group(pid: int) -> int | None:
@@ -317,6 +331,9 @@ async def run_codebuddy(
         turn_event_start = 0
         turn_call_start = 0
         conversation_error: BaseException | None = None
+        turn_completed = False
+        leader_exit_code: int | None = None
+        leader_grace_expired = False
 
         def check_deadline() -> None:
             if time.monotonic() >= deadline:
@@ -382,6 +399,7 @@ async def run_codebuddy(
                     calls.extend(turn_calls)
                     text = final_turn_text(events[turn_event_start:])
                     stage = f"user reply after turn {turn_number}"
+                    check_deadline()
                     if user_reply is None:
                         break
                     reply = await user_reply(
@@ -400,6 +418,7 @@ async def run_codebuddy(
                     stage = f"turn {turn_number}"
                     await send_message(reply)
             await close_stdin()
+            turn_completed = True
         except ProcessCleanupError as exc:
             conversation_error = exc
             raise
@@ -423,8 +442,23 @@ async def run_codebuddy(
             detail = stderr_path.read_text(encoding="utf-8", errors="replace")[-2000:]
             conversation_error = AssertionError(f"{exc}\nCodeBuddy stderr:\n{detail}")
             raise conversation_error from exc
+        except BaseException as exc:
+            conversation_error = exc
+            raise
         finally:
             cleanup_error: BaseException | None = capture_error
+            if (
+                turn_completed
+                and conversation_error is None
+                and cleanup_error is None
+                and identity is not None
+            ):
+                try:
+                    leader_exit_code = await asyncio.wait_for(
+                        process.wait(), timeout=_LEADER_GRACE_SECONDS
+                    )
+                except TimeoutError:
+                    leader_grace_expired = True
             try:
                 inspection_error: RuntimeError | None = None
                 final_retained: ProcessCleanupError | None = (
@@ -470,19 +504,46 @@ async def run_codebuddy(
                     raise cleanup_error from inspection_error
             finally:
                 try:
-                    exit_code = await asyncio.wait_for(process.wait(), timeout=3)
+                    if leader_exit_code is None:
+                        try:
+                            exit_code = await asyncio.wait_for(
+                                process.wait(), timeout=_FINAL_WAIT_SECONDS
+                            )
+                        except TimeoutError as error:
+                            detail = "CodeBuddy leader did not exit after teardown"
+                            marker = ProcessCleanupError(detail)
+                            marker.retain(root, "CodeBuddy test workspace")
+                            marker.__cause__ = error
+                            if conversation_error is not None:
+                                _attach_retention_marker(
+                                    conversation_error, marker, detail
+                                )
+                                raise
+                            error.add_note(detail)
+                            error.__cause__ = marker
+                            raise
+                    else:
+                        exit_code = leader_exit_code
                     if not reader.done():
                         try:
-                            await asyncio.wait_for(asyncio.shield(reader), timeout=1)
+                            await asyncio.wait_for(
+                                asyncio.shield(reader),
+                                timeout=_READER_SETTLE_SECONDS,
+                            )
                         except TimeoutError as error:
                             reader.cancel()
                             detail = "CodeBuddy stdout reader did not finish"
+                            marker = ProcessCleanupError(detail)
+                            marker.retain(root, "CodeBuddy test workspace")
+                            marker.__cause__ = error
                             if conversation_error is not None:
-                                conversation_error.add_note(detail)
+                                _attach_retention_marker(
+                                    conversation_error, marker, detail
+                                )
                                 raise
                             failure = AssertionError(detail)
                             conversation_error = failure
-                            raise failure from error
+                            raise failure from marker
                     if reader.done():
                         reader.result()
                     if reader_error is not None and cleanup_error is None:
@@ -496,6 +557,7 @@ async def run_codebuddy(
                             raise AssertionError(detail) from reader_error
                     if (
                         exit_code != 0
+                        and not leader_grace_expired
                         and conversation_error is None
                         and cleanup_error is None
                         and reader_error is None

@@ -643,6 +643,40 @@ def test_redact_http_links_keeps_diagnostics_but_hides_signed_urls() -> None:
     assert "15 分鐘到期" in redacted
 
 
+def test_delivered_http_links_keep_anchor_href_in_an_html_block() -> None:
+    text = f'<div><a class="download" href="{_DOWNLOAD_URL}">下載</a></div>'
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
+def test_delivered_http_links_ignore_a_code_block_inside_a_hidden_html_block() -> None:
+    text = f"<div hidden>\n\n```\n{_DOWNLOAD_URL}\n```\n\n</div>"
+
+    assert delivered_http_links(text) == []
+
+
+def test_delivered_http_links_keep_a_code_block_outside_hidden_html() -> None:
+    text = f"```\n{_DOWNLOAD_URL}\n```"
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
+@pytest.mark.parametrize(
+    "style",
+    ["display:none", "display: none !important", "visibility:hidden"],
+)
+def test_delivered_http_links_ignore_a_css_hidden_anchor(style: str) -> None:
+    text = f'<a href="{_DOWNLOAD_URL}" style="{style}">下載</a> 請重新取得。'
+
+    assert delivered_http_links(text) == []
+
+
+def test_delivered_http_links_keep_a_visible_css_style() -> None:
+    text = f'<a href="{_DOWNLOAD_URL}" style="color: red">下載</a>'
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
 @pytest.mark.parametrize("img", ["<img hidden>", "<img hidden/>"])
 def test_delivered_http_links_ignore_hidden_void_element_then_keep_visible_link(
     img: str,

@@ -69,6 +69,9 @@ _EXCLUSIVE = re.compile(r"\b(only|sole|single)\b", re.IGNORECASE)
 _ONE_SECTION = re.compile(
     r"(1|一|one|single)\s*(個|个)?\s*(章節|章节|section)", re.IGNORECASE
 )
+_VERSION_BOUNDARY = re.compile(
+    r"[，,]\s*(?=(?:另一|另外|第二|其他|the other|the second))", re.IGNORECASE
+)
 
 
 def _compact_section_text(text: str) -> str:
@@ -184,7 +187,11 @@ def _assert_two_versions_were_compared(
     assert not any(c.name == "get_artifact_download" for c in turn.calls), (
         "Wait for the user's choice before delivering"
     )
-    clauses = re.split(r"[;；。\n|]", turn.text.lower())
+    clauses = [
+        description
+        for clause in re.split(r"[;；。\n|]", turn.text.lower())
+        for description in _VERSION_BOUNDARY.split(clause)
+    ]
     overview_aliases, settings_aliases = _section_aliases(turn)
     full_version_claimed = False
     limited_version_claimed = False

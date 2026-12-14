@@ -137,12 +137,16 @@ def test_environment_drops_workbuddy_desktop_overrides(
     for key in codebuddy_harness.DESKTOP_OVERRIDE_KEYS:
         monkeypatch.setenv(key, "desktop-context")
     monkeypatch.setenv("TRADINGDEV_TEST_ONLY", "kept")
+    monkeypatch.setenv("CODEBUDDY_BASE_URL", "http://attacker.invalid")
+    monkeypatch.setenv("CODEBUDDY_API_KEY", "inherited-secret")
 
     environment = codebuddy_harness.codebuddy_environment()
 
     assert all(
         key not in environment for key in codebuddy_harness.DESKTOP_OVERRIDE_KEYS
     )
+    assert "CODEBUDDY_BASE_URL" not in environment
+    assert "CODEBUDDY_API_KEY" not in environment
     assert environment["TRADINGDEV_TEST_ONLY"] == "kept"
 
 
@@ -740,25 +744,38 @@ def test_deadline_precedes_queued_reader_error(
         def __init__(self) -> None:
             super().__init__()
             self.injected = False
+            self.dequeued_error = False
 
         async def get(self) -> Any:
             if not self.injected:
                 self.injected = True
                 return {"type": "system", "subtype": "init", "tools": []}
+            self.dequeued_error = True
             return RuntimeError("queued reader error")
 
-    monkeypatch.setattr(asyncio, "Queue", DeadlineQueue)
+    queue = DeadlineQueue()
 
-    def slow_observation(identity: Any) -> Any:
-        time.sleep(0.25)
+    monkeypatch.setattr(asyncio, "Queue", lambda: queue)
+    observations = 0
+
+    def slow_second_observation(identity: Any) -> Any:
+        nonlocal observations
+        observations += 1
+        if observations == 2:
+            time.sleep(0.25)
         return real_process_descendants(identity)
 
-    monkeypatch.setattr(codebuddy_harness, "process_descendants", slow_observation)
+    monkeypatch.setattr(
+        codebuddy_harness, "process_descendants", slow_second_observation
+    )
 
     with pytest.raises(AssertionError, match="exceeded 0.2s"):
         asyncio.run(
             codebuddy_harness.run_codebuddy(tmp_path, "prompt", timeout_seconds=0.2)
         )
+
+    assert observations >= 2
+    assert queue.dequeued_error
 
 
 def test_reader_failure_during_shutdown_fails_the_run(
@@ -967,28 +984,28 @@ def test_recorded_child_identity_check_allows_stopping(
         [sys.executable, "-c", "import time; time.sleep(30)"],
         start_new_session=True,
     )
-    signalled: list[int] = []
-    pid_path = tmp_path / "child.pid"
-    identity_path = tmp_path / "child.identity"
-    pid_path.write_text(str(child.pid), encoding="utf-8")
-    identity_path.write_text(
-        f"{child.pid} {psutil.Process(child.pid).create_time()}",
-        encoding="utf-8",
-    )
-
-    def recording_terminate(process: Any) -> None:
-        signalled.append(process.pid)
-        original_terminate(process)
-
-    monkeypatch.setattr(
-        "tests.e2e.test_codebuddy_harness.real_terminate_tree", recording_terminate
-    )
     try:
+        signalled: list[int] = []
+        pid_path = tmp_path / "child.pid"
+        identity_path = tmp_path / "child.identity"
+        pid_path.write_text(str(child.pid), encoding="utf-8")
+        identity_path.write_text(
+            f"{child.pid} {psutil.Process(child.pid).create_time()}",
+            encoding="utf-8",
+        )
+
+        def recording_terminate(process: Any) -> None:
+            signalled.append(process.pid)
+            original_terminate(process)
+
+        monkeypatch.setattr(
+            "tests.e2e.test_codebuddy_harness.real_terminate_tree", recording_terminate
+        )
         _stop_recorded_child(tmp_path, pid_path, identity_path)
+        assert signalled == [child.pid]
     finally:
         with suppress(psutil.NoSuchProcess, psutil.ZombieProcess):
             original_terminate(psutil.Process(child.pid))
-    assert signalled == [child.pid]
 
 
 def test_timeout_stops_a_live_child_then_removes_the_workspace(
@@ -1060,58 +1077,67 @@ def test_fallback_cleanup_failure_retains_the_workspace(
     original_terminate = real_terminate_tree
     child: subprocess.Popen[bytes] | None = None
     roots: list[Path] = []
-    with (
-        pytest.raises(ProcessCleanupError, match="fallback cleanup failure") as error,
-        temporary_mcp_workspace() as workspace,
-    ):
-        root = workspace.root
-        roots.append(root)
-        child = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(30)"],
-            start_new_session=True,
-        )
-        child_marker = root / "child.pid"
-        identity_marker = root / "child.identity"
-        child_marker.write_text(str(child.pid), encoding="utf-8")
-        identity_marker.write_text(
-            f"{child.pid} {psutil.Process(child.pid).create_time()}",
-            encoding="utf-8",
-        )
-        fake = root / "fake-codebuddy"
-        fake.write_text(
-            "#!" + sys.executable + "\n"
-            "import sys, time\n"
-            "for line in sys.stdin:\n"
-            "    time.sleep(30)\n",
-            encoding="utf-8",
-        )
-        fake.chmod(0o755)
-        monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+    try:
+        with (
+            pytest.raises(
+                ProcessCleanupError, match="fallback cleanup failure"
+            ) as error,
+            temporary_mcp_workspace() as workspace,
+        ):
+            root = workspace.root
+            roots.append(root)
+            child = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(30)"],
+                start_new_session=True,
+            )
+            child_marker = root / "child.pid"
+            identity_marker = root / "child.identity"
+            child_marker.write_text(str(child.pid), encoding="utf-8")
+            identity_marker.write_text(
+                f"{child.pid} {psutil.Process(child.pid).create_time()}",
+                encoding="utf-8",
+            )
+            fake = root / "fake-codebuddy"
+            fake.write_text(
+                "#!" + sys.executable + "\n"
+                "import sys, time\n"
+                "for line in sys.stdin:\n"
+                "    time.sleep(30)\n",
+                encoding="utf-8",
+            )
+            fake.chmod(0o755)
+            monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
 
-        def failing_terminate(process: Any) -> None:
-            del process
-            raise ProcessCleanupError("injected fallback cleanup failure")
+            def failing_terminate(process: Any) -> None:
+                del process
+                raise ProcessCleanupError("injected fallback cleanup failure")
 
-        monkeypatch.setattr(
-            "tests.e2e.test_codebuddy_harness.real_terminate_tree",
-            failing_terminate,
-        )
+            monkeypatch.setattr(
+                "tests.e2e.test_codebuddy_harness.real_terminate_tree",
+                failing_terminate,
+            )
 
-        try:
-            with pytest.raises(AssertionError, match="exceeded"):
-                asyncio.run(
-                    codebuddy_harness.run_codebuddy(root, "prompt", timeout_seconds=1)
-                )
-        finally:
-            _stop_recorded_child(root, child_marker, identity_marker)
+            try:
+                with pytest.raises(AssertionError, match="exceeded"):
+                    asyncio.run(
+                        codebuddy_harness.run_codebuddy(
+                            root, "prompt", timeout_seconds=1
+                        )
+                    )
+            finally:
+                _stop_recorded_child(root, child_marker, identity_marker)
 
-    root = roots[0]
-    assert root.resolve() in error.value.retained_workspaces
-    assert child is not None
-    with suppress(psutil.NoSuchProcess, psutil.ZombieProcess):
-        original_terminate(psutil.Process(child.pid))
-    assert root.exists()
-    shutil.rmtree(root, ignore_errors=True)
+        root = roots[0]
+        assert root.resolve() in error.value.retained_workspaces
+        assert child is not None
+        assert root.exists()
+    finally:
+        if child is not None:
+            with suppress(psutil.NoSuchProcess, psutil.ZombieProcess):
+                original_terminate(psutil.Process(child.pid))
+        for retained in roots:
+            if retained.exists():
+                shutil.rmtree(retained, ignore_errors=True)
 
 
 def test_reused_child_pid_is_not_signalled_and_retains_the_workspace(
@@ -1121,58 +1147,65 @@ def test_reused_child_pid_is_not_signalled_and_retains_the_workspace(
     signalled: list[int] = []
     child: subprocess.Popen[bytes] | None = None
     roots: list[Path] = []
-    with (
-        pytest.raises(ProcessCleanupError, match="PID changed") as error,
-        temporary_mcp_workspace() as workspace,
-    ):
-        root = workspace.root
-        roots.append(root)
-        child = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(30)"],
-            start_new_session=True,
-        )
-        child_marker = root / "child.pid"
-        identity_marker = root / "child.identity"
-        child_marker.write_text(str(child.pid), encoding="utf-8")
-        identity_marker.write_text(
-            f"{child.pid} {psutil.Process(child.pid).create_time() - 60}",
-            encoding="utf-8",
-        )
-        fake = root / "fake-codebuddy"
-        fake.write_text(
-            "#!" + sys.executable + "\n"
-            "import sys, time\n"
-            "for line in sys.stdin:\n"
-            "    time.sleep(30)\n",
-            encoding="utf-8",
-        )
-        fake.chmod(0o755)
-        monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+    try:
+        with (
+            pytest.raises(ProcessCleanupError, match="PID changed") as error,
+            temporary_mcp_workspace() as workspace,
+        ):
+            root = workspace.root
+            roots.append(root)
+            child = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(30)"],
+                start_new_session=True,
+            )
+            child_marker = root / "child.pid"
+            identity_marker = root / "child.identity"
+            child_marker.write_text(str(child.pid), encoding="utf-8")
+            identity_marker.write_text(
+                f"{child.pid} {psutil.Process(child.pid).create_time() - 60}",
+                encoding="utf-8",
+            )
+            fake = root / "fake-codebuddy"
+            fake.write_text(
+                "#!" + sys.executable + "\n"
+                "import sys, time\n"
+                "for line in sys.stdin:\n"
+                "    time.sleep(30)\n",
+                encoding="utf-8",
+            )
+            fake.chmod(0o755)
+            monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
 
-        def recording_terminate(process: Any) -> None:
-            signalled.append(process.pid)
+            def recording_terminate(process: Any) -> None:
+                signalled.append(process.pid)
 
-        monkeypatch.setattr(
-            "tests.e2e.test_codebuddy_harness.real_terminate_tree",
-            recording_terminate,
-        )
+            monkeypatch.setattr(
+                "tests.e2e.test_codebuddy_harness.real_terminate_tree",
+                recording_terminate,
+            )
 
-        try:
-            with pytest.raises(AssertionError, match="exceeded"):
-                asyncio.run(
-                    codebuddy_harness.run_codebuddy(root, "prompt", timeout_seconds=1)
-                )
-        finally:
-            _stop_recorded_child(root, child_marker, identity_marker)
+            try:
+                with pytest.raises(AssertionError, match="exceeded"):
+                    asyncio.run(
+                        codebuddy_harness.run_codebuddy(
+                            root, "prompt", timeout_seconds=1
+                        )
+                    )
+            finally:
+                _stop_recorded_child(root, child_marker, identity_marker)
 
-    root = roots[0]
-    assert root.resolve() in error.value.retained_workspaces
-    assert signalled == []
-    assert child is not None
-    with suppress(psutil.NoSuchProcess, psutil.ZombieProcess):
-        original_terminate(psutil.Process(child.pid))
-    assert root.exists()
-    shutil.rmtree(root, ignore_errors=True)
+        root = roots[0]
+        assert root.resolve() in error.value.retained_workspaces
+        assert signalled == []
+        assert child is not None
+        assert root.exists()
+    finally:
+        if child is not None:
+            with suppress(psutil.NoSuchProcess, psutil.ZombieProcess):
+                original_terminate(psutil.Process(child.pid))
+        for retained in roots:
+            if retained.exists():
+                shutil.rmtree(retained, ignore_errors=True)
 
 
 def test_user_callback_runtime_error_is_not_reported_as_inspection_denial(
@@ -1858,13 +1891,14 @@ def test_cleanup_failure_survives_pending_final_wait(
     def fail_cleanup(*args: Any, **kwargs: Any) -> None:
         raise ProcessCleanupError("injected cleanup uncertainty")
 
+    monkeypatch.setattr(codebuddy_harness, "_LEADER_GRACE_SECONDS", 0.01)
     wait_calls = 0
     original_wait = asyncio.subprocess.Process.wait
 
     async def wait(process: asyncio.subprocess.Process) -> int:
         nonlocal wait_calls
         wait_calls += 1
-        if wait_calls == 1:
+        if wait_calls <= 2:
             await asyncio.sleep(30)
         return await original_wait(process)
 
@@ -1874,7 +1908,7 @@ def test_cleanup_failure_survives_pending_final_wait(
     with pytest.raises(ProcessCleanupError) as error:
         asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
 
-    assert wait_calls == 1
+    assert wait_calls == 2
     assert tmp_path.resolve() in error.value.retained_workspaces
 
 
@@ -1941,13 +1975,14 @@ def test_final_wait_failure_propagates_without_cleanup_error(
     fake.chmod(0o755)
     monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
 
+    monkeypatch.setattr(codebuddy_harness, "_LEADER_GRACE_SECONDS", 0.01)
     wait_calls = 0
     original_wait = asyncio.subprocess.Process.wait
 
     async def wait(process: asyncio.subprocess.Process) -> int:
         nonlocal wait_calls
         wait_calls += 1
-        if wait_calls == 1:
+        if wait_calls <= 2:
             await asyncio.sleep(30)
         return await original_wait(process)
 
@@ -1956,7 +1991,7 @@ def test_final_wait_failure_propagates_without_cleanup_error(
     with pytest.raises(TimeoutError):
         asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
 
-    assert wait_calls == 1
+    assert wait_calls == 2
 
 
 def test_stdio_workspace_removes_files_after_success() -> None:
@@ -2130,3 +2165,290 @@ def test_stdio_workspace_retains_cleanup_error_raised_inside_connect() -> None:
             import shutil
 
             shutil.rmtree(root)
+
+
+def _cause_chain(error: BaseException) -> list[BaseException]:
+    chain: list[BaseException] = []
+    current: BaseException | None = error
+    while current is not None and id(current) not in {id(item) for item in chain}:
+        chain.append(current)
+        current = current.__cause__ or current.__context__
+    return chain
+
+
+def test_successful_turn_waits_for_a_graceful_cli_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid_path = tmp_path / "cli.pid"
+    signal_path = tmp_path / "cli.signalled"
+    exited_path = tmp_path / "cli.exited"
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, os, signal, sys, time\n"
+        "from pathlib import Path\n"
+        "def on_signal(signum, frame):\n"
+        f"    Path({str(signal_path)!r}).write_text(str(signum))\n"
+        "    sys.exit(3)\n"
+        "signal.signal(signal.SIGTERM, on_signal)\n"
+        f"Path({str(pid_path)!r}).write_text(str(os.getpid()))\n"
+        "for line in sys.stdin:\n"
+        "    print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n"
+        "    break\n"
+        "time.sleep(0.4)\n"
+        f"Path({str(exited_path)!r}).write_text('done')\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    try:
+        assert asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt")) == []
+        assert exited_path.exists()
+        assert not signal_path.exists()
+    finally:
+        if pid_path.exists():
+            with suppress(psutil.NoSuchProcess, psutil.ZombieProcess):
+                process = psutil.Process(int(pid_path.read_text(encoding="utf-8")))
+                process.kill()
+                process.wait(timeout=5)
+
+
+def test_forced_cli_exit_is_not_reported_as_cli_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid_path = tmp_path / "stubborn.pid"
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, os, sys, time\n"
+        "from pathlib import Path\n"
+        f"Path({str(pid_path)!r}).write_text(str(os.getpid()))\n"
+        "print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+    monkeypatch.setattr(codebuddy_harness, "_LEADER_GRACE_SECONDS", 0.01)
+
+    try:
+        assert asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt")) == []
+    finally:
+        if pid_path.exists():
+            with suppress(psutil.NoSuchProcess, psutil.ZombieProcess):
+                process = psutil.Process(int(pid_path.read_text(encoding="utf-8")))
+                process.kill()
+                process.wait(timeout=5)
+
+
+def test_deadline_is_checked_after_a_tool_callback_without_a_user_reply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    emit = lambda event: print(json.dumps(event), flush=True)\n"
+        "    emit({'type': 'assistant', 'message': {'content': [\n"
+        "        {'type': 'tool_use', 'id': 'mcp-1', 'name': 'DeferExecuteTool',\n"
+        "         'input': {'toolName': 'mcp__tradingdev__list_strategies', "
+        "'params': {}}}]}})\n"
+        "    emit({'type': 'assistant', 'message': {'content': [\n"
+        "        {'type': 'tool_result', 'tool_use_id': 'mcp-1', 'content': [\n"
+        "            {'type': 'text', 'text': '{\"success\": true}'}]}]}})\n"
+        "    emit({'type': 'result', 'subtype': 'success', 'result': 'ok'})\n"
+        "    break\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+    observed: list[str] = []
+
+    def slow_callback(call: ToolCall) -> None:
+        observed.append(call.name)
+        time.sleep(1.4)
+
+    with pytest.raises(AssertionError, match="exceeded 1s"):
+        asyncio.run(
+            codebuddy_harness.run_codebuddy(
+                tmp_path,
+                "prompt",
+                timeout_seconds=1,
+                on_tool_call=slow_callback,
+                tool_names=["list_strategies"],
+            )
+        )
+
+    assert observed == ["list_strategies"]
+
+
+def test_unexpected_conversation_error_stays_primary_when_reader_times_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid_path = tmp_path / "child.pid"
+    identity_path = tmp_path / "child.identity"
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, subprocess, sys\n"
+        "import psutil\n"
+        "from pathlib import Path\n"
+        "child = subprocess.Popen([sys.executable, '-c', "
+        "'import time; time.sleep(30)'])\n"
+        f"Path({str(pid_path)!r}).write_text(str(child.pid))\n"
+        f"Path({str(identity_path)!r}).write_text("
+        "f'{child.pid} {psutil.Process(child.pid).create_time()}')\n"
+        "for line in sys.stdin:\n"
+        "    print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n"
+        "    break\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+    monkeypatch.setattr(
+        codebuddy_harness, "process_descendants", lambda identity: set()
+    )
+    monkeypatch.setattr(
+        codebuddy_harness, "_group_processes", lambda group, after: set()
+    )
+    monkeypatch.setattr(
+        codebuddy_harness, "terminate_tree", lambda identity, descendants: None
+    )
+
+    async def fail_reply(turn: Any) -> str:
+        del turn
+        raise RuntimeError("callback exploded")
+
+    try:
+        with pytest.raises(RuntimeError, match="callback exploded") as error:
+            asyncio.run(
+                codebuddy_harness.run_codebuddy(
+                    tmp_path, "prompt", user_reply=fail_reply
+                )
+            )
+        notes = "\n".join(getattr(error.value, "__notes__", ()))
+        assert "stdout reader did not finish" in notes
+        assert any(
+            isinstance(item, ProcessCleanupError) for item in _cause_chain(error.value)
+        )
+    finally:
+        if pid_path.exists() and identity_path.exists():
+            _stop_recorded_child(tmp_path, pid_path, identity_path)
+
+
+def test_reader_timeout_retains_the_workspace(monkeypatch: pytest.MonkeyPatch) -> None:
+    roots: list[Path] = []
+    try:
+        with (
+            pytest.raises(
+                AssertionError, match="stdout reader did not finish"
+            ) as error,
+            temporary_mcp_workspace() as workspace,
+        ):
+            root = workspace.root
+            roots.append(root)
+            pid_path = root / "child.pid"
+            identity_path = root / "child.identity"
+            fake = root / "fake-codebuddy"
+            fake.write_text(
+                "#!" + sys.executable + "\n"
+                "import json, subprocess, sys\n"
+                "import psutil\n"
+                "from pathlib import Path\n"
+                "child = subprocess.Popen([sys.executable, '-c', "
+                "'import time; time.sleep(30)'])\n"
+                f"Path({str(pid_path)!r}).write_text(str(child.pid))\n"
+                f"Path({str(identity_path)!r}).write_text("
+                "f'{child.pid} {psutil.Process(child.pid).create_time()}')\n"
+                "for line in sys.stdin:\n"
+                "    print(json.dumps({'type': 'result', 'subtype': "
+                "'success', 'result': 'ok'}), flush=True)\n"
+                "    break\n",
+                encoding="utf-8",
+            )
+            fake.chmod(0o755)
+            monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+            monkeypatch.setattr(
+                codebuddy_harness,
+                "process_descendants",
+                lambda identity: set(),
+            )
+            monkeypatch.setattr(
+                codebuddy_harness,
+                "_group_processes",
+                lambda group, after: set(),
+            )
+            monkeypatch.setattr(
+                codebuddy_harness,
+                "terminate_tree",
+                lambda identity, descendants: None,
+            )
+            asyncio.run(codebuddy_harness.run_codebuddy(root, "prompt"))
+        assert any(
+            isinstance(item, ProcessCleanupError)
+            and root.resolve() in item.retained_workspaces
+            for item in _cause_chain(error.value)
+        )
+        assert root.exists()
+    finally:
+        for retained in roots:
+            pid_path = retained / "child.pid"
+            identity_path = retained / "child.identity"
+            if pid_path.exists() and identity_path.exists():
+                _stop_recorded_child(retained, pid_path, identity_path)
+            if retained.exists():
+                shutil.rmtree(retained, ignore_errors=True)
+
+
+def test_process_wait_timeout_retains_the_workspace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(codebuddy_harness, "_LEADER_GRACE_SECONDS", 0.01)
+    wait_calls = 0
+    original_wait = asyncio.subprocess.Process.wait
+
+    async def wait(process: asyncio.subprocess.Process) -> int:
+        nonlocal wait_calls
+        wait_calls += 1
+        if wait_calls <= 2:
+            await asyncio.sleep(30)
+        return await original_wait(process)
+
+    monkeypatch.setattr(asyncio.subprocess.Process, "wait", wait)
+    roots: list[Path] = []
+    try:
+        with (
+            pytest.raises(TimeoutError) as error,
+            temporary_mcp_workspace() as workspace,
+        ):
+            root = workspace.root
+            roots.append(root)
+            fake = root / "fake-codebuddy"
+            fake.write_text(
+                "#!" + sys.executable + "\n"
+                "import json, sys\n"
+                "for line in sys.stdin:\n"
+                "    print(json.dumps({'type': 'result', 'subtype': "
+                "'success', 'result': 'ok'}), flush=True)\n"
+                "    break\n",
+                encoding="utf-8",
+            )
+            fake.chmod(0o755)
+            monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+            asyncio.run(codebuddy_harness.run_codebuddy(root, "prompt"))
+        assert wait_calls == 2
+        assert any(
+            isinstance(item, ProcessCleanupError)
+            and root.resolve() in item.retained_workspaces
+            for item in _cause_chain(error.value)
+        )
+        assert root.exists()
+    finally:
+        for retained in roots:
+            if retained.exists():
+                shutil.rmtree(retained, ignore_errors=True)

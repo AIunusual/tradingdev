@@ -638,20 +638,30 @@ workspace 清理時一併刪除。工具參數與結果的節錄仍會輸出到�
 不保證去除敏感資訊，所以該串流不可視為已遮蔽的事件檔；若保留進度輸出，其中的節錄可能比
 workspace 更長壽，應另行遮蔽或避免保留。
 stdout 讀取失敗會立即結束對話或 finalization 並保留原始例外，不等待逾時；
+每個成功回合在解析結果、列印工具輸出與同步回呼後再次檢查期限，期限已到不接受該回合。
+非預期的對話例外（例如使用者回呼的 `RuntimeError`）會被記錄為原始失敗，finalization 只附加
+診斷，不把它換成 reader 或等待錯誤；保留的 `ProcessCleanupError` 仍優先。
+成功對話關閉 stdin 後先給 CLI leader 有界優雅退出時間，並以 `process.wait()` 獨立觀察退出；
+超過這段時間才停止仍在運作的 leader 與子程序，且不會把自己的 SIGTERM 回報成 CLI 失敗。
+失敗路徑仍立即停止程序。
 finalization 先停止已觀察子程序，再檢查 CLI 退出碼，並給 reader 有界等待到 EOF；
-未在期限內結束即回報失敗，不把取消當作正常 EOF。即使模型回合回報成功，CLI 仍須以退出碼 0 結束。
+未在期限內結束即回報失敗，不把取消當作正常 EOF。reader 或 leader 等待逾時代表 shutdown
+未驗證，會把保留的 `ProcessCleanupError` 附加在原錯誤的 cause 鏈，由 fixture 保留 workspace；
+原本的 `TimeoutError` 仍為原因。即使模型回合回報成功，CLI 仍須以退出碼 0 結束。
 結束時程序防護清理已觀察到的 CLI 及其子程序；工作階段中每次事件都會重新觀察，並依 CLI
 啟動時建立的獨立 process group 追蹤快照後才建立、且可能比 CLI 晚結束的子程序；無法確認停止時保留 workspace。
 即使工作階段中的程序觀察被拒絕，仍會對已知 CLI 與已觀察子程序送出停止要求，再保留
 該觀察錯誤；若這時停止也失敗，兩份診斷都保留在回報的 `ProcessCleanupError`。
-process group 查核失敗時該次掃描略過，無權讀取的候選程序也不納入；此路徑不是
-descendant observation 的替代品，目前沒有案例顯示子程序因此殘留，故列為已知限制。
+process group 查核失敗時該次掃描略過，無權讀取的候選程序也不納入；group ID 若在掃描期間被回收，
+也可能把無關程序當作候選。此路徑不是 descendant observation 的替代品，目前沒有案例顯示子程序
+因此殘留或誤殺，故與 process group 追蹤限制一併列為已知限制。
 清理無法驗證時，`ProcessCleanupError` 會帶回所屬 workspace；stdio 與 HTTP fixture 都會
 從 exception group、`__cause__` 與 `__context__` 組成的完整錯誤鏈辨識 retain 紀錄，即使
 worker 停止失敗被另一個例外取代、之後重試成功也不刪除目錄；stdio fixture 仍會嘗試
 停止 worker，並把額外失敗記錄在原錯誤。最後的等待或 reader 失敗不得覆蓋已標記的清理錯誤與 retain 資訊；
 fixture 保留目錄及診斷，不刪除檔案。CLI 行程沿用宿主環境，只移除 WorkBuddy desktop
-注入的覆蓋；登入所需的既有憑證因此可被 CLI 讀取，但未驗證它們會傳給模型或 provider。
+注入的覆蓋與繼承的 `CODEBUDDY_BASE_URL`／`CODEBUDDY_API_KEY`；登入所需的既有憑證
+因此可被 CLI 讀取，但未驗證它們會傳給模型或 provider。
 CLI 沒有已驗證的 MCP 工具白名單，harness 在事件中
 拒絕非允許的 MCP 工具；此檢查
 與工具次數上限都發生在 CLI 內部呼叫之後，所以只能讓情境失敗，不能阻止該次工具副作用。

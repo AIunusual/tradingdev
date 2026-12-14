@@ -132,6 +132,15 @@ def test_accepts_complete_hash_verified_html_reads_for_both_versions() -> None:
     )
 
 
+def test_accepts_comma_separated_version_descriptions_with_scoped_negation() -> None:
+    _assert_html_evidence(
+        _turn(
+            "找到兩份：第一份包含總覽與設定，另一份只有設定、不含概覽。",
+            manifest_ids=(FIRST, SECOND),
+        )
+    )
+
+
 def test_accepts_mixed_manifest_and_html_evidence() -> None:
     _assert_html_evidence(
         _turn(

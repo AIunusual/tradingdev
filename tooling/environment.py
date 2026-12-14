@@ -162,6 +162,9 @@ DESKTOP_OVERRIDE_KEYS = (
     "CODEBUDDY_DISABLE_LOCAL_STORAGE",
     "CODEBUDDY_DISABLE_USER_STATE",
     "CODEBUDDY_MCP_CONFIG",
+    # An inherited gateway or key would replace the logged-in account route.
+    "CODEBUDDY_BASE_URL",
+    "CODEBUDDY_API_KEY",
 )
 
 
