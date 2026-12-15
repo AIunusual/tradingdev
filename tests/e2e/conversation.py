@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -241,7 +240,7 @@ class _VisibleBlockHTML(_HTMLVisibility):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         was_hidden = self.hidden
         super().handle_starttag(tag, attrs)
-        self.tokens.append(("text", _html_separator(tag)))
+        self.tokens.append(("separator", _html_separator(tag)))
         if tag.lower() != "a" or was_hidden or self.hidden:
             return
         for name, value in attrs:
@@ -252,13 +251,17 @@ class _VisibleBlockHTML(_HTMLVisibility):
             ):
                 self.tokens.append(("link", value))
 
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        super().handle_startendtag(tag, attrs)
+        self.tokens.append(("separator", _html_separator(tag)))
+
     def handle_data(self, data: str) -> None:
         if not self.hidden:
             self.tokens.append(("text", data))
 
     def handle_endtag(self, tag: str) -> None:
         super().handle_endtag(tag)
-        self.tokens.append(("text", _html_separator(tag)))
+        self.tokens.append(("separator", _html_separator(tag)))
 
 
 def _visible_html_block(content: str, state: _HTMLVisibility) -> list[tuple[str, str]]:
@@ -288,11 +291,12 @@ def delivered_http_links(text: str) -> list[str]:
     seen: set[str] = set()
 
     def add(link: str) -> None:
-        decoded = unescape(link)
-        if urlsplit(decoded).scheme not in {"http", "https"} or decoded in seen:
+        # MarkdownIt and HTMLParser already decode source entities. Decoding
+        # again would corrupt literal query text such as `&copy=1` in code.
+        if urlsplit(link).scheme not in {"http", "https"} or link in seen:
             return
-        seen.add(decoded)
-        links.append(decoded)
+        seen.add(link)
+        links.append(link)
 
     def add_visible(content: str) -> None:
         for match in _HTTP_URL.finditer(content):
@@ -306,11 +310,17 @@ def delivered_http_links(text: str) -> list[str]:
     visibility = _HTMLVisibility()
     for block in MarkdownIt("commonmark").parse(text):
         if block.type == "html_block":
+            block_text: list[str] = []
             for kind, value in _visible_html_block(block.content, visibility):
                 if kind == "link":
+                    flush(block_text)
                     add(value)
+                elif kind == "separator":
+                    if value:
+                        flush(block_text)
                 else:
-                    add_visible(value)
+                    block_text.append(value)
+            flush(block_text)
         elif block.type in {"fence", "code_block"}:
             if not visibility.hidden:
                 add_visible(block.content)

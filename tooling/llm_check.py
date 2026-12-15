@@ -94,7 +94,12 @@ class _Prerequisites:
 
         provider = session.config.getoption("llm_provider")
         if provider == "codebuddy":
-            unsupported = unsupported_codebuddy_selection(session.items)
+            live_items = [
+                item
+                for item in session.items
+                if item.get_closest_marker("live_llm") is not None
+            ]
+            unsupported = unsupported_codebuddy_selection(live_items)
             if unsupported:
                 detail = "\n".join(unsupported[:5])
                 expected = ", ".join(CODEBUDDY_SCENARIOS)

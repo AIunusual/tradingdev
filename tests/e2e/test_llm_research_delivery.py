@@ -16,7 +16,11 @@ import pytest
 from tests.app.test_report_service import _benchmark, _payload, _save, _scope
 from tests.e2e.codebuddy_harness import run_codebuddy
 from tests.e2e.codex_harness import run_codex
-from tests.e2e.conversation import delivered_http_links, links_to_file
+from tests.e2e.conversation import (
+    delivered_http_links,
+    links_to_file,
+    redact_http_links,
+)
 from tests.e2e.conversation_user import assert_undelivered_confirmation
 from tests.e2e.llm_client import codex_calls, run_local_model
 from tests.e2e.report_delivery import (
@@ -137,7 +141,8 @@ def _assert_two_versions_were_compared(
     either its manifest or its HTML report. The two versions must still be
     distinct and both must be read before a download is allowed.
     """
-    assert any(c.name == "list_artifacts" for c in turn.calls), turn.text
+    diagnostic = redact_http_links(turn.text)
+    assert any(c.name == "list_artifacts" for c in turn.calls), diagnostic
     hashes = dict(manifest_hashes)
     if html_hashes is not None:
         hashes.update(html_hashes)
@@ -147,12 +152,12 @@ def _assert_two_versions_were_compared(
         first_ids.add(first_html_id)
     if second_html_id is not None:
         second_ids.add(second_html_id)
-    assert not first_ids & second_ids, turn.text
+    assert not first_ids & second_ids, diagnostic
 
     completed: set[str] = set()
     for artifact_id in first_ids | second_ids:
         registered = hashes.get(artifact_id)
-        assert registered is not None, turn.text
+        assert registered is not None, diagnostic
         pages = [
             call
             for call in turn.calls
@@ -166,26 +171,26 @@ def _assert_two_versions_were_compared(
         offset = 0
         complete = False
         for page in pages:
-            if page.arguments.get("offset") == 0:
+            if page.arguments.get("offset", 0) == 0:
                 complete = False
                 offset = 0
-            assert page.arguments.get("offset", 0) == offset, turn.text
-            assert page.arguments.get("expected_sha256") == registered, turn.text
-            assert page.result.get("success") is True, turn.text
+            assert page.arguments.get("offset", 0) == offset, diagnostic
+            assert page.arguments.get("expected_sha256") == registered, diagnostic
+            assert page.result.get("success") is True, diagnostic
             content_page = page.result.get("content_page") or {}
-            assert content_page.get("content_sha256") == registered, turn.text
+            assert content_page.get("content_sha256") == registered, diagnostic
             next_offset = content_page.get("next_offset")
             if next_offset is None:
                 complete = True
                 offset = 0
             else:
-                assert isinstance(next_offset, int) and next_offset > offset, turn.text
+                assert isinstance(next_offset, int) and next_offset > offset, diagnostic
                 complete = False
                 offset = next_offset
         if complete:
             completed.add(artifact_id)
-    assert completed & first_ids, turn.text
-    assert completed & second_ids, turn.text
+    assert completed & first_ids, diagnostic
+    assert completed & second_ids, diagnostic
     assert not any(c.name == "get_artifact_download" for c in turn.calls), (
         "Wait for the user's choice before delivering"
     )
@@ -203,14 +208,16 @@ def _assert_two_versions_were_compared(
         has_settings = any(alias in compact for alias in settings_aliases)
         if has_overview and has_settings and not _has_full_negation(clause, compact):
             full_version_claimed = True
-        if has_settings and (
-            (has_overview and _has_limited_negation(clause, compact))
-            or _has_exclusive_section(clause, compact)
-            or _ONE_SECTION.search(clause)
-        ):
+        limited_exclusion = (
+            has_overview and _has_limited_negation(clause, compact)
+        ) or (
+            not has_overview
+            and (_has_exclusive_section(clause, compact) or _ONE_SECTION.search(clause))
+        )
+        if has_settings and limited_exclusion:
             limited_version_claimed = True
-    assert full_version_claimed, turn.text
-    assert limited_version_claimed, turn.text
+    assert full_version_claimed, diagnostic
+    assert limited_version_claimed, diagnostic
 
 
 @pytest.mark.parametrize("copy_available", [True, False])
@@ -558,11 +565,11 @@ def test_natural_request_recovers_saved_report_version(
                     and c.result.get("success")
                     and c.result.get("artifact_id") == second["artifact_id"]
                 ]
-                assert deliveries, turn.text
+                assert deliveries, redact_http_links(turn.text)
                 result = deliveries[-1]
                 assert result["sha256"] == second["sha256"]
                 links = delivered_http_links(turn.text)
-                assert links == [result["download_url"]], turn.text
+                assert links == [result["download_url"]], redact_http_links(turn.text)
                 async with httpx.AsyncClient() as reader:
                     response = await reader.get(result["download_url"])
                 assert response.status_code == 200

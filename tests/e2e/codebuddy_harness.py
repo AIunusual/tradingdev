@@ -88,6 +88,31 @@ def _short(value: Any) -> str:
     return text if len(text) <= 600 else text[:600] + " [truncated]"
 
 
+def _short_result(value: Any) -> str:
+    """Log only scalar status fields; results may carry signed URLs."""
+    if not isinstance(value, dict):
+        return _short(type(value).__name__)
+    scalar = (bool, int, float, type(None))
+    status = {
+        key: value[key]
+        for key in ("success", "status", "state", "code", "count", "total")
+        if key in value and isinstance(value[key], scalar)
+    }
+    return _short(status)
+
+
+async def _settle_reader_after_interrupt(reader: asyncio.Future[Any]) -> None:
+    """Stop a shielded stdout reader before leaving a cancelled shutdown."""
+    reader.cancel()
+    for _ in range(2):
+        try:
+            await asyncio.wait_for(reader, _READER_SETTLE_SECONDS)
+            return
+        except TimeoutError, asyncio.CancelledError:
+            if reader.done():
+                return
+
+
 def stream_user_message(content: str) -> dict[str, Any]:
     """Use the stream-json input schema verified against the installed CLI."""
     return {"type": "user", "message": {"role": "user", "content": content}}
@@ -391,7 +416,7 @@ async def run_codebuddy(
                         print(
                             f"[codebuddy] MCP call {call.name} "
                             f"args={_short(call.arguments)} "
-                            f"result={_short(call.result)}",
+                            f"result={_short_result(call.result)}",
                             flush=True,
                         )
                         if on_tool_call is not None:
@@ -448,6 +473,8 @@ async def run_codebuddy(
         finally:
             cleanup_error: BaseException | None = capture_error
             grace_error: BaseException | None = None
+            leader_exited_before_termination = False
+            harness_termination = False
             if (
                 turn_completed
                 and conversation_error is None
@@ -460,6 +487,10 @@ async def run_codebuddy(
                     )
                 except TimeoutError:
                     leader_grace_expired = True
+                    # asyncio exposes the child status even when wait() itself
+                    # is still pending on pipe closure; use it to distinguish a
+                    # genuine exit from a status caused by our own signal.
+                    leader_exited_before_termination = process.returncode is not None
                 except BaseException as error:
                     # A cancellation or unexpected wait failure must not escape
                     # this finally before terminate_tree has stopped the CLI.
@@ -494,6 +525,8 @@ async def run_codebuddy(
                         )
                         final_retained.retain(root, "CodeBuddy test workspace")
                         cleanup_error = final_retained
+                if identity is not None and process.returncode is None:
+                    harness_termination = True
                 try:
                     terminate_tree(identity, descendants)
                 except ProcessCleanupError as error:
@@ -529,6 +562,20 @@ async def run_codebuddy(
                                 raise
                             error.add_note(detail)
                             raise error from marker
+                        except BaseException as error:
+                            detail = "CodeBuddy final leader wait was interrupted"
+                            marker = ProcessCleanupError(detail)
+                            marker.retain(root, "CodeBuddy test workspace")
+                            error.add_note(detail)
+                            error.__cause__ = marker
+                            if conversation_error is None:
+                                conversation_error = error
+                            else:
+                                _attach_retention_marker(
+                                    conversation_error, marker, detail
+                                )
+                            await _settle_reader_after_interrupt(reader)
+                            raise error
                     else:
                         exit_code = leader_exit_code
                     if not reader.done():
@@ -551,6 +598,20 @@ async def run_codebuddy(
                             failure = AssertionError(detail)
                             conversation_error = failure
                             raise failure from marker
+                        except BaseException as error:
+                            detail = "CodeBuddy stdout reader wait was interrupted"
+                            marker = ProcessCleanupError(detail)
+                            marker.retain(root, "CodeBuddy test workspace")
+                            error.add_note(detail)
+                            error.__cause__ = marker
+                            if conversation_error is None:
+                                conversation_error = error
+                            else:
+                                _attach_retention_marker(
+                                    conversation_error, marker, detail
+                                )
+                            await _settle_reader_after_interrupt(reader)
+                            raise error
                     if reader.done():
                         reader.result()
                     if reader_error is not None and cleanup_error is None:
@@ -562,9 +623,14 @@ async def run_codebuddy(
                             conversation_error.add_note(detail)
                         else:
                             raise AssertionError(detail) from reader_error
+                    harness_signalled = (
+                        leader_grace_expired
+                        and harness_termination
+                        and not leader_exited_before_termination
+                    )
                     if (
                         exit_code != 0
-                        and not leader_grace_expired
+                        and not harness_signalled
                         and conversation_error is None
                         and cleanup_error is None
                         and reader_error is None

@@ -649,6 +649,27 @@ def test_delivered_http_links_keep_anchor_href_in_an_html_block() -> None:
     assert delivered_http_links(text) == [_DOWNLOAD_URL]
 
 
+def test_delivered_http_links_join_adjacent_html_text_events() -> None:
+    text = "<div>http://example.invalid/<b>report</b></div>"
+
+    assert delivered_http_links(text) == ["http://example.invalid/report"]
+
+
+def test_delivered_http_links_keep_a_break_between_html_text_events() -> None:
+    text = "<div>http://example.invalid/first<br>http://example.invalid/second</div>"
+
+    assert delivered_http_links(text) == [
+        "http://example.invalid/first",
+        "http://example.invalid/second",
+    ]
+
+
+def test_delivered_http_links_preserve_a_literal_code_entity() -> None:
+    url = "https://example.invalid/report?token=&copy=1"
+
+    assert delivered_http_links(f"`{url}`") == [url]
+
+
 def test_delivered_http_links_ignore_a_code_block_inside_a_hidden_html_block() -> None:
     text = f"<div hidden>\n\n```\n{_DOWNLOAD_URL}\n```\n\n</div>"
 
@@ -975,13 +996,35 @@ def test_manifest_guard_rejects_partial_second_read() -> None:
         )
 
 
-def test_manifest_guard_rejects_default_offset_on_continuation() -> None:
+def test_manifest_guard_accepts_default_offset_as_a_complete_restart() -> None:
     turn = _comparison_turn(
         [
             _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 0, 1, expected=_FIRST_HASH),
             _manifest_page(
                 _FIRST_MANIFEST, _FIRST_HASH, None, None, expected=_FIRST_HASH
             ),
+            _manifest_page(
+                _SECOND_MANIFEST, _SECOND_HASH, 0, None, expected=_SECOND_HASH
+            ),
+        ]
+    )
+
+    _assert_two_versions_were_compared(
+        turn,
+        first_manifest_id=_FIRST_MANIFEST,
+        second_manifest_id=_SECOND_MANIFEST,
+        manifest_hashes={
+            _FIRST_MANIFEST: _FIRST_HASH,
+            _SECOND_MANIFEST: _SECOND_HASH,
+        },
+    )
+
+
+def test_manifest_guard_rejects_a_noncontiguous_continuation_offset() -> None:
+    turn = _comparison_turn(
+        [
+            _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 0, 1, expected=_FIRST_HASH),
+            _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 2, None, expected=_FIRST_HASH),
             _manifest_page(
                 _SECOND_MANIFEST, _SECOND_HASH, 0, None, expected=_SECOND_HASH
             ),

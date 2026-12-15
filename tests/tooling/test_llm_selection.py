@@ -148,6 +148,42 @@ def test_direct_codebuddy_rejects_a_mixed_selection_before_any_model_call(
     assert not (tmp_path / "unwired.ran").exists()
 
 
+def test_codebuddy_prerequisites_validate_only_live_items(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tooling.llm_check import _Prerequisites
+
+    monkeypatch.setattr(
+        tooling_environment, "require_strategy_runtime", lambda: "fixture-image"
+    )
+    monkeypatch.setattr(tooling_environment, "require_codebuddy", lambda: "fixture")
+    options = {
+        "collectonly": False,
+        "showfixtures": False,
+        "show_fixtures_per_test": False,
+        "setupplan": False,
+        "llm_provider": "codebuddy",
+        "llm_base_url": None,
+    }
+    config = SimpleNamespace(
+        getoption=lambda name, default=False: options.get(name, default)
+    )
+    live_name = CODEBUDDY_SCENARIOS[0]
+    offline = SimpleNamespace(
+        nodeid="test_selection.py::test_offline",
+        originalname="test_offline",
+        get_closest_marker=lambda name: None,
+    )
+    live = SimpleNamespace(
+        nodeid=f"test_selection.py::{live_name}",
+        originalname=live_name,
+        get_closest_marker=lambda name: object() if name == "live_llm" else None,
+    )
+    session: Any = SimpleNamespace(config=config, items=[offline, live])
+
+    _Prerequisites().pytest_collection_finish(session)
+
+
 def test_codebuddy_default_model_is_isolated_from_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -152,6 +152,28 @@ def test_accepts_labelled_version_descriptions_with_scoped_negation(text: str) -
     _assert_html_evidence(_turn(text, manifest_ids=(FIRST, SECOND)))
 
 
+def test_rejects_a_limited_claim_that_still_includes_overview() -> None:
+    with pytest.raises(AssertionError):
+        _assert_html_evidence(
+            _turn(
+                "找到兩份：一份包含總覽與設定，另一份只有總覽與設定。",
+                manifest_ids=(FIRST, SECOND),
+            )
+        )
+
+
+def test_failed_guard_diagnostic_redacts_a_signed_reply_link() -> None:
+    signed = "https://example.invalid/report?token=SECRET&expires=1"
+    turn = _turn(f"不符：{signed}", manifest_ids=(FIRST, SECOND))
+
+    with pytest.raises(AssertionError) as error:
+        _assert_html_evidence(turn)
+
+    message = str(error.value)
+    assert signed not in message
+    assert "[redacted]" in message
+
+
 def test_accepts_mixed_manifest_and_html_evidence() -> None:
     _assert_html_evidence(
         _turn(
