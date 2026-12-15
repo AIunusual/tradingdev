@@ -21,13 +21,14 @@ from tooling.process_guard import (
 )
 
 from tests.e2e.codex_harness import LIFECYCLE_TOOLS, runtime_environment
-from tests.e2e.conversation import UserReply, redact_http_links
 from tests.e2e.llm_client import ToolCall, tool_payload
 from tradingdev.mcp.prompts import SERVER_INSTRUCTIONS
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
+
+    from tests.e2e.conversation import UserReply
 
 DISCOVERY_TOOLS = ("WaitForMcpServers", "ToolSearch")
 INTERNAL_TOOLS = (*DISCOVERY_TOOLS, "DeferExecuteTool")
@@ -125,13 +126,7 @@ async def _wait_for_leader_exit(
         raise error
 
 
-def _safe_stderr_detail(path: Any) -> str:
-    """Keep runner diagnostics useful without publishing signed CLI output."""
-    try:
-        raw = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return ""
-    return redact_http_links(raw)[-2000:]
+_STDERR_OMITTED = "stderr omitted; raw CLI output is not included in diagnostics"
 
 
 def stream_user_message(content: str) -> dict[str, Any]:
@@ -478,15 +473,13 @@ async def run_codebuddy(
             conversation_error = retained
             raise retained from exc
         except TimeoutError as exc:
-            detail = _safe_stderr_detail(stderr_path)
             conversation_error = AssertionError(
                 f"CodeBuddy exceeded {timeout_seconds:g}s at {stage} "
-                f"after {len(calls)} MCP calls; stderr: {detail}"
+                f"after {len(calls)} MCP calls; {_STDERR_OMITTED}"
             )
             raise conversation_error from exc
         except AssertionError as exc:
-            detail = _safe_stderr_detail(stderr_path)
-            conversation_error = AssertionError(f"{exc}\nCodeBuddy stderr:\n{detail}")
+            conversation_error = AssertionError(f"{exc}\nCodeBuddy {_STDERR_OMITTED}")
             raise conversation_error from exc
         except BaseException as exc:
             conversation_error = exc
@@ -659,10 +652,9 @@ async def run_codebuddy(
                         and cleanup_error is None
                         and reader_error is None
                     ):
-                        detail = _safe_stderr_detail(stderr_path)
                         failure = AssertionError(
                             f"CodeBuddy exited with status {exit_code}\n"
-                            f"CodeBuddy stderr:\n{detail}"
+                            f"CodeBuddy {_STDERR_OMITTED}"
                         )
                         conversation_error = failure
                         raise failure

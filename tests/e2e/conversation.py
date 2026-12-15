@@ -99,6 +99,7 @@ class _AnchorCandidate:
 
     href: str | None
     visible: bool = False
+    emitted: bool = False
 
 
 def _http_href(value: str | None) -> str | None:
@@ -214,9 +215,13 @@ class _AnchorHrefs(_HTMLVisibility):
         self._anchors: list[_AnchorCandidate] = []
 
     def note_text(self, data: str) -> None:
-        if data and not self.hidden:
-            for anchor in self._anchors:
-                anchor.visible = True
+        if not data.strip() or self.hidden:
+            return
+        for anchor in self._anchors:
+            anchor.visible = True
+            if not anchor.emitted and anchor.href is not None:
+                self.hrefs.append(anchor.href)
+                anchor.emitted = True
 
     def handle_data(self, data: str) -> None:
         self.note_text(data)
@@ -235,9 +240,7 @@ class _AnchorHrefs(_HTMLVisibility):
         super().handle_endtag(tag)
         if tag.lower() != "a" or not self._anchors:
             return
-        anchor = self._anchors.pop()
-        if anchor.visible and anchor.href is not None:
-            self.hrefs.append(anchor.href)
+        self._anchors.pop()
 
 
 def _comment_start_outside_quotes(content: str, index: int) -> int:
@@ -281,17 +284,21 @@ class _VisibleBlockHTML(_HTMLVisibility):
         self.tokens.append(("separator", _html_separator(tag)))
 
     def handle_data(self, data: str) -> None:
-        if not self.hidden:
-            self.tokens.append(("text", data))
-            for anchor in self._anchors:
-                anchor.visible = True
+        if self.hidden:
+            return
+        self.tokens.append(("text", data))
+        if not data.strip():
+            return
+        for anchor in self._anchors:
+            anchor.visible = True
+            if not anchor.emitted and anchor.href is not None:
+                self.tokens.append(("link", anchor.href))
+                anchor.emitted = True
 
     def handle_endtag(self, tag: str) -> None:
         super().handle_endtag(tag)
         if tag.lower() == "a" and self._anchors:
-            anchor = self._anchors.pop()
-            if anchor.visible and anchor.href is not None:
-                self.tokens.append(("link", anchor.href))
+            self._anchors.pop()
         self.tokens.append(("separator", _html_separator(tag)))
 
 
@@ -390,7 +397,13 @@ def delivered_http_links(text: str) -> list[str]:
                 elif child.type in {"text", "code_inline"}:
                     if not visibility.hidden:
                         parts.append(child.content)
+                        before = len(anchors.hrefs)
                         anchors.note_text(child.content)
+                        new_hrefs = anchors.hrefs[before:]
+                        if new_hrefs:
+                            flush(parts)
+                        for href in new_hrefs:
+                            add(href)
                         if markdown_visible:
                             markdown_visible[-1] = True
                 elif child.type in {"softbreak", "hardbreak"}:

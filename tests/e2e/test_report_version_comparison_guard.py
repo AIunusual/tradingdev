@@ -203,6 +203,32 @@ def test_accepts_verified_manifests_despite_an_unverified_html_preview() -> None
     _assert_html_evidence(turn)
 
 
+def test_accepts_manifests_despite_an_unverified_preview_continuation() -> None:
+    preview = _page(FIRST_HTML, offset=0, next_offset=1)
+    preview.arguments.pop("expected_sha256")
+    continuation = _page(FIRST_HTML, offset=1, next_offset=None)
+    turn = _turn(
+        "找到兩份：一份包含總覽與設定，另一份只有設定。",
+        manifest_ids=(FIRST, SECOND),
+        extra_pages=(preview, continuation),
+    )
+
+    _assert_html_evidence(turn)
+
+
+def test_accepts_verified_manifests_despite_noncontiguous_html_pages() -> None:
+    turn = _turn(
+        "找到兩份：一份包含總覽與設定，另一份只有設定。",
+        manifest_ids=(FIRST, SECOND),
+        extra_pages=(
+            _page(FIRST_HTML, offset=0, next_offset=1),
+            _page(FIRST_HTML, offset=2, next_offset=None),
+        ),
+    )
+
+    _assert_html_evidence(turn)
+
+
 def test_rejects_an_unverified_preview_without_verified_manifests() -> None:
     preview = _page(FIRST_HTML, offset=0, next_offset=None)
     preview.arguments.pop("expected_sha256")
@@ -350,6 +376,38 @@ def test_rejects_a_negation_that_only_excludes_research() -> None:
 
     with pytest.raises(AssertionError):
         _assert_html_evidence(_turn(text, manifest_ids=(FIRST, SECOND)))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "找到兩份：第一份包含總覽與設定；第二份包含總覽與設定，總覽不含研究。",
+        "找到兩份：第一份包含總覽與設定；第二份包含總覽與設定，總覽沒有研究。",
+    ],
+)
+def test_rejects_negation_of_a_section_inside_overview(text: str) -> None:
+    with pytest.raises(AssertionError):
+        _assert_html_evidence(_turn(text, manifest_ids=(FIRST, SECOND)))
+
+
+def test_accepts_overview_negated_at_the_end_of_a_clause() -> None:
+    _assert_html_evidence(
+        _turn(
+            "找到兩份：第一份包含總覽與設定；另一份有設定但總覽沒有。",
+            manifest_ids=(FIRST, SECOND),
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "找到兩份：第一份包含總覽與設定\n\n另一份只有設定。",
+        "找到兩份：\n- 第一份包含總覽與設定\n- 另一份只有設定。",
+    ],
+)
+def test_accepts_separate_rendered_paragraphs_and_bullets(text: str) -> None:
+    _assert_html_evidence(_turn(text, manifest_ids=(FIRST, SECOND)))
 
 
 def test_rejects_html_read_whose_page_hash_differs_from_registered() -> None:

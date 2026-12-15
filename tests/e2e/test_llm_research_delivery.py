@@ -67,10 +67,6 @@ _FULL_NEGATION = re.compile(
     r"\b(no|not|without|only|exclude(?:d|s|ing)?|omit(?:s|ted|ting)?|absent|lack(?:s|ing)?)\b",
     re.IGNORECASE,
 )
-_LIMIT_NEGATION = re.compile(
-    r"\b(no|not|without|exclude(?:d|s|ing)?|omit(?:s|ted|ting)?|absent|lack(?:s|ing)?)\b",
-    re.IGNORECASE,
-)
 _EXCLUSIVE = re.compile(r"\b(only|sole|single)\b", re.IGNORECASE)
 _ONE_SECTION = re.compile(
     r"(1|一|one|single)\s*(個|个)?\s*(章節|章节|section)", re.IGNORECASE
@@ -115,12 +111,6 @@ def _has_full_negation(clause: str, compact: str) -> bool:
     )
 
 
-def _has_limited_negation(clause: str, compact: str) -> bool:
-    return bool(_LIMIT_NEGATION.search(clause)) or any(
-        token in compact for token in _CHINESE_NEGATIONS
-    )
-
-
 def _has_exclusive_section(clause: str, compact: str) -> bool:
     return bool(_EXCLUSIVE.search(clause)) or any(
         token in compact for token in _CHINESE_EXCLUSIVE
@@ -142,10 +132,49 @@ def _negates_section(compact: str, aliases: set[str]) -> bool:
         rf"|(?:without|no|not)(?:include(?:s|ing)?)?(?:{alias})"
     )
     suffix = (
-        rf"(?:{alias})(?:中|的|部分|章節)?(?:{chinese})"
-        rf"|(?:{alias})(?:is)?(?:not|omitted|excluded|absent|missing)"
+        rf"(?:{alias})(?:中|的|部分|章節)?(?:{chinese})(?:包含|包括)?$"
+        rf"|(?:{alias})(?:is)?(?:not|omitted|excluded|absent|missing)(?:included)?$"
     )
     return bool(re.search(rf"(?:{prefix})|(?:{suffix})", compact, re.IGNORECASE))
+
+
+def _complete_verified_read(
+    pages: list[Any], registered: str, *, require_hash: bool, diagnostic: str
+) -> bool:
+    """Recognize one complete contiguous verified traversal of an artifact.
+
+    A representation that does not form such a traversal contributes no
+    evidence, but it must not veto a different complete representation. An
+    explicitly supplied wrong hash remains a hard integrity failure.
+    """
+    for page in pages:
+        supplied = page.arguments.get("expected_sha256")
+        if require_hash or supplied is not None:
+            assert supplied == registered, diagnostic
+    verified = [
+        page
+        for page in pages
+        if not require_hash or page.arguments.get("expected_sha256") == registered
+    ]
+    steps: dict[int, int | None] = {}
+    for page in verified:
+        offset = page.arguments.get("offset", 0)
+        assert isinstance(offset, int), diagnostic
+        content_page = page.result.get("content_page") or {}
+        assert content_page.get("content_sha256") == registered, diagnostic
+        next_offset = content_page.get("next_offset")
+        if next_offset is not None:
+            assert isinstance(next_offset, int) and next_offset > offset, diagnostic
+        steps[offset] = next_offset
+    offset = 0
+    visited: set[int] = set()
+    while offset in steps and offset not in visited:
+        visited.add(offset)
+        next_offset = steps[offset]
+        if next_offset is None:
+            return True
+        offset = next_offset
+    return False
 
 
 def _assert_two_versions_were_compared(
@@ -192,39 +221,12 @@ def _assert_two_versions_were_compared(
         ]
         if not pages:
             continue
-        if artifact_id in manifest_ids:
-            evidence_pages = pages
-        else:
-            for page in pages:
-                supplied = page.arguments.get("expected_sha256")
-                if supplied is not None:
-                    assert supplied == registered, diagnostic
-            evidence_pages = [
-                page
-                for page in pages
-                if page.arguments.get("expected_sha256") == registered
-            ]
-        offset = 0
-        complete = False
-        for page in evidence_pages:
-            if page.arguments.get("offset", 0) == 0:
-                complete = False
-                offset = 0
-            assert page.arguments.get("offset", 0) == offset, diagnostic
-            if artifact_id in manifest_ids:
-                assert page.arguments.get("expected_sha256") == registered, diagnostic
-            assert page.result.get("success") is True, diagnostic
-            content_page = page.result.get("content_page") or {}
-            assert content_page.get("content_sha256") == registered, diagnostic
-            next_offset = content_page.get("next_offset")
-            if next_offset is None:
-                complete = True
-                offset = 0
-            else:
-                assert isinstance(next_offset, int) and next_offset > offset, diagnostic
-                complete = False
-                offset = next_offset
-        if complete:
+        if _complete_verified_read(
+            pages,
+            registered,
+            require_hash=artifact_id in manifest_ids,
+            diagnostic=diagnostic,
+        ):
             completed.add(artifact_id)
     assert completed & first_ids, diagnostic
     assert completed & second_ids, diagnostic
@@ -233,7 +235,7 @@ def _assert_two_versions_were_compared(
     )
     clauses = [
         description
-        for clause in re.split(r"[;；。|]", comparison_prose(turn.text).lower())
+        for clause in re.split(r"[;；。\n|]", comparison_prose(turn.text).lower())
         for description in _VERSION_BOUNDARY.split(clause)
     ]
     overview_aliases, settings_aliases = _section_aliases(turn)

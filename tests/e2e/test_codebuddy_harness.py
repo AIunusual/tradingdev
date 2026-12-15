@@ -974,7 +974,8 @@ def test_nonzero_cli_exit_fails_the_conversation(
     with pytest.raises(AssertionError, match="exited with status 1") as error:
         asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
 
-    assert "cli failed after the turn" in str(error.value)
+    assert "cli failed after the turn" not in str(error.value)
+    assert "stderr omitted" in str(error.value)
 
 
 def _stop_recorded_child(root: Path, pid_path: Path, identity_path: Path) -> None:
@@ -2584,7 +2585,21 @@ def test_reader_timeout_retains_the_workspace(
                 shutil.rmtree(retained, ignore_errors=True)
 
 
-def _held_stdout_fake_cli(pid_path: Path, identity_path: Path) -> str:
+def _held_stdout_fake_cli(
+    pid_path: Path,
+    identity_path: Path,
+    leader_pid_path: Path | None = None,
+    leader_identity_path: Path | None = None,
+) -> str:
+    leader_markers = (
+        ""
+        if leader_pid_path is None or leader_identity_path is None
+        else (
+            f"Path({str(leader_pid_path)!r}).write_text(str(os.getpid()))\n"
+            f"Path({str(leader_identity_path)!r}).write_text("
+            "f'{os.getpid()} {psutil.Process(os.getpid()).create_time()}')\n"
+        )
+    )
     return (
         "#!" + sys.executable + "\n"
         "import json, os, subprocess, sys, time\n"
@@ -2595,7 +2610,8 @@ def _held_stdout_fake_cli(pid_path: Path, identity_path: Path) -> str:
         f"Path({str(pid_path)!r}).write_text(str(child.pid))\n"
         f"Path({str(identity_path)!r}).write_text("
         "f'{child.pid} {psutil.Process(child.pid).create_time()}')\n"
-        "print(json.dumps({'type': 'result', 'subtype': 'success', "
+        + leader_markers
+        + "print(json.dumps({'type': 'result', 'subtype': 'success', "
         "'result': 'ok'}), flush=True)\n"
         "time.sleep(30)\n"
     )
@@ -2671,8 +2687,15 @@ def test_final_leader_wait_cancellation_retains_the_workspace(
 ) -> None:
     pid_path = tmp_path / "child.pid"
     identity_path = tmp_path / "child.identity"
+    leader_pid_path = tmp_path / "leader.pid"
+    leader_identity_path = tmp_path / "leader.identity"
     fake = tmp_path / "fake-codebuddy"
-    fake.write_text(_held_stdout_fake_cli(pid_path, identity_path), encoding="utf-8")
+    fake.write_text(
+        _held_stdout_fake_cli(
+            pid_path, identity_path, leader_pid_path, leader_identity_path
+        ),
+        encoding="utf-8",
+    )
     fake.chmod(0o755)
     monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
     monkeypatch.setattr(codebuddy_harness, "_LEADER_GRACE_SECONDS", 0.01)
@@ -2716,6 +2739,7 @@ def test_final_leader_wait_cancellation_retains_the_workspace(
             for item in _cause_chain(caught.value)
         )
     finally:
+        _stop_recorded_child_if_present(tmp_path, leader_pid_path, leader_identity_path)
         _stop_recorded_child_if_present(tmp_path, pid_path, identity_path)
 
 
@@ -2976,17 +3000,18 @@ def test_teardown_does_not_suppress_an_independent_positive_exit(
         _stop_recorded_child_if_present(tmp_path, pid_path, identity_path)
 
 
-def test_failure_diagnostics_redact_a_signed_cli_event_and_stderr(
+def test_failure_diagnostics_omit_a_signed_cli_event_and_stderr(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     signed = "https://example.invalid/report?token=SECRET&expires=1"
+    stderr = f"account=alice@example.com credential=SECRET-TOKEN signed={signed}"
     fake = tmp_path / "fake-codebuddy"
     fake.write_text(
         "#!" + sys.executable + "\n"
         "import json, sys\n"
         f"print(json.dumps({{'type': 'result', 'subtype': 'error', "
         f"'result': {json.dumps(signed)!r}}}), flush=True)\n"
-        f"print({json.dumps('stderr ' + signed)!r}, file=sys.stderr, flush=True)\n"
+        f"print({json.dumps(stderr)!r}, file=sys.stderr, flush=True)\n"
         "sys.exit(2)\n",
         encoding="utf-8",
     )
@@ -2996,5 +3021,8 @@ def test_failure_diagnostics_redact_a_signed_cli_event_and_stderr(
     with pytest.raises(AssertionError) as caught:
         asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
 
-    assert signed not in str(caught.value)
-    assert "[redacted]" in str(caught.value)
+    message = str(caught.value)
+    assert signed not in message
+    assert "alice@example.com" not in message
+    assert "SECRET-TOKEN" not in message
+    assert "stderr omitted" in message

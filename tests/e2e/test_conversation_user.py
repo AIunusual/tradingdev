@@ -1122,6 +1122,41 @@ def test_delivered_http_links_keep_labelled_and_bare_forms() -> None:
     assert delivered_http_links(_DOWNLOAD_URL) == [_DOWNLOAD_URL]
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        '<a href="https://example.invalid/whitespace"> </a>',
+        '<div><a href="https://example.invalid/whitespace"> </a></div>',
+    ],
+)
+def test_delivered_http_links_ignore_whitespace_only_anchors(text: str) -> None:
+    assert delivered_http_links(text) == []
+
+
+def test_delivered_http_links_ignore_a_visible_anchor_without_an_http_href() -> None:
+    assert delivered_http_links('<a href="/local/report">開啟報告</a>') == []
+    assert delivered_http_links("<a>開啟報告</a>") == []
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            '<a href="https://example.invalid/unclosed">開啟報告',
+            "https://example.invalid/unclosed",
+        ),
+        (
+            '<div><a href="https://example.invalid/unclosed-block">開啟報告</div>',
+            "https://example.invalid/unclosed-block",
+        ),
+    ],
+)
+def test_delivered_http_links_keep_an_unclosed_labelled_anchor(
+    text: str, expected: str
+) -> None:
+    assert delivered_http_links(text) == [expected]
+
+
 def test_http_href_rejects_empty_and_malformed_destinations() -> None:
     assert _http_href(None) is None
     assert _http_href("http://[::1") is None

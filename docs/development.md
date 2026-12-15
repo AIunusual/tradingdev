@@ -635,8 +635,9 @@ CLI 以 `--print`、`stream-json` 輸入／輸出、`--strict-mcp-config` 與隔
 因為 CLI 不會自行把指引轉送給模型。`TRADINGDEV_CODEBUDDY_EVENTS` 的非空值只用來啟用
 原始事件記錄，固定寫入該次 workspace 的 `codebuddy_events.jsonl`，不接受外部路徑，
 workspace 清理時一併刪除。工具結果的進度輸出只記錄純量狀態欄位；失敗診斷不複製原始 result
-事件或 stderr，signed download URL 仍留在交給驗證的 `call.result`，只從輸出省略。工具參數
-節錄仍有長度上限，不等於完整事件檔；若保留進度輸出，仍應避免長期保存。
+事件或 stderr，stderr 完全不進入 failure message，只保留固定說明，避免帳號或憑證線索外洩；
+signed download URL 仍留在交給驗證的 `call.result`，只從輸出省略。工具參數節錄仍有長度上限，
+不等於完整事件檔；若保留進度輸出，仍應避免長期保存。
 stdout 讀取失敗會立即結束對話或 finalization 並保留原始例外，不等待逾時；
 每個成功回合在解析結果、列印工具輸出與同步回呼後再次檢查期限，期限已到不接受該回合。
 非預期的對話例外（例如使用者回呼的 `RuntimeError`）會被記錄為原始失敗，finalization 只附加
