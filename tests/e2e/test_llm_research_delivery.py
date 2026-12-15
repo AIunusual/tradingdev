@@ -70,7 +70,9 @@ _ONE_SECTION = re.compile(
     r"(1|一|one|single)\s*(個|个)?\s*(章節|章节|section)", re.IGNORECASE
 )
 _VERSION_BOUNDARY = re.compile(
-    r"[，,]\s*(?=(?:另一|另外|第二|其他|the other|the second))", re.IGNORECASE
+    r"[，,]\s*(?=(?:另一|另外|第[一二三四五六七八九十0-9]+[份版]?|"
+    r"其他|版本\s*[A-Za-z0-9一二三四五六七八九十]+|the other|the second))",
+    re.IGNORECASE,
 )
 
 

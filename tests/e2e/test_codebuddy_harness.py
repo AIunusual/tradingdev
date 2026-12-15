@@ -565,13 +565,17 @@ def test_capture_failure_stops_a_stdin_waiting_cli(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pid_path = tmp_path / "cli.pid"
+    identity_path = tmp_path / "cli.identity"
     exited = tmp_path / "cli-exited"
     fake = tmp_path / "fake-codebuddy"
     fake.write_text(
         "#!" + sys.executable + "\n"
-        "import json, sys\n"
+        "import json, os, sys\n"
+        "import psutil\n"
         "from pathlib import Path\n"
-        f"Path({str(pid_path)!r}).write_text(str(__import__('os').getpid()))\n"
+        f"Path({str(pid_path)!r}).write_text(str(os.getpid()))\n"
+        f"Path({str(identity_path)!r}).write_text("
+        "f'{os.getpid()} {psutil.Process(os.getpid()).create_time()}')\n"
         "for line in sys.stdin:\n"
         "    break\n"
         f"Path({str(exited)!r}).touch()\n",
@@ -609,11 +613,7 @@ def test_capture_failure_stops_a_stdin_waiting_cli(
             asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
         assert exited.exists()
     finally:
-        if pid_path.exists():
-            with suppress(psutil.NoSuchProcess, psutil.ZombieProcess):
-                process = psutil.Process(int(pid_path.read_text(encoding="utf-8")))
-                process.kill()
-                process.wait(timeout=5)
+        _stop_recorded_child_if_present(tmp_path, pid_path, identity_path)
 
 
 def test_nonzero_exit_keeps_the_original_diagnostic_with_invalid_stderr(
@@ -850,11 +850,13 @@ def test_unsettled_stdout_reader_fails_the_run(
     monkeypatch.setattr(
         codebuddy_harness, "_group_processes", lambda group, after: set()
     )
+
     # Keep the inherited stdout writer alive until finalization settles the
     # reader; process_guard may otherwise discover and stop the child first.
-    monkeypatch.setattr(
-        codebuddy_harness, "terminate_tree", lambda identity, descendants: None
-    )
+    def keep_writer_alive(identity: Any, descendants: Any) -> None:
+        _require_recorded_child_alive(pid_path, identity_path)
+
+    monkeypatch.setattr(codebuddy_harness, "terminate_tree", keep_writer_alive)
 
     try:
         with pytest.raises(AssertionError, match="stdout reader did not finish"):
@@ -960,6 +962,33 @@ def _stop_recorded_child(root: Path, pid_path: Path, identity_path: Path) -> Non
             timeout_error.retain(root, "CodeBuddy test workspace")
             raise timeout_error
         time.sleep(0.05)
+
+
+def _stop_recorded_child_if_present(
+    root: Path, pid_path: Path, identity_path: Path
+) -> None:
+    """Stop a recorded child when the fake CLI managed to write its markers."""
+    if pid_path.exists() and identity_path.exists():
+        _stop_recorded_child(root, pid_path, identity_path)
+
+
+def test_recorded_child_cleanup_tolerates_missing_markers(
+    tmp_path: Path,
+) -> None:
+    pid_path = tmp_path / "never.pid"
+    identity_path = tmp_path / "never.identity"
+
+    _stop_recorded_child_if_present(tmp_path, pid_path, identity_path)
+
+
+def _require_recorded_child_alive(pid_path: Path, identity_path: Path) -> None:
+    """Prove the stdout pipe is still held when finalization starts."""
+    pid = int(pid_path.read_text(encoding="utf-8").strip())
+    recorded_pid, recorded_created = identity_path.read_text(encoding="utf-8").split()
+    process = psutil.Process(pid)
+    assert process.pid == int(recorded_pid)
+    assert abs(process.create_time() - float(recorded_created)) <= 0.05
+    assert process.status() != psutil.STATUS_ZOMBIE
 
 
 def _assert_recorded_child_stopped(pid_path: Path, identity_path: Path) -> None:
@@ -2180,18 +2209,22 @@ def test_successful_turn_waits_for_a_graceful_cli_exit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pid_path = tmp_path / "cli.pid"
+    identity_path = tmp_path / "cli.identity"
     signal_path = tmp_path / "cli.signalled"
     exited_path = tmp_path / "cli.exited"
     fake = tmp_path / "fake-codebuddy"
     fake.write_text(
         "#!" + sys.executable + "\n"
         "import json, os, signal, sys, time\n"
+        "import psutil\n"
         "from pathlib import Path\n"
         "def on_signal(signum, frame):\n"
         f"    Path({str(signal_path)!r}).write_text(str(signum))\n"
         "    sys.exit(3)\n"
         "signal.signal(signal.SIGTERM, on_signal)\n"
         f"Path({str(pid_path)!r}).write_text(str(os.getpid()))\n"
+        f"Path({str(identity_path)!r}).write_text("
+        "f'{os.getpid()} {psutil.Process(os.getpid()).create_time()}')\n"
         "for line in sys.stdin:\n"
         "    print(json.dumps({'type': 'result', 'subtype': 'success', "
         "'result': 'ok'}), flush=True)\n"
@@ -2208,23 +2241,23 @@ def test_successful_turn_waits_for_a_graceful_cli_exit(
         assert exited_path.exists()
         assert not signal_path.exists()
     finally:
-        if pid_path.exists():
-            with suppress(psutil.NoSuchProcess, psutil.ZombieProcess):
-                process = psutil.Process(int(pid_path.read_text(encoding="utf-8")))
-                process.kill()
-                process.wait(timeout=5)
+        _stop_recorded_child_if_present(tmp_path, pid_path, identity_path)
 
 
 def test_forced_cli_exit_is_not_reported_as_cli_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pid_path = tmp_path / "stubborn.pid"
+    identity_path = tmp_path / "stubborn.identity"
     fake = tmp_path / "fake-codebuddy"
     fake.write_text(
         "#!" + sys.executable + "\n"
         "import json, os, sys, time\n"
+        "import psutil\n"
         "from pathlib import Path\n"
         f"Path({str(pid_path)!r}).write_text(str(os.getpid()))\n"
+        f"Path({str(identity_path)!r}).write_text("
+        "f'{os.getpid()} {psutil.Process(os.getpid()).create_time()}')\n"
         "print(json.dumps({'type': 'result', 'subtype': 'success', "
         "'result': 'ok'}), flush=True)\n"
         "time.sleep(30)\n",
@@ -2237,11 +2270,7 @@ def test_forced_cli_exit_is_not_reported_as_cli_failure(
     try:
         assert asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt")) == []
     finally:
-        if pid_path.exists():
-            with suppress(psutil.NoSuchProcess, psutil.ZombieProcess):
-                process = psutil.Process(int(pid_path.read_text(encoding="utf-8")))
-                process.kill()
-                process.wait(timeout=5)
+        _stop_recorded_child_if_present(tmp_path, pid_path, identity_path)
 
 
 def test_deadline_is_checked_after_a_tool_callback_without_a_user_reply(
@@ -2383,11 +2412,11 @@ def test_reader_timeout_retains_the_workspace(monkeypatch: pytest.MonkeyPatch) -
                 "_group_processes",
                 lambda group, after: set(),
             )
-            monkeypatch.setattr(
-                codebuddy_harness,
-                "terminate_tree",
-                lambda identity, descendants: None,
-            )
+
+            def keep_writer_alive(identity: Any, descendants: Any) -> None:
+                _require_recorded_child_alive(pid_path, identity_path)
+
+            monkeypatch.setattr(codebuddy_harness, "terminate_tree", keep_writer_alive)
             asyncio.run(codebuddy_harness.run_codebuddy(root, "prompt"))
         assert any(
             isinstance(item, ProcessCleanupError)
@@ -2448,7 +2477,71 @@ def test_process_wait_timeout_retains_the_workspace(
             for item in _cause_chain(error.value)
         )
         assert root.exists()
+        seen: set[int] = set()
+        node: BaseException | None = error.value
+        while node is not None:
+            assert id(node) not in seen, "the exception cause chain must not cycle"
+            seen.add(id(node))
+            node = node.__cause__
     finally:
         for retained in roots:
             if retained.exists():
                 shutil.rmtree(retained, ignore_errors=True)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [RuntimeError("injected leader wait failure"), asyncio.CancelledError()],
+    ids=["runtime", "cancelled"],
+)
+def test_grace_wait_exception_still_terminates_the_process_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: BaseException
+) -> None:
+    pid_path = tmp_path / "cli.pid"
+    identity_path = tmp_path / "cli.identity"
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, os, sys, time\n"
+        "import psutil\n"
+        "from pathlib import Path\n"
+        f"Path({str(pid_path)!r}).write_text(str(os.getpid()))\n"
+        f"Path({str(identity_path)!r}).write_text("
+        "f'{os.getpid()} {psutil.Process(os.getpid()).create_time()}')\n"
+        "print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+    monkeypatch.setattr(codebuddy_harness, "_FINAL_WAIT_SECONDS", 0.05)
+
+    original_wait = asyncio.subprocess.Process.wait
+    wait_calls = 0
+
+    async def wait(process: asyncio.subprocess.Process) -> int:
+        nonlocal wait_calls
+        wait_calls += 1
+        if wait_calls == 1:
+            raise failure
+        return await original_wait(process)
+
+    monkeypatch.setattr(asyncio.subprocess.Process, "wait", wait)
+    terminated: list[int] = []
+
+    def recording_terminate(identity: Any, descendants: Any = None) -> None:
+        assert identity is not None
+        terminated.append(identity.pid)
+        real_terminate_tree(identity, descendants)
+
+    monkeypatch.setattr(codebuddy_harness, "terminate_tree", recording_terminate)
+
+    try:
+        with pytest.raises(type(failure)) as caught:
+            asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
+        assert caught.value is failure
+        assert terminated
+        assert wait_calls >= 2
+    finally:
+        _stop_recorded_child_if_present(tmp_path, pid_path, identity_path)

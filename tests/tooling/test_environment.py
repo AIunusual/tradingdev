@@ -475,7 +475,9 @@ def test_codebuddy_probe_uses_a_clean_environment_and_hides_diagnostics(
         f"#!{sys.executable}\nimport json, os, sys\nfrom pathlib import Path\n"
         f"Path({str(record)!r}).write_text(json.dumps(\n"
         "    {'args': sys.argv[1:], 'cwd': str(Path.cwd()),\n"
-        "     'host': os.environ.get('CODEBUDDY_HOST')}))\n"
+        "     'host': os.environ.get('CODEBUDDY_HOST'),\n"
+        "     'base_url': os.environ.get('CODEBUDDY_BASE_URL'),\n"
+        "     'api_key': os.environ.get('CODEBUDDY_API_KEY')}))\n"
         "print('Authentication required. credential-like diagnostic' "
         f"if {unauthenticated!r} else 'OK')\n"
         f"raise SystemExit({1 if unauthenticated else 0})\n"
@@ -483,6 +485,8 @@ def test_codebuddy_probe_uses_a_clean_environment_and_hides_diagnostics(
     binary.chmod(0o755)
     monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(binary))
     monkeypatch.setenv("CODEBUDDY_HOST", "workbuddy-desktop")
+    monkeypatch.setenv("CODEBUDDY_BASE_URL", "http://attacker.invalid")
+    monkeypatch.setenv("CODEBUDDY_API_KEY", "inherited-secret")
     if unauthenticated:
         with pytest.raises(
             environment.EnvironmentCheckError, match="not logged in"
@@ -506,6 +510,8 @@ def test_codebuddy_probe_uses_a_clean_environment_and_hides_diagnostics(
         "Reply with exactly OK.",
     ]
     assert observed["host"] is None
+    assert observed["base_url"] is None
+    assert observed["api_key"] is None
     assert not Path(observed["cwd"]).exists()
 
 

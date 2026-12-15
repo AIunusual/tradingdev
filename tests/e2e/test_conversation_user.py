@@ -655,6 +655,20 @@ def test_delivered_http_links_ignore_a_code_block_inside_a_hidden_html_block() -
     assert delivered_http_links(text) == []
 
 
+def test_delivered_http_links_ignore_an_indented_code_block_inside_hidden_html() -> (
+    None
+):
+    text = f"<div hidden>\n\n    {_DOWNLOAD_URL}\n\n</div>"
+
+    assert delivered_http_links(text) == []
+
+
+def test_delivered_http_links_keep_an_indented_code_block_outside_hidden_html() -> None:
+    text = f"說明：\n\n    {_DOWNLOAD_URL}\n"
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
 def test_delivered_http_links_keep_a_code_block_outside_hidden_html() -> None:
     text = f"```\n{_DOWNLOAD_URL}\n```"
 

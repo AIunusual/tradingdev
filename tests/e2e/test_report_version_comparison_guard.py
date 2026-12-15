@@ -141,6 +141,17 @@ def test_accepts_comma_separated_version_descriptions_with_scoped_negation() -> 
     )
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "版本 A 不含總覽、只有設定，版本 B 包含總覽與設定。",
+        "版本一只有設定，版本二包含總覽與設定。",
+    ],
+)
+def test_accepts_labelled_version_descriptions_with_scoped_negation(text: str) -> None:
+    _assert_html_evidence(_turn(text, manifest_ids=(FIRST, SECOND)))
+
+
 def test_accepts_mixed_manifest_and_html_evidence() -> None:
     _assert_html_evidence(
         _turn(

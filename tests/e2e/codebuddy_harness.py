@@ -447,6 +447,7 @@ async def run_codebuddy(
             raise
         finally:
             cleanup_error: BaseException | None = capture_error
+            grace_error: BaseException | None = None
             if (
                 turn_completed
                 and conversation_error is None
@@ -459,6 +460,11 @@ async def run_codebuddy(
                     )
                 except TimeoutError:
                     leader_grace_expired = True
+                except BaseException as error:
+                    # A cancellation or unexpected wait failure must not escape
+                    # this finally before terminate_tree has stopped the CLI.
+                    grace_error = error
+                    conversation_error = error
             try:
                 inspection_error: RuntimeError | None = None
                 final_retained: ProcessCleanupError | None = (
@@ -513,15 +519,16 @@ async def run_codebuddy(
                             detail = "CodeBuddy leader did not exit after teardown"
                             marker = ProcessCleanupError(detail)
                             marker.retain(root, "CodeBuddy test workspace")
-                            marker.__cause__ = error
                             if conversation_error is not None:
+                                # Keep the timeout in the attached marker's
+                                # chain; the primary error stays primary.
+                                marker.__cause__ = error
                                 _attach_retention_marker(
                                     conversation_error, marker, detail
                                 )
                                 raise
                             error.add_note(detail)
-                            error.__cause__ = marker
-                            raise
+                            raise error from marker
                     else:
                         exit_code = leader_exit_code
                     if not reader.done():
@@ -585,4 +592,6 @@ async def run_codebuddy(
                         cause = conversation_error.__cause__
                         raise conversation_error from cause
                     raise
+            if grace_error is not None:
+                raise grace_error
     return calls
