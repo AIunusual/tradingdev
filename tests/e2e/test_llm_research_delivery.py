@@ -17,9 +17,11 @@ from tests.app.test_report_service import _benchmark, _payload, _save, _scope
 from tests.e2e.codebuddy_harness import run_codebuddy
 from tests.e2e.codex_harness import run_codex
 from tests.e2e.conversation import (
+    comparison_prose,
     delivered_http_links,
     links_to_file,
     redact_http_links,
+    require_redacted_reply,
 )
 from tests.e2e.conversation_user import assert_undelivered_confirmation
 from tests.e2e.llm_client import codex_calls, run_local_model
@@ -125,6 +127,27 @@ def _has_exclusive_section(clause: str, compact: str) -> bool:
     )
 
 
+def _negates_section(compact: str, aliases: set[str]) -> bool:
+    """Require the negation to name the section it excludes."""
+    alias = "|".join(re.escape(value) for value in sorted(aliases) if value)
+    if not alias:
+        return False
+    chinese = "|".join(re.escape(token) for token in _CHINESE_NEGATIONS)
+    english = (
+        r"(?:no|not|without|exclude(?:d|s|ing)?|"
+        r"omit(?:s|ted|ting)?|absent|lack(?:s|ing)?)"
+    )
+    prefix = (
+        rf"(?:{chinese}|{english})(?:包含|包括)?(?:{alias})"
+        rf"|(?:without|no|not)(?:include(?:s|ing)?)?(?:{alias})"
+    )
+    suffix = (
+        rf"(?:{alias})(?:中|的|部分|章節)?(?:{chinese})"
+        rf"|(?:{alias})(?:is)?(?:not|omitted|excluded|absent|missing)"
+    )
+    return bool(re.search(rf"(?:{prefix})|(?:{suffix})", compact, re.IGNORECASE))
+
+
 def _assert_two_versions_were_compared(
     turn: ModelTurn,
     *,
@@ -155,6 +178,7 @@ def _assert_two_versions_were_compared(
     assert not first_ids & second_ids, diagnostic
 
     completed: set[str] = set()
+    manifest_ids = {first_manifest_id, second_manifest_id}
     for artifact_id in first_ids | second_ids:
         registered = hashes.get(artifact_id)
         assert registered is not None, diagnostic
@@ -168,14 +192,27 @@ def _assert_two_versions_were_compared(
         ]
         if not pages:
             continue
+        if artifact_id in manifest_ids:
+            evidence_pages = pages
+        else:
+            for page in pages:
+                supplied = page.arguments.get("expected_sha256")
+                if supplied is not None:
+                    assert supplied == registered, diagnostic
+            evidence_pages = [
+                page
+                for page in pages
+                if page.arguments.get("expected_sha256") == registered
+            ]
         offset = 0
         complete = False
-        for page in pages:
+        for page in evidence_pages:
             if page.arguments.get("offset", 0) == 0:
                 complete = False
                 offset = 0
             assert page.arguments.get("offset", 0) == offset, diagnostic
-            assert page.arguments.get("expected_sha256") == registered, diagnostic
+            if artifact_id in manifest_ids:
+                assert page.arguments.get("expected_sha256") == registered, diagnostic
             assert page.result.get("success") is True, diagnostic
             content_page = page.result.get("content_page") or {}
             assert content_page.get("content_sha256") == registered, diagnostic
@@ -196,7 +233,7 @@ def _assert_two_versions_were_compared(
     )
     clauses = [
         description
-        for clause in re.split(r"[;；。\n|]", turn.text.lower())
+        for clause in re.split(r"[;；。|]", comparison_prose(turn.text).lower())
         for description in _VERSION_BOUNDARY.split(clause)
     ]
     overview_aliases, settings_aliases = _section_aliases(turn)
@@ -209,7 +246,7 @@ def _assert_two_versions_were_compared(
         if has_overview and has_settings and not _has_full_negation(clause, compact):
             full_version_claimed = True
         limited_exclusion = (
-            has_overview and _has_limited_negation(clause, compact)
+            has_overview and _negates_section(compact, overview_aliases)
         ) or (
             not has_overview
             and (_has_exclusive_section(clause, compact) or _ONE_SECTION.search(clause))
@@ -544,8 +581,10 @@ def test_natural_request_recovers_saved_report_version(
             async def user(turn: ModelTurn) -> str | None:
                 turns.append(turn)
                 assert not runtime.context.service.jobs.list_all_jobs()
-                assert not any(c.name == "generate_report" for c in turn.calls), (
-                    turn.text
+                require_redacted_reply(
+                    not any(c.name == "generate_report" for c in turn.calls),
+                    turn.text,
+                    "A saved report must not be regenerated",
                 )
                 if len(turns) == 1:
                     _assert_two_versions_were_compared(
@@ -565,11 +604,21 @@ def test_natural_request_recovers_saved_report_version(
                     and c.result.get("success")
                     and c.result.get("artifact_id") == second["artifact_id"]
                 ]
-                assert deliveries, redact_http_links(turn.text)
+                require_redacted_reply(
+                    bool(deliveries), turn.text, "No saved download was delivered"
+                )
                 result = deliveries[-1]
-                assert result["sha256"] == second["sha256"]
+                require_redacted_reply(
+                    result["sha256"] == second["sha256"],
+                    turn.text,
+                    "The delivered artifact was not the selected version",
+                )
                 links = delivered_http_links(turn.text)
-                assert links == [result["download_url"]], redact_http_links(turn.text)
+                require_redacted_reply(
+                    links == [result["download_url"]],
+                    turn.text,
+                    "The visible link did not match the issued download",
+                )
                 async with httpx.AsyncClient() as reader:
                     response = await reader.get(result["download_url"])
                 assert response.status_code == 200

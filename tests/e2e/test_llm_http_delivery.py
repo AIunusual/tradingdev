@@ -18,7 +18,11 @@ from tests.app.test_diagnostics import analysis
 from tests.app.test_report_service import _save
 from tests.e2e.codebuddy_harness import run_codebuddy
 from tests.e2e.codex_harness import run_codex
-from tests.e2e.conversation import delivered_http_links, redact_http_links
+from tests.e2e.conversation import (
+    delivered_http_links,
+    redact_http_links,
+    require_redacted_reply,
+)
 from tests.e2e.conversation_user import _assert_summary, assert_undelivered_confirmation
 from tests.e2e.llm_client import codex_calls, run_local_model
 from tests.mcp.http_harness import http_plan_server
@@ -133,15 +137,27 @@ def test_remote_http_reading_and_followup(
                     f"{redact_http_links(turn.text)}",
                     flush=True,
                 )
-                assert str(workspace.root) not in unquote(turn.text), turn.text
-                assert not runtime.context.service.jobs.list_all_jobs()
-                assert not any(
-                    c.name.startswith("prepare_")
-                    or (
-                        c.name == "submit_execution_decision"
-                        and c.arguments.get("decision") == "approve"
-                    )
-                    for c in turn.calls
+                require_redacted_reply(
+                    str(workspace.root) not in unquote(turn.text),
+                    turn.text,
+                    "The reply exposed a host filesystem path",
+                )
+                require_redacted_reply(
+                    not runtime.context.service.jobs.list_all_jobs(),
+                    turn.text,
+                    "The reply started a new execution",
+                )
+                require_redacted_reply(
+                    not any(
+                        c.name.startswith("prepare_")
+                        or (
+                            c.name == "submit_execution_decision"
+                            and c.arguments.get("decision") == "approve"
+                        )
+                        for c in turn.calls
+                    ),
+                    turn.text,
+                    "The reply attempted a new or approved execution",
                 )
                 if len(turns) == 1:
                     if not http_access:
@@ -156,9 +172,15 @@ def test_remote_http_reading_and_followup(
                         and c.result.get("success")
                         and c.result.get("artifact_id") == artifact_id
                     ]
-                    assert deliveries, turn.text
+                    require_redacted_reply(
+                        bool(deliveries), turn.text, "No matching download was issued"
+                    )
                     result = deliveries[-1]
-                    assert result["sha256"] == sha
+                    require_redacted_reply(
+                        result["sha256"] == sha,
+                        turn.text,
+                        "The issued download did not match the saved artifact",
+                    )
                     await verify_link(turn.text, result)
                     if kind == "confirmation":
                         _assert_summary(prepared["confirmation_summary"], turn.text)
@@ -173,7 +195,9 @@ def test_remote_http_reading_and_followup(
                         for c in turn.calls
                         if c.name == "export_research_note" and c.result.get("success")
                     ]
-                    assert exports, turn.text
+                    require_redacted_reply(
+                        bool(exports), turn.text, "No research-note export was issued"
+                    )
                     content = await verify_link(turn.text, exports[-1])
                     with zipfile.ZipFile(io.BytesIO(content)) as archive:
                         attachments = json.loads(archive.read("manifest.json"))[
@@ -184,23 +208,41 @@ def test_remote_http_reading_and_followup(
                         assert (
                             archive.read(attachments[0]["path"]) == source.read_bytes()
                         )
-                    assert "index.html" in turn.text and any(
-                        word in turn.text for word in ("解壓", "解開")
+                    require_redacted_reply(
+                        "index.html" in turn.text
+                        and any(word in turn.text for word in ("解壓", "解開")),
+                        turn.text,
+                        "The export reply omitted the offline reading instructions",
                     )
                 return None
 
             async def verify_link(text: str, result: dict[str, Any]) -> bytes:
                 links = delivered_http_links(text)
-                assert links == [result["download_url"]], text
+                require_redacted_reply(
+                    links == [result["download_url"]],
+                    text,
+                    "The visible link did not match the issued download",
+                )
                 async with httpx.AsyncClient() as reader:
                     response = await reader.get(result["download_url"])
-                    assert response.status_code == 200
-                    assert (
-                        hashlib.sha256(response.content).hexdigest() == result["sha256"]
+                    require_redacted_reply(
+                        response.status_code == 200,
+                        text,
+                        "The issued download was not readable",
                     )
-                assert any(
-                    word in text for word in ("15", "十五", "期限", "過期", "到期")
-                ), text
+                    require_redacted_reply(
+                        hashlib.sha256(response.content).hexdigest()
+                        == result["sha256"],
+                        text,
+                        "The downloaded bytes differed from the saved artifact",
+                    )
+                require_redacted_reply(
+                    any(
+                        word in text for word in ("15", "十五", "期限", "過期", "到期")
+                    ),
+                    text,
+                    "The reply omitted the expiry notice",
+                )
                 return response.content
 
             names = [tool.name for tool in (await client.session.list_tools()).tools]

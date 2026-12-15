@@ -6,7 +6,10 @@ import pytest
 
 from tests.e2e.conversation import ModelTurn
 from tests.e2e.llm_client import ToolCall
-from tests.e2e.test_llm_research_delivery import _assert_two_versions_were_compared
+from tests.e2e.test_llm_research_delivery import (
+    _assert_two_versions_were_compared,
+    _negates_section,
+)
 
 FIRST = "first-manifest"
 SECOND = "second-manifest"
@@ -62,6 +65,10 @@ def _turn(
     calls.extend(_page(artifact_id) for artifact_id in html_ids)
     calls.extend(extra_pages)
     return ModelTurn(number=1, text=text, calls=calls)
+
+
+def test_negation_check_needs_at_least_one_section_alias() -> None:
+    assert _negates_section("不含總覽", set()) is False
 
 
 @pytest.mark.parametrize(
@@ -184,6 +191,30 @@ def test_accepts_mixed_manifest_and_html_evidence() -> None:
     )
 
 
+def test_accepts_verified_manifests_despite_an_unverified_html_preview() -> None:
+    preview = _page(FIRST_HTML, offset=0, next_offset=None)
+    preview.arguments.pop("expected_sha256")
+    turn = _turn(
+        "找到兩份：一份包含總覽與設定，另一份只有設定。",
+        manifest_ids=(FIRST, SECOND),
+        extra_pages=(preview,),
+    )
+
+    _assert_html_evidence(turn)
+
+
+def test_rejects_an_unverified_preview_without_verified_manifests() -> None:
+    preview = _page(FIRST_HTML, offset=0, next_offset=None)
+    preview.arguments.pop("expected_sha256")
+    turn = _turn(
+        "找到兩份：一份包含總覽與設定，另一份只有設定。",
+        extra_pages=(preview,),
+    )
+
+    with pytest.raises(AssertionError):
+        _assert_html_evidence(turn)
+
+
 def test_rejects_partial_html_read_for_one_version() -> None:
     turn = _turn(
         "找到兩份：一份包含總覽與設定，另一份只有設定。",
@@ -300,6 +331,25 @@ def test_accepts_a_one_section_count_as_limited_version_evidence() -> None:
             manifest_ids=(FIRST, SECOND),
         )
     )
+
+
+def test_accepts_a_comparison_split_by_a_markdown_soft_break() -> None:
+    text = "找到兩份：第一份包含總覽與\n設定；另一份只有設定。"
+    _assert_html_evidence(_turn(text, manifest_ids=(FIRST, SECOND)))
+
+
+def test_rejects_a_comparison_only_present_inside_a_fenced_code_block() -> None:
+    text = "找到了。\n\n```\n一份包含總覽與設定，另一份只有設定。\n```"
+
+    with pytest.raises(AssertionError):
+        _assert_html_evidence(_turn(text, manifest_ids=(FIRST, SECOND)))
+
+
+def test_rejects_a_negation_that_only_excludes_research() -> None:
+    text = "找到兩份：第一份包含總覽與設定；第二份包含總覽與設定，不含研究。"
+
+    with pytest.raises(AssertionError):
+        _assert_html_evidence(_turn(text, manifest_ids=(FIRST, SECOND)))
 
 
 def test_rejects_html_read_whose_page_hash_differs_from_registered() -> None:

@@ -21,14 +21,13 @@ from tooling.process_guard import (
 )
 
 from tests.e2e.codex_harness import LIFECYCLE_TOOLS, runtime_environment
+from tests.e2e.conversation import UserReply, redact_http_links
 from tests.e2e.llm_client import ToolCall, tool_payload
 from tradingdev.mcp.prompts import SERVER_INSTRUCTIONS
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
-
-    from tests.e2e.conversation import UserReply
 
 DISCOVERY_TOOLS = ("WaitForMcpServers", "ToolSearch")
 INTERNAL_TOOLS = (*DISCOVERY_TOOLS, "DeferExecuteTool")
@@ -111,6 +110,28 @@ async def _settle_reader_after_interrupt(reader: asyncio.Future[Any]) -> None:
         except TimeoutError, asyncio.CancelledError:
             if reader.done():
                 return
+
+
+async def _wait_for_leader_exit(
+    process: asyncio.subprocess.Process, timeout: float
+) -> int:
+    """Observe the child's status without waiting for inherited stdout pipes."""
+    waiter = asyncio.create_task(process.wait())
+    try:
+        return await asyncio.wait_for(waiter, timeout)
+    except TimeoutError as error:
+        if process.returncode is not None:
+            return process.returncode
+        raise error
+
+
+def _safe_stderr_detail(path: Any) -> str:
+    """Keep runner diagnostics useful without publishing signed CLI output."""
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    return redact_http_links(raw)[-2000:]
 
 
 def stream_user_message(content: str) -> dict[str, Any]:
@@ -404,7 +425,7 @@ async def run_codebuddy(
                         continue
                     check_deadline()
                     if event.get("subtype") != "success":
-                        detail = json.dumps(event, ensure_ascii=False)[:600]
+                        detail = _short_result(event)
                         raise AssertionError(f"CodeBuddy failed: {detail}")
                     turn_calls = codebuddy_calls(
                         events[turn_event_start:], allowed_tools=allowed
@@ -457,14 +478,14 @@ async def run_codebuddy(
             conversation_error = retained
             raise retained from exc
         except TimeoutError as exc:
-            detail = stderr_path.read_text(encoding="utf-8", errors="replace")[-2000:]
+            detail = _safe_stderr_detail(stderr_path)
             conversation_error = AssertionError(
                 f"CodeBuddy exceeded {timeout_seconds:g}s at {stage} "
                 f"after {len(calls)} MCP calls; stderr: {detail}"
             )
             raise conversation_error from exc
         except AssertionError as exc:
-            detail = stderr_path.read_text(encoding="utf-8", errors="replace")[-2000:]
+            detail = _safe_stderr_detail(stderr_path)
             conversation_error = AssertionError(f"{exc}\nCodeBuddy stderr:\n{detail}")
             raise conversation_error from exc
         except BaseException as exc:
@@ -482,8 +503,8 @@ async def run_codebuddy(
                 and identity is not None
             ):
                 try:
-                    leader_exit_code = await asyncio.wait_for(
-                        process.wait(), timeout=_LEADER_GRACE_SECONDS
+                    leader_exit_code = await _wait_for_leader_exit(
+                        process, _LEADER_GRACE_SECONDS
                     )
                 except TimeoutError:
                     leader_grace_expired = True
@@ -545,8 +566,8 @@ async def run_codebuddy(
                 try:
                     if leader_exit_code is None:
                         try:
-                            exit_code = await asyncio.wait_for(
-                                process.wait(), timeout=_FINAL_WAIT_SECONDS
+                            exit_code = await _wait_for_leader_exit(
+                                process, _FINAL_WAIT_SECONDS
                             )
                         except TimeoutError as error:
                             detail = "CodeBuddy leader did not exit after teardown"
@@ -559,8 +580,10 @@ async def run_codebuddy(
                                 _attach_retention_marker(
                                     conversation_error, marker, detail
                                 )
+                                await _settle_reader_after_interrupt(reader)
                                 raise
                             error.add_note(detail)
+                            await _settle_reader_after_interrupt(reader)
                             raise error from marker
                         except BaseException as error:
                             detail = "CodeBuddy final leader wait was interrupted"
@@ -627,6 +650,7 @@ async def run_codebuddy(
                         leader_grace_expired
                         and harness_termination
                         and not leader_exited_before_termination
+                        and exit_code < 0
                     )
                     if (
                         exit_code != 0
@@ -635,9 +659,7 @@ async def run_codebuddy(
                         and cleanup_error is None
                         and reader_error is None
                     ):
-                        detail = stderr_path.read_text(
-                            encoding="utf-8", errors="replace"
-                        )[-2000:]
+                        detail = _safe_stderr_detail(stderr_path)
                         failure = AssertionError(
                             f"CodeBuddy exited with status {exit_code}\n"
                             f"CodeBuddy stderr:\n{detail}"

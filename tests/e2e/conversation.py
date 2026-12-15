@@ -25,8 +25,17 @@ class ModelTurn:
 
 UserReply = Callable[[ModelTurn], Awaitable[str | None]]
 
-_HTTP_URL = re.compile(r"https?://[^\s<>\"')\]（）】。；，！？、]+", re.IGNORECASE)
+_HTTP_URL = re.compile(
+    r"https?://(?:\[[^\]\s]+\]|[^\s<>\"')\]（）】。；，！？、]+)"
+    r"[^\s<>\"')\]（）】。；，！？、]*",
+    re.IGNORECASE,
+)
 _TRAILING_PUNCTUATION = ".,;:!?"
+_CSS_HIDDEN_DECLARATION = re.compile(
+    r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)"
+    r"(?:\s*!important)?\s*(?:;|$)",
+    re.IGNORECASE,
+)
 _URL_DECORATION = "*_`~"
 _HTML_TAG_NAME = re.compile(r"\A\s*<\s*/?\s*([A-Za-z][A-Za-z0-9:-]*)")
 _HTML_SEPARATING_TAGS = frozenset(
@@ -83,6 +92,25 @@ def _inline_html_separator(content: str) -> str:
 
 _HIDDEN_HTML_BODIES = frozenset({"script", "style", "template"})
 
+
+@dataclass
+class _AnchorCandidate:
+    """An anchor destination that counts only after visible link content."""
+
+    href: str | None
+    visible: bool = False
+
+
+def _http_href(value: str | None) -> str | None:
+    if not value:
+        return None
+    try:
+        scheme = urlsplit(value).scheme
+    except ValueError:
+        return None
+    return value if scheme in {"http", "https"} else None
+
+
 _HTML_VOID_ELEMENTS = frozenset(
     {
         "area",
@@ -113,12 +141,8 @@ def _hidden_attribute(attrs: list[tuple[str, str | None]]) -> bool:
             "0",
         }:
             return True
-        if lowered == "style":
-            style = (value or "").lower()
-            if re.search(r"display\s*:\s*none", style) or re.search(
-                r"visibility\s*:\s*hidden", style
-            ):
-                return True
+        if lowered == "style" and _CSS_HIDDEN_DECLARATION.search(value or ""):
+            return True
     return False
 
 
@@ -182,35 +206,38 @@ class _VisibleHTMLText(_HTMLVisibility):
 
 
 class _AnchorHrefs(_HTMLVisibility):
-    """Collect HTTP(S) destinations from visible HTML anchors only."""
+    """Collect HTTP(S) destinations that carry visible link content."""
 
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, state: _HTMLVisibility | None = None) -> None:
+        super().__init__(state.elements if state is not None else None)
         self.hrefs: list[str] = []
+        self._anchors: list[_AnchorCandidate] = []
+
+    def note_text(self, data: str) -> None:
+        if data and not self.hidden:
+            for anchor in self._anchors:
+                anchor.visible = True
+
+    def handle_data(self, data: str) -> None:
+        self.note_text(data)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        was_hidden = self.hidden
         super().handle_starttag(tag, attrs)
-        if tag.lower() != "a" or was_hidden or self.hidden:
+        if tag.lower() != "a":
             return
-        for name, value in attrs:
-            if (
-                name.lower() == "href"
-                and value
-                and urlsplit(value).scheme
-                in {
-                    "http",
-                    "https",
-                }
-            ):
-                self.hrefs.append(value)
+        href = next(
+            (_http_href(value) for name, value in attrs if name.lower() == "href"),
+            None,
+        )
+        self._anchors.append(_AnchorCandidate(None if self.hidden else href))
 
-
-def _anchor_hrefs(content: str) -> list[str]:
-    parser = _AnchorHrefs()
-    parser.feed(content)
-    parser.close()
-    return parser.hrefs
+    def handle_endtag(self, tag: str) -> None:
+        super().handle_endtag(tag)
+        if tag.lower() != "a" or not self._anchors:
+            return
+        anchor = self._anchors.pop()
+        if anchor.visible and anchor.href is not None:
+            self.hrefs.append(anchor.href)
 
 
 def _comment_start_outside_quotes(content: str, index: int) -> int:
@@ -236,20 +263,18 @@ class _VisibleBlockHTML(_HTMLVisibility):
     def __init__(self, state: _HTMLVisibility) -> None:
         super().__init__(state.elements)
         self.tokens: list[tuple[str, str]] = []
+        self._anchors: list[_AnchorCandidate] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        was_hidden = self.hidden
         super().handle_starttag(tag, attrs)
         self.tokens.append(("separator", _html_separator(tag)))
-        if tag.lower() != "a" or was_hidden or self.hidden:
+        if tag.lower() != "a":
             return
-        for name, value in attrs:
-            if (
-                name.lower() == "href"
-                and value
-                and urlsplit(value).scheme in {"http", "https"}
-            ):
-                self.tokens.append(("link", value))
+        href = next(
+            (_http_href(value) for name, value in attrs if name.lower() == "href"),
+            None,
+        )
+        self._anchors.append(_AnchorCandidate(None if self.hidden else href))
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         super().handle_startendtag(tag, attrs)
@@ -258,9 +283,15 @@ class _VisibleBlockHTML(_HTMLVisibility):
     def handle_data(self, data: str) -> None:
         if not self.hidden:
             self.tokens.append(("text", data))
+            for anchor in self._anchors:
+                anchor.visible = True
 
     def handle_endtag(self, tag: str) -> None:
         super().handle_endtag(tag)
+        if tag.lower() == "a" and self._anchors:
+            anchor = self._anchors.pop()
+            if anchor.visible and anchor.href is not None:
+                self.tokens.append(("link", anchor.href))
         self.tokens.append(("separator", _html_separator(tag)))
 
 
@@ -293,7 +324,11 @@ def delivered_http_links(text: str) -> list[str]:
     def add(link: str) -> None:
         # MarkdownIt and HTMLParser already decode source entities. Decoding
         # again would corrupt literal query text such as `&copy=1` in code.
-        if urlsplit(link).scheme not in {"http", "https"} or link in seen:
+        try:
+            scheme = urlsplit(link).scheme
+        except ValueError:
+            return
+        if scheme not in {"http", "https"} or link in seen:
             return
         seen.add(link)
         links.append(link)
@@ -327,29 +362,37 @@ def delivered_http_links(text: str) -> list[str]:
         elif block.type == "inline":
             parts: list[str] = []
             destinations: list[str] = []
-            hidden = visibility
+            markdown_visible: list[bool] = []
+            anchors = _AnchorHrefs(visibility)
             for child in block.children or []:
                 if child.type == "link_open":
                     flush(parts)
                     destinations.append(
-                        "" if hidden.hidden else str(child.attrGet("href") or "")
+                        "" if visibility.hidden else str(child.attrGet("href") or "")
                     )
+                    markdown_visible.append(False)
                 elif child.type == "link_close":
+                    visible = markdown_visible.pop()
+                    destination = destinations.pop()
                     flush(parts)
-                    add(destinations.pop())
+                    if visible:
+                        add(destination)
                 elif child.type == "html_inline":
-                    was_hidden = hidden.hidden
-                    hrefs = [] if was_hidden else _anchor_hrefs(child.content)
                     separator = _inline_html_separator(child.content)
-                    hidden.feed(child.content)
-                    if hrefs or separator:
+                    before = len(anchors.hrefs)
+                    anchors.feed(child.content)
+                    new_hrefs = anchors.hrefs[before:]
+                    if new_hrefs or separator:
                         flush(parts)
-                    for href in hrefs:
+                    for href in new_hrefs:
                         add(href)
                     parts.append(separator)
                 elif child.type in {"text", "code_inline"}:
-                    if not hidden.hidden:
+                    if not visibility.hidden:
                         parts.append(child.content)
+                        anchors.note_text(child.content)
+                        if markdown_visible:
+                            markdown_visible[-1] = True
                 elif child.type in {"softbreak", "hardbreak"}:
                     parts.append("\n")
             flush(parts)
@@ -359,6 +402,12 @@ def delivered_http_links(text: str) -> list[str]:
 def redact_http_links(text: str) -> str:
     """Remove signed HTTP(S) destinations from diagnostic output."""
     return _HTTP_URL.sub("[redacted]", text)
+
+
+def require_redacted_reply(condition: bool, reply: str, detail: str) -> None:
+    """Fail on a reply condition without exposing signed URLs in diagnostics."""
+    if not condition:
+        raise AssertionError(f"{detail}\nReply: {redact_http_links(reply)}")
 
 
 def links_to_file(text: str, path: Path) -> bool:
@@ -387,6 +436,29 @@ def links_to_file(text: str, path: Path) -> bool:
                 if label.type in {"text", "code_inline"} and label.content.strip():
                     return True
     return False
+
+
+def comparison_prose(text: str) -> str:
+    """Read rendered prose lines, excluding code blocks and raw HTML markup."""
+    lines: list[str] = []
+    for block in MarkdownIt("commonmark").parse(text):
+        if block.type != "inline":
+            continue
+        children = block.children or []
+        if any(child.type == "html_inline" for child in children):
+            continue
+        parts = [
+            child.content
+            if child.type in {"text", "code_inline"}
+            else " "
+            if child.type in {"softbreak", "hardbreak"}
+            else ""
+            for child in children
+        ]
+        line = "".join(parts).strip()
+        if line:
+            lines.append(line)
+    return "\n".join(lines)
 
 
 def visible_text(text: str) -> str:

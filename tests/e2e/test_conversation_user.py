@@ -9,7 +9,15 @@ from urllib.parse import quote
 
 import pytest
 
-from tests.e2e.conversation import ModelTurn, delivered_http_links, redact_http_links
+from tests.e2e.conversation import (
+    ModelTurn,
+    _AnchorHrefs,
+    _http_href,
+    comparison_prose,
+    delivered_http_links,
+    redact_http_links,
+    require_redacted_reply,
+)
 from tests.e2e.conversation_user import (
     ObservedPlanUser,
     _assert_summary,
@@ -636,6 +644,17 @@ def test_delivered_http_links_ignore_anchor_inside_inline_hidden_element() -> No
     assert delivered_http_links(text) == [_DOWNLOAD_URL]
 
 
+def test_require_redacted_reply_hides_a_signed_url_from_failure() -> None:
+    signed = "https://example.invalid/report?token=SECRET&expires=1"
+
+    with pytest.raises(AssertionError) as error:
+        require_redacted_reply(False, f"下載：{signed}", "missing delivery")
+
+    assert signed not in str(error.value)
+    assert "missing delivery" in str(error.value)
+    assert "[redacted]" in str(error.value)
+
+
 def test_redact_http_links_keeps_diagnostics_but_hides_signed_urls() -> None:
     redacted = redact_http_links(f"下載：{_DOWNLOAD_URL}（15 分鐘到期）")
 
@@ -884,11 +903,33 @@ def test_manifest_guard_accepts_complete_hash_verified_pages() -> None:
     )
 
 
-def test_manifest_guard_rejects_unverified_or_partial_pages() -> None:
+def test_manifest_guard_rejects_a_missing_continuation_hash() -> None:
     turn = _comparison_turn(
         [
             _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 0, 1, expected=_FIRST_HASH),
             _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 1, None),
+            _manifest_page(
+                _SECOND_MANIFEST, _SECOND_HASH, 0, None, expected=_SECOND_HASH
+            ),
+        ]
+    )
+
+    with pytest.raises(AssertionError):
+        _assert_two_versions_were_compared(
+            turn,
+            first_manifest_id=_FIRST_MANIFEST,
+            second_manifest_id=_SECOND_MANIFEST,
+            manifest_hashes={
+                _FIRST_MANIFEST: _FIRST_HASH,
+                _SECOND_MANIFEST: _SECOND_HASH,
+            },
+        )
+
+
+def test_manifest_guard_rejects_an_explicitly_wrong_hash() -> None:
+    turn = _comparison_turn(
+        [
+            _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 0, None, expected=_FIRST_HASH),
             _manifest_page(_SECOND_MANIFEST, _SECOND_HASH, 0, None, expected="e" * 64),
         ]
     )
@@ -1041,3 +1082,66 @@ def test_manifest_guard_rejects_a_noncontiguous_continuation_offset() -> None:
                 _SECOND_MANIFEST: _SECOND_HASH,
             },
         )
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("下載：http://[::1]:8000/report", "http://[::1]:8000/report"),
+        ("下載：http://[::1]:8000/report]", "http://[::1]:8000/report"),
+    ],
+)
+def test_delivered_http_links_keep_a_bare_ipv6_host(text: str, expected: str) -> None:
+    assert delivered_http_links(text) == [expected]
+
+
+def test_delivered_http_links_keep_a_custom_property_that_looks_hidden() -> None:
+    text = f'<a href="{_DOWNLOAD_URL}" style="--display:none">下載</a>'
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
+def test_delivered_http_links_ignore_empty_markdown_link_label() -> None:
+    assert delivered_http_links(f"下載：[]({_DOWNLOAD_URL})") == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f'<a href="{_DOWNLOAD_URL}"></a>',
+        f'<div><a href="{_DOWNLOAD_URL}"></a></div>',
+    ],
+)
+def test_delivered_http_links_ignore_empty_html_anchor(text: str) -> None:
+    assert delivered_http_links(text) == []
+
+
+def test_delivered_http_links_keep_labelled_and_bare_forms() -> None:
+    labeled = f'<a href="{_DOWNLOAD_URL}">開啟報告</a>'
+    assert delivered_http_links(labeled) == [_DOWNLOAD_URL]
+    assert delivered_http_links(_DOWNLOAD_URL) == [_DOWNLOAD_URL]
+
+
+def test_http_href_rejects_empty_and_malformed_destinations() -> None:
+    assert _http_href(None) is None
+    assert _http_href("http://[::1") is None
+    assert _http_href("ftp://example.invalid/report") is None
+
+
+def test_anchor_parser_counts_text_from_data_events() -> None:
+    parser = _AnchorHrefs()
+    parser.feed(f'<a href="{_DOWNLOAD_URL}">開啟報告</a>')
+    parser.close()
+
+    assert parser.hrefs == [_DOWNLOAD_URL]
+
+
+def test_delivered_http_links_ignore_a_malformed_bare_destination() -> None:
+    assert delivered_http_links("http://[::1") == []
+
+
+def test_comparison_prose_skips_raw_html_and_empty_inline_blocks() -> None:
+    text = "<span>忽略</span>\n\n一份包含總覽與設定，另一份只有設定。"
+
+    assert comparison_prose(text) == "一份包含總覽與設定，另一份只有設定。"
+    assert comparison_prose("") == ""
