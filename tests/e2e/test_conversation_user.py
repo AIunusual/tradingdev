@@ -15,8 +15,10 @@ from tests.e2e.conversation import (
     _http_href,
     comparison_prose,
     delivered_http_links,
+    links_to_file,
     redact_http_links,
     require_redacted_reply,
+    visible_text,
 )
 from tests.e2e.conversation_user import (
     ObservedPlanUser,
@@ -1180,3 +1182,67 @@ def test_comparison_prose_skips_raw_html_and_empty_inline_blocks() -> None:
 
     assert comparison_prose(text) == "一份包含總覽與設定，另一份只有設定。"
     assert comparison_prose("") == ""
+
+
+def test_comparison_prose_ignores_hidden_html_blocks_but_keeps_visible_pair() -> None:
+    comparison = "一份包含總覽與設定，另一份只有設定。"
+    hidden = f"<div hidden>\n\n{comparison}\n\n</div>"
+    visible = f"<div>\n\n{comparison}\n\n</div>"
+
+    assert comparison_prose(hidden) == ""
+    assert comparison_prose(visible) == comparison
+
+
+@pytest.mark.parametrize(
+    ("style", "visible"),
+    [
+        ("display:none", False),
+        ("display:none; display:block", True),
+        ("display:none !important; display:block", False),
+        ("display:none; display:block !important", True),
+        ("visibility:hidden; visibility:visible", True),
+        ("visibility:visible; visibility:hidden", False),
+        ("display:none; invalid", False),
+        ("display:none; display:bogus", False),
+        ("display:bogus; display:block", True),
+        ("visibility:hidden; visibility:bogus", False),
+    ],
+)
+def test_delivered_http_links_resolve_effective_inline_style(
+    style: str, visible: bool
+) -> None:
+    text = f'<a href="{_DOWNLOAD_URL}" style="{style}">下載</a>'
+
+    assert delivered_http_links(text) == ([_DOWNLOAD_URL] if visible else [])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"下載：[]({_DOWNLOAD_URL})",
+        f"下載：[ ]({_DOWNLOAD_URL})",
+        f"下載：[\t]({_DOWNLOAD_URL})",
+    ],
+)
+def test_delivered_http_links_ignore_empty_or_whitespace_markdown_labels(
+    text: str,
+) -> None:
+    assert delivered_http_links(text) == []
+
+
+def test_visible_text_and_file_links_ignore_hidden_html_blocks(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "report.html"
+    comparison = "一份包含總覽與設定，另一份只有設定。"
+    hidden = f"<div hidden>\n\n{comparison}\n\n[報告]({target})\n\n</div>"
+    visible = f"<div>\n\n{comparison}\n\n[報告]({target})\n\n</div>"
+
+    assert visible_text(hidden) == ""
+    assert not links_to_file(hidden, target)
+    assert visible_text(visible) == f"{comparison} 報告"
+    assert links_to_file(visible, target)
+    inline_html = f"<span>前</span> [報告]({target})"
+    assert not links_to_file(inline_html, target)
+    hidden_code = f"<div hidden>\n\n```\n{comparison}\n```\n\n</div>"
+    assert visible_text(hidden_code) == ""

@@ -31,11 +31,6 @@ _HTTP_URL = re.compile(
     re.IGNORECASE,
 )
 _TRAILING_PUNCTUATION = ".,;:!?"
-_CSS_HIDDEN_DECLARATION = re.compile(
-    r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)"
-    r"(?:\s*!important)?\s*(?:;|$)",
-    re.IGNORECASE,
-)
 _URL_DECORATION = "*_`~"
 _HTML_TAG_NAME = re.compile(r"\A\s*<\s*/?\s*([A-Za-z][A-Za-z0-9:-]*)")
 _HTML_SEPARATING_TAGS = frozenset(
@@ -132,6 +127,86 @@ _HTML_VOID_ELEMENTS = frozenset(
 )
 
 
+_DISPLAY_VALUES = frozenset(
+    {
+        "block",
+        "contents",
+        "flex",
+        "flow",
+        "flow-root",
+        "grid",
+        "inherit",
+        "initial",
+        "inline",
+        "inline-block",
+        "inline-flex",
+        "inline-grid",
+        "inline-list-item",
+        "inline-table",
+        "list-item",
+        "math",
+        "none",
+        "revert",
+        "revert-layer",
+        "ruby",
+        "ruby-base",
+        "ruby-base-container",
+        "ruby-text",
+        "ruby-text-container",
+        "run-in",
+        "table",
+        "table-caption",
+        "table-cell",
+        "table-column",
+        "table-column-group",
+        "table-footer-group",
+        "table-header-group",
+        "table-row",
+        "table-row-group",
+        "unset",
+    }
+)
+_VISIBILITY_VALUES = frozenset(
+    {
+        "collapse",
+        "hidden",
+        "inherit",
+        "initial",
+        "revert",
+        "revert-layer",
+        "unset",
+        "visible",
+    }
+)
+
+
+def _style_hides(style: str) -> bool:
+    """Resolve inline display/visibility declarations with CSS precedence."""
+    effective: dict[str, tuple[str, bool]] = {}
+    for declaration in style.split(";"):
+        name, separator, value = declaration.partition(":")
+        if not separator:
+            continue
+        property_name = name.strip().lower()
+        if property_name not in {"display", "visibility"}:
+            continue
+        raw = value.strip()
+        important = bool(re.search(r"!\s*important\s*$", raw, re.IGNORECASE))
+        if important:
+            raw = re.sub(r"!\s*important\s*$", "", raw, flags=re.IGNORECASE).strip()
+        raw = raw.lower()
+        allowed = _DISPLAY_VALUES if property_name == "display" else _VISIBILITY_VALUES
+        if not raw or any(token not in allowed for token in raw.split()):
+            continue
+        current = effective.get(property_name)
+        if current is not None and current[1] and not important:
+            continue
+        effective[property_name] = (raw, important)
+    display = effective.get("display", ("", False))[0]
+    visibility = effective.get("visibility", ("", False))[0]
+    return display == "none" or visibility == "hidden"
+
+
 def _hidden_attribute(attrs: list[tuple[str, str | None]]) -> bool:
     for name, value in attrs:
         lowered = name.lower()
@@ -142,7 +217,7 @@ def _hidden_attribute(attrs: list[tuple[str, str | None]]) -> bool:
             "0",
         }:
             return True
-        if lowered == "style" and _CSS_HIDDEN_DECLARATION.search(value or ""):
+        if lowered == "style" and _style_hides(value or ""):
             return True
     return False
 
@@ -319,6 +394,12 @@ def _visible_html_block(content: str, state: _HTMLVisibility) -> list[tuple[str,
         index = len(content) if end < 0 else end + len("-->")
 
 
+def _apply_html_visibility(content: str, visibility: _HTMLVisibility) -> None:
+    parser = _HTMLVisibility(visibility.elements)
+    parser.feed(content)
+    parser.close()
+
+
 def _http_candidate(value: str) -> str:
     return value.rstrip(_TRAILING_PUNCTUATION).strip(_URL_DECORATION)
 
@@ -404,7 +485,7 @@ def delivered_http_links(text: str) -> list[str]:
                             flush(parts)
                         for href in new_hrefs:
                             add(href)
-                        if markdown_visible:
+                        if markdown_visible and child.content.strip():
                             markdown_visible[-1] = True
                 elif child.type in {"softbreak", "hardbreak"}:
                     parts.append("\n")
@@ -425,9 +506,18 @@ def require_redacted_reply(condition: bool, reply: str, detail: str) -> None:
 
 def links_to_file(text: str, path: Path) -> bool:
     """Require a rendered text link, not a path or Markdown example in code."""
+    visibility = _HTMLVisibility()
     for block in MarkdownIt("commonmark").parse(text):
+        if block.type == "html_block":
+            _apply_html_visibility(block.content, visibility)
+            continue
         children = block.children or []
-        if any(child.type == "html_inline" for child in children):
+        has_html = False
+        for child in children:
+            if child.type == "html_inline":
+                has_html = True
+                _apply_html_visibility(child.content, visibility)
+        if has_html or visibility.hidden:
             continue
         for index, token in enumerate(children):
             if token.type != "link_open":
@@ -454,11 +544,20 @@ def links_to_file(text: str, path: Path) -> bool:
 def comparison_prose(text: str) -> str:
     """Read rendered prose lines, excluding code blocks and raw HTML markup."""
     lines: list[str] = []
+    visibility = _HTMLVisibility()
     for block in MarkdownIt("commonmark").parse(text):
+        if block.type == "html_block":
+            _apply_html_visibility(block.content, visibility)
+            continue
         if block.type != "inline":
             continue
         children = block.children or []
-        if any(child.type == "html_inline" for child in children):
+        has_html = False
+        for child in children:
+            if child.type == "html_inline":
+                has_html = True
+                _apply_html_visibility(child.content, visibility)
+        if has_html or visibility.hidden:
             continue
         parts = [
             child.content
@@ -477,13 +576,22 @@ def comparison_prose(text: str) -> str:
 def visible_text(text: str) -> str:
     """Read Markdown wording without link targets, markup or raw HTML."""
     blocks: list[str] = []
+    visibility = _HTMLVisibility()
     for block in MarkdownIt("commonmark").parse(text):
-        if block.type in {"fence", "code_block"}:
-            blocks.append(block.content)
+        if block.type == "html_block":
+            _apply_html_visibility(block.content, visibility)
+        elif block.type in {"fence", "code_block"}:
+            if not visibility.hidden:
+                blocks.append(block.content)
         elif block.type == "inline":
             children = block.children or []
+            has_html = False
+            for child in children:
+                if child.type == "html_inline":
+                    has_html = True
+                    _apply_html_visibility(child.content, visibility)
             # Raw HTML may hide its contents; it is not visible text evidence.
-            if any(child.type == "html_inline" for child in children):
+            if has_html or visibility.hidden:
                 continue
             blocks.append(
                 "".join(

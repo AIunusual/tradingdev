@@ -634,7 +634,8 @@ CLI 以 `--print`、`stream-json` 輸入／輸出、`--strict-mcp-config` 與隔
 並停用 session persistence；MCP 初始化指引會以 `--append-system-prompt` 明確附加，
 因為 CLI 不會自行把指引轉送給模型。`TRADINGDEV_CODEBUDDY_EVENTS` 的非空值只用來啟用
 原始事件記錄，固定寫入該次 workspace 的 `codebuddy_events.jsonl`，不接受外部路徑，
-workspace 清理時一併刪除。工具結果的進度輸出只記錄純量狀態欄位；失敗診斷不複製原始 result
+workspace 清理時一併刪除。stdout 串流有總位元組與事件數上限，超過即失敗並進入清理；
+stderr 直接丟棄，不寫入檔案。工具結果的進度輸出只記錄純量狀態欄位；失敗診斷不複製原始 result
 事件或 stderr，stderr 完全不進入 failure message，只保留固定說明，避免帳號或憑證線索外洩；
 signed download URL 仍留在交給驗證的 `call.result`，只從輸出省略。工具參數節錄仍有長度上限，
 不等於完整事件檔；若保留進度輸出，仍應避免長期保存。
@@ -642,13 +643,17 @@ stdout 讀取失敗會立即結束對話或 finalization 並保留原始例外�
 每個成功回合在解析結果、列印工具輸出與同步回呼後再次檢查期限，期限已到不接受該回合。
 非預期的對話例外（例如使用者回呼的 `RuntimeError`）會被記錄為原始失敗，finalization 只附加
 診斷，不把它換成 reader 或等待錯誤；保留的 `ProcessCleanupError` 仍優先。
-成功對話關閉 stdin 後先給 CLI leader 有界優雅退出時間；退出等待即使因後代仍持有 stdout 而
-未返回，也改以 child watcher 記錄的退出狀態判斷，不把 pipe 關閉當作 CLI 退出條件。超過這段
-時間才停止仍在運作的 leader 與子程序。只有 leader 在停止時仍存活、且 finalization 得到負的
-signal 退出狀態可歸因於此次停止，才抑制非零狀態；正的退出碼一律回報失敗。
+關閉 stdin 的等待有獨立上限，逾時會使該次執行失敗並進入清理；identity capture 失敗路徑
+套用同一上限並保留原本的清理錯誤。成功對話關閉 stdin 後先給 CLI leader 有界優雅退出時間；
+退出等待即使因後代仍持有 stdout 而未返回，也改以 child watcher 記錄的退出狀態判斷，
+不把 pipe 關閉當作 CLI 退出條件。超過這段時間才停止仍在運作的 leader 與子程序。
+成功回合的 leader 在優雅退出期限後仍存活時，先以已驗證的程序身分確認其仍存活並送出
+SIGTERM；只有實際送出成功、leader 在停止前仍存活且最終狀態為停止送出的 SIGTERM／SIGKILL，
+才抑制該非零狀態；正的退出碼與其他 signal 一律回報失敗。
 finalization 先停止已觀察子程序，再檢查 CLI 退出碼，並給 reader 有界等待到 EOF；
 leader 或 reader 等待逾時都要停止 reader、保留 workspace，並保留原本的 `TimeoutError`、
-取消或主要失敗。等待期間被取消或非預期失敗也代表驗證未完成，必須先停止 reader、把保留的
+取消或主要失敗。reader 的等待逾時會先有界嘗試讓 reader 完成取消再結束，不以只提出取消就繼續往上拋。
+等待期間被取消或非預期失敗也代表驗證未完成，必須先停止 reader、把保留的
 `ProcessCleanupError` 附加在原錯誤的 cause 鏈，再由 fixture 保留 workspace。即使模型回合回報
 成功，CLI 仍須以退出碼 0 結束。
 結束時程序防護清理已觀察到的 CLI 及其子程序；工作階段中每次事件都會重新觀察，並依 CLI

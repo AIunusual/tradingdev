@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import signal
+import subprocess
 import sys
 import time
 from contextlib import nullcontext
@@ -36,6 +38,9 @@ MCP_PREFIX = "mcp__tradingdev__"
 _LEADER_GRACE_SECONDS = 5.0
 _FINAL_WAIT_SECONDS = 3.0
 _READER_SETTLE_SECONDS = 1.0
+_STDIN_CLOSE_SECONDS = 2.0
+_MAX_STDOUT_BYTES = 64 * 1024 * 1024
+_MAX_EVENTS = 10_000
 
 
 def _attach_retention_marker(
@@ -83,6 +88,26 @@ def _group_processes(group: int, created_after: float) -> set[psutil.Process]:
     return members
 
 
+def _process_alive(identity: psutil.Process | None) -> bool:
+    if identity is None:
+        return False
+    try:
+        return bool(identity.is_running() and identity.status() != psutil.STATUS_ZOMBIE)
+    except psutil.NoSuchProcess:
+        return False
+    except psutil.AccessDenied, PermissionError:
+        return True
+
+
+def _signal_verified_leader(identity: psutil.Process) -> bool:
+    """Send SIGTERM to a verified live leader and report delivery."""
+    try:
+        identity.send_signal(signal.SIGTERM)
+    except psutil.NoSuchProcess, psutil.AccessDenied, PermissionError:
+        return False
+    return True
+
+
 def _short(value: Any) -> str:
     text = json.dumps(value, ensure_ascii=False, sort_keys=True)
     return text if len(text) <= 600 else text[:600] + " [truncated]"
@@ -106,11 +131,19 @@ async def _settle_reader_after_interrupt(reader: asyncio.Future[Any]) -> None:
     reader.cancel()
     for _ in range(2):
         try:
-            await asyncio.wait_for(reader, _READER_SETTLE_SECONDS)
-            return
-        except TimeoutError, asyncio.CancelledError:
+            done, _ = await asyncio.wait({reader}, timeout=_READER_SETTLE_SECONDS)
+        except asyncio.CancelledError:
             if reader.done():
                 return
+            continue
+        if reader in done:
+            try:
+                reader.result()
+            except asyncio.CancelledError:
+                return
+            except Exception:
+                return
+            return
 
 
 async def _wait_for_leader_exit(
@@ -290,7 +323,6 @@ async def run_codebuddy(
     config_path.write_text(
         json.dumps(mcp_config(mcp_url, root), ensure_ascii=False), encoding="utf-8"
     )
-    stderr_path = root / "codebuddy_stderr.log"
     calls: list[ToolCall] = []
     events: list[dict[str, Any]] = []
     queue: asyncio.Queue[dict[str, Any] | None | BaseException] = asyncio.Queue()
@@ -298,13 +330,10 @@ async def run_codebuddy(
     event_log_enabled = bool(os.environ.get("TRADINGDEV_CODEBUDDY_EVENTS", "").strip())
     event_log_path = root / "codebuddy_events.jsonl"
     with (
-        stderr_path.open("w", encoding="utf-8") as stderr,
-        (
-            event_log_path.open("a", encoding="utf-8")
-            if event_log_enabled
-            else nullcontext(None)
-        ) as event_log,
-    ):
+        event_log_path.open("a", encoding="utf-8")
+        if event_log_enabled
+        else nullcontext(None)
+    ) as event_log:
         process = await asyncio.create_subprocess_exec(
             *codebuddy_command(
                 root,
@@ -317,7 +346,7 @@ async def run_codebuddy(
             env=codebuddy_environment(),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
-            stderr=stderr,
+            stderr=subprocess.DEVNULL,
             start_new_session=True,
             limit=1024 * 1024,
         )
@@ -343,13 +372,25 @@ async def run_codebuddy(
         async def read_events() -> None:
             nonlocal reader_error
             assert process.stdout is not None
+            total_bytes = 0
+            event_count = 0
             try:
                 async for line in process.stdout:
+                    total_bytes += len(line)
+                    if total_bytes > _MAX_STDOUT_BYTES:
+                        raise AssertionError(
+                            f"CodeBuddy stdout exceeded {_MAX_STDOUT_BYTES} bytes"
+                        )
                     try:
                         event = json.loads(line)
                     except ValueError:
                         continue
                     if isinstance(event, dict):
+                        event_count += 1
+                        if event_count > _MAX_EVENTS:
+                            raise AssertionError(
+                                f"CodeBuddy stdout exceeded {_MAX_EVENTS} events"
+                            )
                         await queue.put(event)
                 await queue.put(None)
             except Exception as error:
@@ -365,7 +406,9 @@ async def run_codebuddy(
         async def close_stdin() -> None:
             if process.stdin is not None:
                 process.stdin.close()
-                await process.stdin.wait_closed()
+                await asyncio.wait_for(
+                    process.stdin.wait_closed(), _STDIN_CLOSE_SECONDS
+                )
 
         reader = asyncio.create_task(read_events())
         turn_number = 1
@@ -393,7 +436,17 @@ async def run_codebuddy(
                 )
                 capture_error.retain(root, "CodeBuddy test workspace")
                 conversation_error = capture_error
-                await close_stdin()
+                try:
+                    await close_stdin()
+                except TimeoutError:
+                    capture_error.add_note(
+                        "CodeBuddy stdin did not close within "
+                        f"{_STDIN_CLOSE_SECONDS:g}s"
+                    )
+                except Exception as close_error:
+                    capture_error.add_note(
+                        f"CodeBuddy stdin close failed: {close_error}"
+                    )
                 raise capture_error from error
             async with asyncio.timeout(timeout_seconds):
                 check_deadline()
@@ -414,7 +467,10 @@ async def run_codebuddy(
                         )
                     events.append(event)
                     if event_log is not None:
-                        event_log.write(json.dumps(event, ensure_ascii=False) + "\n")
+                        event_log.write(
+                            json.dumps(event, ensure_ascii=False, separators=(",", ":"))
+                            + "\n"
+                        )
                         event_log.flush()
                     if event.get("type") != "result":
                         continue
@@ -458,7 +514,12 @@ async def run_codebuddy(
                     turn_call_start = len(calls)
                     stage = f"turn {turn_number}"
                     await send_message(reply)
-            await close_stdin()
+            try:
+                await close_stdin()
+            except TimeoutError as error:
+                raise AssertionError(
+                    f"CodeBuddy stdin did not close within {_STDIN_CLOSE_SECONDS:g}s"
+                ) from error
             turn_completed = True
         except ProcessCleanupError as exc:
             conversation_error = exc
@@ -488,7 +549,7 @@ async def run_codebuddy(
             cleanup_error: BaseException | None = capture_error
             grace_error: BaseException | None = None
             leader_exited_before_termination = False
-            harness_termination = False
+            leader_signalled = False
             if (
                 turn_completed
                 and conversation_error is None
@@ -539,8 +600,14 @@ async def run_codebuddy(
                         )
                         final_retained.retain(root, "CodeBuddy test workspace")
                         cleanup_error = final_retained
-                if identity is not None and process.returncode is None:
-                    harness_termination = True
+                if (
+                    leader_grace_expired
+                    and conversation_error is None
+                    and cleanup_error is None
+                    and identity is not None
+                    and _process_alive(identity)
+                ):
+                    leader_signalled = _signal_verified_leader(identity)
                 try:
                     terminate_tree(identity, descendants)
                 except ProcessCleanupError as error:
@@ -601,7 +668,7 @@ async def run_codebuddy(
                                 timeout=_READER_SETTLE_SECONDS,
                             )
                         except TimeoutError as error:
-                            reader.cancel()
+                            await _settle_reader_after_interrupt(reader)
                             detail = "CodeBuddy stdout reader did not finish"
                             marker = ProcessCleanupError(detail)
                             marker.retain(root, "CodeBuddy test workspace")
@@ -641,9 +708,9 @@ async def run_codebuddy(
                             raise AssertionError(detail) from reader_error
                     harness_signalled = (
                         leader_grace_expired
-                        and harness_termination
+                        and leader_signalled
                         and not leader_exited_before_termination
-                        and exit_code < 0
+                        and exit_code in {-signal.SIGTERM, -signal.SIGKILL}
                     )
                     if (
                         exit_code != 0

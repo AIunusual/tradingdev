@@ -63,13 +63,12 @@ _CHINESE_NEGATIONS = (
     "缺",
 )
 _CHINESE_EXCLUSIVE = ("僅", "只", "單", "单", "獨", "独", "唯")
-_FULL_NEGATION = re.compile(
-    r"\b(no|not|without|only|exclude(?:d|s|ing)?|omit(?:s|ted|ting)?|absent|lack(?:s|ing)?)\b",
-    re.IGNORECASE,
-)
 _EXCLUSIVE = re.compile(r"\b(only|sole|single)\b", re.IGNORECASE)
 _ONE_SECTION = re.compile(
-    r"(1|一|one|single)\s*(個|个)?\s*(章節|章节|section)", re.IGNORECASE
+    r"(?<![0-9A-Za-z一二三四五六七八九十兩两])"
+    r"(?:1|一|one|single)\s*(?:個|个)?\s*(?:章節|章节|section)"
+    r"(?![0-9A-Za-z])",
+    re.IGNORECASE,
 )
 _VERSION_BOUNDARY = re.compile(
     r"[，,]\s*(?=(?:另一|另外|第[一二三四五六七八九十0-9]+[份版]?|"
@@ -102,12 +101,6 @@ def _section_aliases(turn: ModelTurn) -> tuple[set[str], set[str]]:
     return (
         {alias for value in overview if (alias := _compact_section_text(value))},
         {alias for value in settings if (alias := _compact_section_text(value))},
-    )
-
-
-def _has_full_negation(clause: str, compact: str) -> bool:
-    return bool(_FULL_NEGATION.search(clause)) or any(
-        token in compact for token in _CHINESE_NEGATIONS
     )
 
 
@@ -245,7 +238,15 @@ def _assert_two_versions_were_compared(
         compact = _compact_section_text(clause)
         has_overview = any(alias in compact for alias in overview_aliases)
         has_settings = any(alias in compact for alias in settings_aliases)
-        if has_overview and has_settings and not _has_full_negation(clause, compact):
+        positive_settings = has_settings and not _negates_section(
+            compact, settings_aliases
+        )
+        if (
+            has_overview
+            and has_settings
+            and not _negates_section(compact, overview_aliases)
+            and not _negates_section(compact, settings_aliases)
+        ):
             full_version_claimed = True
         limited_exclusion = (
             has_overview and _negates_section(compact, overview_aliases)
@@ -253,7 +254,7 @@ def _assert_two_versions_were_compared(
             not has_overview
             and (_has_exclusive_section(clause, compact) or _ONE_SECTION.search(clause))
         )
-        if has_settings and limited_exclusion:
+        if positive_settings and limited_exclusion:
             limited_version_claimed = True
     assert full_version_claimed, diagnostic
     assert limited_version_claimed, diagnostic

@@ -378,6 +378,39 @@ def test_rejects_a_negation_that_only_excludes_research() -> None:
         _assert_html_evidence(_turn(text, manifest_ids=(FIRST, SECOND)))
 
 
+def test_accepts_full_version_that_excludes_an_unrequired_section() -> None:
+    _assert_html_evidence(
+        _turn(
+            "第一份包含總覽與設定，不含研究；另一份只有設定。",
+            manifest_ids=(FIRST, SECOND),
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "第一份包含總覽與設定；另一份包含設定與研究，共 11 個章節。",
+        "第一份包含總覽與設定；另一份沒有設定，也沒有總覽。",
+    ],
+)
+def test_rejects_incorrect_settings_only_claims(text: str) -> None:
+    with pytest.raises(AssertionError):
+        _assert_html_evidence(_turn(text, manifest_ids=(FIRST, SECOND)))
+
+
+def test_rejects_comparison_hidden_in_an_html_block() -> None:
+    comparison = "一份包含總覽與設定，另一份只有設定。"
+    hidden = _turn(
+        f"<div hidden>\n\n{comparison}\n\n</div>", manifest_ids=(FIRST, SECOND)
+    )
+    visible = _turn(f"<div>\n\n{comparison}\n\n</div>", manifest_ids=(FIRST, SECOND))
+
+    with pytest.raises(AssertionError):
+        _assert_html_evidence(hidden)
+    _assert_html_evidence(visible)
+
+
 @pytest.mark.parametrize(
     "text",
     [

@@ -517,7 +517,12 @@ def test_codex_cleanup_failure_survives_final_wait_timeout(
         verified_terminate_tree(leader, descendants)
         raise ProcessCleanupError("injected cleanup uncertainty")
 
+    wait_calls = 0
+
     async def wait(process: asyncio.subprocess.Process) -> int:
+        nonlocal wait_calls
+        del process
+        wait_calls += 1
         await asyncio.sleep(30)
         return 0
 
@@ -533,6 +538,8 @@ def test_codex_cleanup_failure_survives_final_wait_timeout(
         root = Path(temporary)
         with pytest.raises(ProcessCleanupError) as error:
             asyncio.run(codex_harness.run_codex(root, "prompt", timeout_seconds=0.2))
+        assert wait_calls == 1
+        assert isinstance(error.value.__cause__, TimeoutError)
         assert root.resolve() in error.value.retained_workspaces
 
 
