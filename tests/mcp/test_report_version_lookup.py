@@ -228,17 +228,26 @@ def test_lookup_guidance_honors_explicit_report_scope(tmp_path: Path) -> None:
     assert "explicit scope" in flat_listing
     assert "exact equality" in flat_listing
     assert "containment" in flat_listing
+    assert "fixed_comparison.candidates" in flat_listing
+    assert "failed candidates" in flat_listing
 
     flat_report_doc = " ".join(report_doc.split())
     assert "explicitly limits the scope" in flat_report_doc
-    assert "complete saved `run_ids` equal the requested set" in flat_report_doc
+    assert "complete saved scope equals the requested set" in flat_report_doc
     assert "an A+B report never satisfies a request for only A" in flat_report_doc
     assert "when the requested scope is unknown" in flat_report_doc
-    assert "Compare the complete saved `run_ids`" in flat_report_doc
+    assert "Compare the complete saved scope" in flat_report_doc
+    assert "ordinary report" in flat_report_doc
+    assert "fixed_comparison.candidates" in flat_report_doc
+    assert "failed, cancelled and not-run candidates" in flat_report_doc
 
     assert "exact equality for an explicitly requested scope" in lookup_doc
     assert "containment when the scope is unknown" in lookup_doc
+    assert "fixed_comparison.candidates" in lookup_doc
+    assert "failed candidates omitted" in lookup_doc
     assert "完全相等" in requirements
+    assert "fixed_comparison.candidates" in requirements
+    assert "含失敗、取消與未執行候選" in requirements
 
 
 def test_registered_report_identity_and_hash_verify_http_delivery(

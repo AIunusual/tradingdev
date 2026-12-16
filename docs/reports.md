@@ -453,14 +453,20 @@ The unfiltered lookup is required regardless of whether the scope is known, beca
 a multi-run report is registered with `run_id=None` and the run-scoped filter cannot
 find it. Read each unfiltered artifact's `metadata.run_ids` with `get_artifact`.
 When the user explicitly limits the scope (for example "only run A", or an exact
-set of runs), keep only rows whose complete saved `run_ids` equal the requested
-set; an A+B report never satisfies a request for only A. Keep containment when
-the requested scope is unknown: keep rows whose saved `run_ids` contain the
-requested runs. Read each
+set of runs), keep only rows whose complete saved scope equals the requested
+set; an A+B report never satisfies a request for only A. For an ordinary report
+the saved scope is the manifest `run_ids`, and an A-only report remains eligible
+when its complete `run_ids` match. For a fixed-comparison report
+(`fixed_comparison` in the manifest), `run_ids` contains only successful
+candidates, so the saved scope is every candidate `run_id` in
+`fixed_comparison.candidates`, including failed, cancelled and not-run
+candidates; check that complete candidate scope before accepting an exact match.
+Keep containment when the requested scope is unknown: keep rows whose saved
+scope contains the requested runs. Read each
 matching manifest with paged
 `get_artifact(include_content=true, expected_sha256=...)`, passing the registered
 `artifact.sha256` on every page rather than an unverified first-page digest, and
-concatenate all pages before parsing the JSON. Compare the complete saved `run_ids`,
+concatenate all pages before parsing the JSON. Compare the complete saved scope,
 `sections`, `template_version`, commentary and
 publication time with the user's identifying conditions. If more than one version
 matches, list the differences that let the user tell them apart and

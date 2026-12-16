@@ -86,8 +86,10 @@ def register(
         inventory changes because pages do not retain a cross-call snapshot.
         For reports, page 'research_report_manifest' or
         'research_report_html' by run_id and also without it; scope may be
-        unknown; compare metadata.run_ids via get_artifact. An explicit scope
-        requires exact equality; an unknown scope requires containment.
+        unknown; compare metadata.run_ids via get_artifact. For fixed
+        comparisons, use the complete fixed_comparison.candidates run IDs
+        because run_ids omits failed candidates. An explicit scope requires
+        exact equality; an unknown scope requires containment.
         """
         return service.list_artifacts_page(
             run_id=run_id, artifact_type=artifact_type, offset=offset, limit=limit
