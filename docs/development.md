@@ -647,9 +647,9 @@ Codex 產品流程的預設參考配置為 `gpt-6.1-sol` 與 `high`。解析順�
 Local 與 Gemini 可用 `--llm-temperature`、`--llm-reasoning-effort` 覆寫支援的採樣與思考設定；
 未指定時使用服務預設，不讀取 Codex 測試的專用環境變數（Gemini 另可用
 `TRADINGDEV_GEMINI_MODEL`、`TRADINGDEV_GEMINI_REASONING_EFFORT`；Gemini 推理強度的可接受格式由
-[tests/llm_plugin.py](../tests/llm_plugin.py) 的 `GEMINI_REASONING_EFFORTS`／`validate_gemini_reasoning_effort`
+[tests/llm_plugin.py](../tests/llm_plugin.py) 的 `GEMINI_REASONING_EFFORTS`／`validate_gemini_model_reasoning_effort`
 與 [tests/e2e/gemini_client.py](../tests/e2e/gemini_client.py) 的 `gemini_thinking_config` 定義，
-支援定性等級或整數 thinking token budget）。
+依模型世代支援定性等級或整數 thinking token budget，其中 Gemini 4 僅接受命名 `thinkingLevel`，不接受 `thinkingBudget` 或 `none`）。
 `--llm-temperature` 不適用於 Codex。模型版本與設定不同，驗證結果不能直接互相替代。
 
 ### 量測模型上下文

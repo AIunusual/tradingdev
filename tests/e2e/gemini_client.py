@@ -31,8 +31,10 @@ from tests.e2e.llm_client import (
     tool_payload,
 )
 from tests.llm_plugin import (
+    GEMINI_4_REASONING_EFFORTS,
     GEMINI_REASONING_EFFORTS,
     normalize_gemini_model,
+    validate_gemini_model_reasoning_effort,
     validate_gemini_reasoning_effort,
 )
 
@@ -43,6 +45,7 @@ if TYPE_CHECKING:
     from tests.integration.mcp_harness import MCPClient
 
 __all__ = [
+    "GEMINI_4_REASONING_EFFORTS",
     "GEMINI_API_BASE_URL",
     "GEMINI_REASONING_EFFORTS",
     "gemini_json_schema",
@@ -50,6 +53,7 @@ __all__ = [
     "gemini_thinking_config",
     "normalize_gemini_model",
     "run_gemini_model",
+    "validate_gemini_model_reasoning_effort",
     "validate_gemini_reasoning_effort",
 ]
 
@@ -82,14 +86,17 @@ def _progress(message: str) -> None:
 def gemini_thinking_config(
     model_id: str, reasoning_effort: str | None
 ) -> dict[str, Any] | None:
-    """Translate --llm-reasoning-effort into Gemini 2.5 or Gemini 3+ thinkingConfig."""
+    """Translate --llm-reasoning-effort into model-compatible thinkingConfig."""
     if reasoning_effort is None:
         return None
-    validated = validate_gemini_reasoning_effort(reasoning_effort)
+    normalized_model = normalize_gemini_model(model_id)
+    validated = validate_gemini_model_reasoning_effort(
+        normalized_model, reasoning_effort
+    )
     if re.fullmatch(r"-?\d+", validated):
         budget = int(validated)
         return {"thinkingBudget": budget, "includeThoughts": budget != 0}
-    if model_id.startswith("gemini-2.5"):
+    if normalized_model.lower().startswith("gemini-2.5"):
         budget = _GEMINI_25_BUDGETS[validated]
         return {"thinkingBudget": budget, "includeThoughts": budget > 0}
     if validated == "none":
@@ -402,7 +409,9 @@ async def run_gemini_model(
     except EnvironmentCheckError as exc:
         raise AssertionError(str(exc)) from exc
     model_id = normalize_gemini_model(model)
-    endpoint = f"{gemini_service_url(base_url)}/models/{model_id}:generateContent"
+    service_url = gemini_service_url(base_url)
+    endpoint = f"{service_url}/models/{model_id}:generateContent"
+    trust_env = service_url.startswith("https://")
     thinking_config = gemini_thinking_config(model_id, reasoning_effort)
 
     calls: list[ToolCall] = []
@@ -419,7 +428,7 @@ async def run_gemini_model(
         async with (
             asyncio.timeout(timeout_seconds),
             httpx.AsyncClient(
-                timeout=timeout_seconds, transport=transport, trust_env=True
+                timeout=timeout_seconds, transport=transport, trust_env=trust_env
             ) as http,
         ):
             deadline = time.monotonic() + timeout_seconds
@@ -526,7 +535,8 @@ async def run_gemini_model(
                 content = candidate.get("content")
                 assert isinstance(content, dict), candidate
                 assert content.get("role") == "model", content
-                parts = content.get("parts") or []
+                raw_parts = content.get("parts")
+                parts = [] if raw_parts is None else raw_parts
                 assert isinstance(parts, list), content
 
                 requested = [
@@ -583,7 +593,9 @@ async def run_gemini_model(
                 assert len(calls) + len(requested) <= max_tool_calls, (
                     f"Model exceeded {max_tool_calls} MCP tool calls"
                 )
-                # Validate the entire batch before allowing any side effect.
+                # Validate batch envelope invariants (allowlist, unique IDs, dict args)
+                # before dispatch; argument schema checks stay in StrictMCPServer so the
+                # model receives real MCP isError responses and can repair calls.
                 parsed: list[tuple[str | None, str, dict[str, Any]]] = []
                 seen_ids: set[str] = set()
                 for function_call in requested:

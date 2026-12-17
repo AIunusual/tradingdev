@@ -344,6 +344,8 @@ def test_gemini_information_or_empty_selection_does_not_probe_services(
 ) -> None:
     environment = _script_environment(script_workspace)
     environment["TRADINGDEV_TEST_ENV_FAILURE"] = "runtime"
+    if "--llm-model" not in selection:
+        environment["TRADINGDEV_GEMINI_MODEL"] = ""
     result = subprocess.run(
         [
             "bash",

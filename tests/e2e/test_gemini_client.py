@@ -252,8 +252,17 @@ def test_gemini_schema_sanitizer_breaks_recursive_refs_and_keeps_property_names(
             {"thinkingLevel": "HIGH", "includeThoughts": True},
         ),
         ("gemini-4-pro", "low", {"thinkingLevel": "LOW", "includeThoughts": True}),
-        ("gemini-4-pro", "none", {"thinkingBudget": 0, "includeThoughts": False}),
-        ("gemini-4-pro", "2048", {"thinkingBudget": 2048, "includeThoughts": True}),
+        ("gemini-4-pro", "xhigh", {"thinkingLevel": "XHIGH", "includeThoughts": True}),
+        (
+            "gemini-3.5-flash-lite",
+            "none",
+            {"thinkingBudget": 0, "includeThoughts": False},
+        ),
+        (
+            "gemini-3.5-flash-lite",
+            "2048",
+            {"thinkingBudget": 2048, "includeThoughts": True},
+        ),
         ("gemini-2.5-pro", "-1", {"thinkingBudget": -1, "includeThoughts": True}),
     ],
 )
@@ -261,6 +270,41 @@ def test_gemini_thinking_config_matches_model_generation(
     model_id: str, effort: str | None, expected: dict[str, Any] | None
 ) -> None:
     assert gemini_thinking_config(model_id, effort) == expected
+
+
+@pytest.mark.parametrize(
+    ("model", "effort"),
+    [
+        ("gemini-4-pro", "none"),
+        ("models/gemini-4-carbon", "2048"),
+        ("gemini-4.0-flash", "0"),
+        ("gemini-4-hydrogen", "-1"),
+    ],
+)
+def test_gemini_4_rejects_thinking_budget_and_none_before_first_request(
+    model: str, effort: str
+) -> None:
+    expected = r"minimal, low, medium, high, xhigh"
+    with pytest.raises(ValueError, match=expected):
+        gemini_thinking_config(model, effort)
+
+    client, _ = _mock_client()
+
+    def fail_if_called(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("No HTTP request must be sent for invalid Gemini 4 effort")
+
+    with pytest.raises(ValueError, match=expected):
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "Check strategies",
+                model=model,
+                api_key="fixture-key",
+                reasoning_effort=effort,
+                timeout_seconds=5,
+                transport=httpx.MockTransport(fail_if_called),
+            )
+        )
 
 
 def test_gemini_requires_mcp_instructions_and_nonempty_api_key(
@@ -872,14 +916,20 @@ def test_gemini_429_retry_delay_uses_retry_after_and_exponential_fallback(
     )
     assert numeric_sleeps == [pytest.approx(4.5)]
 
-    # 2) HTTP-date Retry-After header
+    # 2) HTTP-date Retry-After header with frozen clock
     date_sleeps: list[float] = []
     monkeypatch.setattr(
         "tests.e2e.gemini_client.asyncio.sleep",
         lambda delay: fake_sleep(delay, date_sleeps),
     )
+    fixed_now = datetime(2026, 12, 12, 12, 0, 0, tzinfo=UTC)
+    # The parser only calls datetime.now(UTC); freeze it for an exact delay.
+    monkeypatch.setattr(
+        "tests.e2e.gemini_client.datetime",
+        SimpleNamespace(now=lambda tz=None: fixed_now),
+    )
     date_calls = 0
-    retry_at = datetime.now(UTC) + timedelta(seconds=6)
+    retry_at = fixed_now + timedelta(seconds=6)
     retry_header = format_datetime(retry_at, usegmt=True)
 
     def respond_date(request: httpx.Request) -> httpx.Response:
@@ -904,8 +954,7 @@ def test_gemini_429_retry_delay_uses_retry_after_and_exponential_fallback(
             transport=httpx.MockTransport(respond_date),
         )
     )
-    assert len(date_sleeps) == 1
-    assert 3.0 <= date_sleeps[0] <= 7.5
+    assert date_sleeps == [pytest.approx(6.5)]
 
     # 3) Generic 429 body with no delay hint -> exponential backoff 5.0, 10.0
     fallback_sleeps: list[float] = []
@@ -1124,3 +1173,162 @@ def test_gemini_429_skips_retry_when_delay_exceeds_remaining_timeout_or_max_retr
         )
     assert err_500_calls == 1
     assert sleeps == []
+
+
+@pytest.mark.parametrize("bad_parts", [{}, "", False, 0])
+def test_gemini_rejects_falsy_non_list_parts_and_accepts_null_or_omitted_parts(
+    bad_parts: Any,
+) -> None:
+    client, _ = _mock_client()
+    callback_called = False
+
+    async def unexpected_reply(turn: ModelTurn) -> str | None:
+        nonlocal callback_called
+        callback_called = True
+        return None
+
+    def respond_bad(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {"role": "model", "parts": bad_parts},
+                        "finishReason": "STOP",
+                    }
+                ]
+            },
+            request=request,
+        )
+
+    with pytest.raises(AssertionError):
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "check",
+                model="gemini-3.5-flash-lite",
+                api_key="test-key",
+                timeout_seconds=5,
+                transport=httpx.MockTransport(respond_bad),
+                user_reply=unexpected_reply,
+            )
+        )
+    assert not callback_called
+
+    for empty_content in ({"role": "model"}, {"role": "model", "parts": None}):
+        calls = asyncio.run(
+            run_gemini_model(
+                client,
+                "check",
+                model="gemini-3.5-flash-lite",
+                api_key="test-key",
+                timeout_seconds=5,
+                transport=httpx.MockTransport(
+                    lambda req, c=empty_content: httpx.Response(
+                        200,
+                        json={"candidates": [{"content": c, "finishReason": "STOP"}]},
+                        request=req,
+                    )
+                ),
+            )
+        )
+        assert calls == []
+
+
+def test_gemini_disables_env_proxies_for_loopback_http_and_keeps_https_proxy_support(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _ = _mock_client()
+    observed_trust_env: list[tuple[str, bool]] = []
+    real_async_client = httpx.AsyncClient
+
+    def spy_client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        observed_trust_env.append((current_url, bool(kwargs.get("trust_env"))))
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr("tests.e2e.gemini_client.httpx.AsyncClient", spy_client)
+
+    cases = [
+        ("https://generativelanguage.googleapis.com/v1beta", True),
+        ("http://127.0.0.1:8080/v1beta", False),
+        ("http://localhost:8080/v1beta", False),
+        ("http://[::1]:8080/v1beta", False),
+    ]
+    for current_url, _ in cases:
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "check",
+                model="gemini-3.5-flash-lite",
+                base_url=current_url,
+                api_key="test-key",
+                timeout_seconds=5,
+                transport=httpx.MockTransport(
+                    lambda _req: _gemini_response([{"text": "ok"}])
+                ),
+            )
+        )
+    assert observed_trust_env == cases
+
+    # End-to-end check with no custom transport and a dead HTTP_PROXY:
+    # loopback HTTP must connect directly and never route x-goog-api-key via proxy.
+    monkeypatch.setattr("tests.e2e.gemini_client.httpx.AsyncClient", real_async_client)
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
+    monkeypatch.setenv("ALL_PROXY", "http://127.0.0.1:1")
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+
+    async def exercise_loopback() -> None:
+        received_headers: list[str] = []
+        body_bytes = json.dumps(
+            {
+                "candidates": [
+                    {
+                        "content": {"role": "model", "parts": [{"text": "direct"}]},
+                        "finishReason": "STOP",
+                    }
+                ]
+            }
+        ).encode("utf-8")
+
+        async def handle(
+            reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+        ) -> None:
+            try:
+                header_block = await reader.readuntil(b"\r\n\r\n")
+                text = header_block.decode("latin-1")
+                received_headers.append(text)
+                content_len = 0
+                for line in text.splitlines():
+                    if line.lower().startswith("content-length:"):
+                        content_len = int(line.split(":", 1)[1].strip())
+                if content_len:
+                    await reader.readexactly(content_len)
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\n"
+                    b"Content-Type: application/json\r\n"
+                    + f"Content-Length: {len(body_bytes)}\r\n".encode("ascii")
+                    + b"Connection: close\r\n\r\n"
+                    + body_bytes
+                )
+                await writer.drain()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+        server = await asyncio.start_server(handle, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        async with server:
+            calls = await run_gemini_model(
+                client,
+                "check",
+                model="gemini-3.5-flash-lite",
+                base_url=f"http://127.0.0.1:{port}/v1beta",
+                api_key="loopback-secret-key",
+                timeout_seconds=5,
+            )
+        assert calls == []
+        assert len(received_headers) == 1
+        assert "x-goog-api-key: loopback-secret-key" in received_headers[0].lower()
+
+    asyncio.run(exercise_loopback())

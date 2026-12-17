@@ -21,8 +21,11 @@ if TYPE_CHECKING:
 DEFAULT_CODEX_MODEL = "gpt-6.1-sol"
 DEFAULT_CODEX_REASONING_EFFORT = "high"
 CODEX_REASONING_EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
-GEMINI_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high")
+GEMINI_25_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high")
+GEMINI_4_REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
+GEMINI_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
 _GEMINI_MODEL_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_GEMINI_4_MODEL_PATTERN = re.compile(r"^gemini-4(?:[.-]|$)", re.IGNORECASE)
 
 
 def normalize_gemini_model(model: str) -> str:
@@ -52,6 +55,31 @@ def validate_gemini_reasoning_effort(reasoning_effort: str) -> str:
     )
 
 
+def is_gemini_4_model(model_id: str) -> bool:
+    """Return True for Gemini 4 model identifiers (which reject thinkingBudget)."""
+    return _GEMINI_4_MODEL_PATTERN.match(model_id) is not None
+
+
+def validate_gemini_model_reasoning_effort(model_id: str, reasoning_effort: str) -> str:
+    """Validate reasoning effort against model-family capabilities."""
+    validated = validate_gemini_reasoning_effort(reasoning_effort)
+    if is_gemini_4_model(model_id):
+        if validated not in GEMINI_4_REASONING_EFFORTS:
+            raise ValueError(
+                f"Gemini 4 model {model_id!r} does not accept thinkingBudget or "
+                "'none'; --llm-reasoning-effort must be one of "
+                + ", ".join(GEMINI_4_REASONING_EFFORTS)
+            )
+        return validated
+    if model_id.lower().startswith("gemini-2.5") and validated == "xhigh":
+        raise ValueError(
+            f"Gemini 2.5 model {model_id!r} --llm-reasoning-effort must be one of "
+            + ", ".join(GEMINI_25_REASONING_EFFORTS)
+            + ", or an integer thinking token budget (-1 or >= 0)"
+        )
+    return validated
+
+
 def gemini_settings(
     model: str | None = None, reasoning_effort: str | None = None
 ) -> tuple[str, str | None]:
@@ -70,7 +98,10 @@ def gemini_settings(
     )
     if raw_effort is None:
         return resolved_model, None
-    return resolved_model, validate_gemini_reasoning_effort(raw_effort)
+    return (
+        resolved_model,
+        validate_gemini_model_reasoning_effort(resolved_model, raw_effort),
+    )
 
 
 def codex_settings(
@@ -175,7 +206,11 @@ def pytest_configure(config: pytest.Config) -> None:
             gemini_service_url(config.getoption("gemini_base_url"))
             raw_model = config.getoption("llm_model")
             env_model = os.environ.get("TRADINGDEV_GEMINI_MODEL")
-            if information_only and raw_model is None and env_model is None:
+            if (
+                information_only
+                and raw_model is None
+                and (env_model is None or not env_model.strip())
+            ):
                 raw_effort = (
                     os.environ.get("TRADINGDEV_GEMINI_REASONING_EFFORT")
                     if effort is None

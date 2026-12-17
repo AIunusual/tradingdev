@@ -423,12 +423,54 @@ def test_gemini_cli_overrides_env_and_accepts_integer_thinking_budgets(
     assert (tmp_path / "reasoning_effort.ran").read_text() == repr(budget)
 
 
+def test_gemini_4_named_levels_including_xhigh_reach_selected_tests(
+    tmp_path: Path,
+) -> None:
+    result = _run_selection(
+        tmp_path,
+        "--llm-provider=gemini",
+        "--llm-model=gemini-4-carbon",
+        "--llm-reasoning-effort=XHIGH",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "model_name.ran").read_text() == "'gemini-4-carbon'"
+    assert (tmp_path / "reasoning_effort.ran").read_text() == "'xhigh'"
+
+
+def test_gemini_information_only_allows_blank_model_env_but_rejects_blank_cli_model(
+    tmp_path: Path,
+) -> None:
+    for blank_env in ("", "   "):
+        listed = _run_selection(
+            tmp_path,
+            "--llm-provider=gemini",
+            "--collect-only",
+            "-q",
+            overrides={"TRADINGDEV_GEMINI_MODEL": blank_env},
+        )
+        assert listed.returncode == 0, listed.stdout + listed.stderr
+        assert not (tmp_path / "offline.ran").exists()
+        assert not (tmp_path / "model.ran").exists()
+
+    for blank_cli in ("", "   "):
+        rejected = _run_selection(
+            tmp_path,
+            "--llm-provider=gemini",
+            "--collect-only",
+            f"--llm-model={blank_cli}",
+        )
+        assert rejected.returncode == pytest.ExitCode.USAGE_ERROR
+        assert "Gemini LLM tests require --llm-model" in rejected.stderr
+
+
 @pytest.mark.parametrize(
     ("options", "overrides"),
     [
         ([], {}),
         (["--llm-model=../traversal"], {}),
         (["--llm-model=gemini-2.5-pro", "--llm-reasoning-effort=xhigh"], {}),
+        (["--llm-model=gemini-4-carbon", "--llm-reasoning-effort=none"], {}),
+        (["--llm-model=gemini-4-carbon", "--llm-reasoning-effort=2048"], {}),
         (["--llm-model=gemini-2.5-pro", "--llm-reasoning-effort=-2"], {}),
         ([], {"TRADINGDEV_GEMINI_MODEL": ""}),
         (
