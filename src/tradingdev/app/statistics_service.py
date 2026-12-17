@@ -14,6 +14,7 @@ import json
 import math
 import os
 import sqlite3
+from collections import Counter
 from contextlib import suppress
 from dataclasses import asdict, dataclass
 from tempfile import NamedTemporaryFile
@@ -29,10 +30,14 @@ from tradingdev.adapters.storage.filesystem import (
 from tradingdev.adapters.storage.sqlite import SQLiteStore, get_sqlite_store
 from tradingdev.app.contracts.statistics import BreakevenSummaryRecord
 from tradingdev.app.trade_history_service import HistoryReadError, TradeHistoryService
+from tradingdev.domain.execution import ManifestError
+from tradingdev.domain.optimization.selection import SearchPopulation
 from tradingdev.domain.performance.sampling import (
     bar_duration_ns,
     daily_observation_unavailable_reason,
 )
+from tradingdev.domain.research_evidence_values import digest
+from tradingdev.domain.research_scope import verify_optimization_selection
 from tradingdev.domain.statistics.breakeven import summarize_breakeven
 from tradingdev.domain.statistics.performance import (
     daily_excess_returns,
@@ -41,9 +46,14 @@ from tradingdev.domain.statistics.performance import (
 from tradingdev.domain.statistics.sharpe import (
     MIN_BOOTSTRAP_OBSERVATIONS,
     IntervalUnavailable,
-    deflated_sharpe_ratio,
+    deflated_sharpe_ratio_with_effective_trials,
     probabilistic_sharpe_ratio,
     sharpe_interval_outcome,
+)
+from tradingdev.domain.statistics.trials import (
+    MAX_TRIAL_COUNT,
+    EffectiveTrialsUnavailable,
+    estimate_effective_trials,
 )
 
 if TYPE_CHECKING:
@@ -53,9 +63,14 @@ if TYPE_CHECKING:
         LoadedHistoryRun,
         LoadedHistoryScope,
     )
+    from tradingdev.domain.execution import ExecutionManifest
+    from tradingdev.domain.performance.artifacts import (
+        OptimizationSelection,
+        PerformanceBundle,
+    )
     from tradingdev.domain.statistics.breakeven import BreakevenSummary
 
-ALGORITHM_VERSION = "statistics-analysis-v1"
+ALGORITHM_VERSION = "statistics-analysis-v2"
 BOOTSTRAP_REPS = 1000
 BOOTSTRAP_SEED = 20261125
 BOOTSTRAP_CONFIDENCE = 0.95
@@ -65,8 +80,17 @@ _LIMITATIONS = (
     "Square-root annualisation does not remove serial dependence or compounding "
     "effects from Sharpe ratios.",
     "PSR uses the iid asymptotic variance; serial correlation can invalidate it.",
-    "DSR additionally assumes independent trials and a verifiable search "
-    "population; correlated trials may under- or over-correct the hurdle.",
+    "DSR uses the average-correlation implied trial count of one verified "
+    "complete grid. Manual searches across runs, unrecorded trials and partial "
+    "searches are not covered, and the iid-return assumption is unchanged.",
+    "The implied trial count measures linear dependence between trial returns, "
+    "not the number of common factors; block-correlated searches can be "
+    "over-corrected and therefore conservative.",
+    "DSR is limited to a Sharpe-maximizing selected training scope. Test "
+    "returns, other training scopes and non-Sharpe selection objectives are "
+    "refused rather than relabelled.",
+    "Repeatedly inspecting a holdout interval and selecting strategies from it "
+    "is a separate selection procedure that this analysis does not record.",
     "Bootstrap intervals are descriptive resamples, not nominal-coverage "
     "guarantees; block-size sensitivity is not measured here.",
     "Missing calendar periods are never filled; inference is refused when "
@@ -166,6 +190,55 @@ _NEXT = {
     "search_evidence_incomplete": (
         "Use a published optimization with complete same-basis trial Sharpes and "
         "a verified raw attempt count."
+    ),
+    "search_population_unverifiable": (
+        "Use a run whose execution manifest and complete optimization grid can be "
+        "verified against its saved scopes; a legacy bundle without that manifest "
+        "cannot fix the search population."
+    ),
+    "search_population_incomplete": (
+        "Use a run whose saved trial scopes match every recorded grid attempt; "
+        "the search population must be complete before its independence can be "
+        "estimated."
+    ),
+    "objective_not_sharpe": (
+        "Analyze a grid whose recorded objective is Sharpe maximization. A "
+        "selection by another metric or direction does not make the expected "
+        "maximum Sharpe the right hurdle."
+    ),
+    "selection_not_max_sharpe": (
+        "Use a grid that selects the highest Sharpe. Minimizing Sharpe is a "
+        "different selection procedure and does not match the expected-maximum "
+        "hurdle."
+    ),
+    "search_population_too_large": (
+        f"Use a search with at most {MAX_TRIAL_COUNT} recorded attempts, or "
+        "analyze a smaller complete grid."
+    ),
+    "search_exceeds_observations": (
+        "Use a longer training period or a smaller grid; more trials than common "
+        "daily observations makes the average correlation overfit."
+    ),
+    "undefined_trial_sharpe": (
+        "Inspect the trial's saved equity series; a zero-dispersion or "
+        "single-observation trial has no Sharpe ratio to place in the search."
+    ),
+    "saved_sharpe_missing": (
+        "The saved trial has no finite sharpe_ratio, so it did not enter the "
+        "selection. Re-publish the optimization or inspect the saved trial "
+        "metrics; the DSR population must match the selection."
+    ),
+    "unaligned_trial_returns": (
+        "Use trials saved on the same observation grid as the selected training "
+        "scope; correlations require aligned return series."
+    ),
+    "constant_trial_returns": (
+        "Inspect the trial's saved returns; a constant series has no defined "
+        "correlation with the other trials."
+    ),
+    "undefined_correlation": (
+        "Inspect the saved trial returns; the correlation matrix has a "
+        "non-finite entry, so independence cannot be estimated."
     ),
     "trial_basis_differs": (
         "Inspect the frozen mode, capital, frequency, annualization, risk-free "
@@ -346,7 +419,7 @@ class StatisticsService:
         )
         payload: dict[str, Any] = {
             "success": True,
-            "schema_version": 2,
+            "schema_version": 3,
             "algorithm_version": ALGORITHM_VERSION,
             "source": source,
             "settings": settings.contract(),
@@ -506,12 +579,14 @@ class StatisticsService:
                 method="normal_iid_psr",
                 config=config,
             )
-            dsr = _outcome(
-                "unavailable",
-                unavailable=returns_problem,
-                method="deflated_sharpe",
-                config=config,
-            )
+            dsr = {
+                "status": "unavailable",
+                "method": "deflated_sharpe",
+                "result": None,
+                "unavailable": returns_problem,
+                "config": config,
+                "population": None,
+            }
             return {
                 "interval": interval,
                 "psr": psr,
@@ -587,14 +662,19 @@ class StatisticsService:
             )
         )
 
-        dsr_problem, dsr_result = self._dsr(loaded, scope, settings, returns, source)
-        dsr = _outcome(
-            "unavailable" if dsr_problem is not None else "available",
-            result=dsr_result,
-            unavailable=dsr_problem,
-            method="deflated_sharpe",
-            config=config,
+        dsr_problem, dsr_result, population = self._dsr(
+            loaded, scope, settings, returns, source_hash, source
         )
+        dsr = {
+            "status": "unavailable" if dsr_problem is not None else "available",
+            "method": "deflated_sharpe",
+            "result": dsr_result,
+            "unavailable": dsr_problem,
+            "config": config,
+            "population": (
+                population.model_dump(mode="json") if population is not None else None
+            ),
+        }
         return {
             "interval": interval,
             "psr": psr,
@@ -608,64 +688,128 @@ class StatisticsService:
         scope: LoadedHistoryScope,
         settings: _Settings,
         returns: pd.Series[float],
+        source_hash: str,
         source: str,
-    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None, SearchPopulation | None]:
+        """Deflate the selected training Sharpe over its verified search.
+
+        The population is fixed by the verified optimization manifest and the
+        complete grid, not by a ranking page or ``top_k``. Every recorded trial
+        must supply a finite Sharpe on the same aligned observation grid before
+        independence is estimated; a missing or uncomparable trial keeps its
+        count and reason in the population and refuses the DSR rather than
+        treating the unknown as zero or one.
+        """
         bundle = loaded.performance
         selected = bundle.selected_train_scope
         if selected is None or scope.scope_id != selected:
-            return (
-                _unavailable("not_selected_training_scope", source),
-                None,
-            )
-        selection = bundle.optimization_selection
-        if selection is None:
-            return _unavailable(
-                "search_evidence_incomplete", source, "no selection record"
-            ), None
-        trial_ids = sorted(
-            key
-            for key, value in bundle.scopes.items()
-            if key.startswith("trial/")
-            and key.endswith("/train")
-            and value.kind == "backtest"
-        )
-        if len(trial_ids) != selection.raw_attempted:
+            return _unavailable("not_selected_training_scope", source), None, None
+        manifest = loaded.manifest
+        if manifest is None or manifest.optimization is None:
             return (
                 _unavailable(
-                    "search_evidence_incomplete",
+                    "search_population_unverifiable",
                     source,
-                    f"{len(trial_ids)} trial scopes for "
-                    f"{selection.raw_attempted} attempts",
+                    "no verified optimization manifest",
                 ),
                 None,
+                None,
             )
+        try:
+            selection = verify_optimization_selection(manifest, bundle)
+        except (ManifestError, ValueError) as exc:
+            return (
+                _unavailable("search_evidence_incomplete", source, str(exc)),
+                None,
+                None,
+            )
+        if selection is None:
+            return (
+                _unavailable(
+                    "search_evidence_incomplete", source, "no selection record"
+                ),
+                None,
+                None,
+            )
+        trial_ids = sorted(
+            (
+                key
+                for key, value in bundle.scopes.items()
+                if key.startswith("trial/")
+                and key.endswith("/train")
+                and value.kind == "backtest"
+            ),
+            key=_trial_position,
+        )
+        refusal: tuple[str, str] | None = None
+        if selection.objective != "sharpe_ratio":
+            refusal = ("objective_not_sharpe", selection.objective)
+        elif selection.direction != "maximize":
+            refusal = (
+                "selection_not_max_sharpe",
+                f"{selection.objective} ({selection.direction})",
+            )
+        elif selection.raw_attempted > MAX_TRIAL_COUNT:
+            refusal = (
+                "search_population_too_large",
+                f"{selection.raw_attempted} attempts exceed {MAX_TRIAL_COUNT}",
+            )
+        if refusal is not None:
+            population = _search_population(
+                manifest,
+                selection,
+                bundle,
+                source_hash,
+                trial_ids,
+                available=None,
+                comparable=None,
+                excluded={"not_evaluated": len(trial_ids)},
+            )
+            return _unavailable(refusal[0], source, refusal[1]), None, population
         assert settings.periods_per_year is not None
         assert settings.risk_free_rate is not None
         trial_sharpes: list[float] = []
+        trial_returns: list[pd.Series[float]] = []
+        excluded: Counter[str] = Counter()
+        first_problem: tuple[str, str] | None = None
+        available = 0
         for trial_id in trial_ids:
             try:
                 trial = self._history.select_scope(loaded, trial_id)
             except HistoryReadError as exc:
-                return _unavailable(
+                excluded["unreadable_trial"] += 1
+                first_problem = first_problem or (
                     "search_evidence_incomplete",
-                    source,
                     f"{trial_id}: {exc.code}: {exc}",
-                ), None
+                )
+                continue
+            saved = trial.performance.values.get(selection.objective)
+            if saved is None or isinstance(saved, bool):
+                # A null saved objective never entered the selection. Its
+                # equity may still yield a finite Sharpe, but including that
+                # recomputation would make the DSR population disagree with
+                # the selection it is supposed to deflate.
+                excluded["saved_sharpe_missing"] += 1
+                first_problem = first_problem or ("saved_sharpe_missing", trial_id)
+                continue
+            available += 1
             if _read_settings(trial) != settings:
-                return _unavailable("trial_basis_differs", source, trial_id), None
+                excluded["settings_differ"] += 1
+                first_problem = first_problem or ("trial_basis_differs", trial_id)
+                continue
             observations = trial.observations
             if observations.timestamps is None or not observations.timestamps:
-                return (
-                    _unavailable(
-                        "timestamps_unavailable",
-                        source,
-                        f"{trial_id} has no timestamps",
-                    ),
-                    None,
+                excluded["timestamps_unavailable"] += 1
+                first_problem = first_problem or (
+                    "timestamps_unavailable",
+                    f"{trial_id} has no timestamps",
                 )
+                continue
             trial_gap = _gap_reason(observations.timestamps, settings.frequency)
             if trial_gap is not None:
-                return _unavailable(trial_gap, source), None
+                excluded[trial_gap] += 1
+                first_problem = first_problem or (trial_gap, trial_id)
+                continue
             try:
                 summary = summarize_performance(
                     _equity_values(trial),
@@ -677,46 +821,104 @@ class StatisticsService:
                     risk_free_rate=settings.risk_free_rate,
                 )
             except ValueError as exc:
-                return _unavailable(
-                    "trial_basis_differs", source, f"{trial_id}: {exc}"
-                ), None
-            if summary.sharpe_ratio is None or not math.isfinite(summary.sharpe_ratio):
-                return (
-                    _unavailable(
-                        "search_evidence_incomplete",
-                        source,
-                        f"{trial_id} has no Sharpe",
-                    ),
-                    None,
+                excluded["invalid_equity"] += 1
+                first_problem = first_problem or (
+                    "invalid_equity",
+                    f"{trial_id}: {exc}",
                 )
+                continue
+            if summary.sharpe_ratio is None or not math.isfinite(summary.sharpe_ratio):
+                excluded["undefined_trial_sharpe"] += 1
+                first_problem = first_problem or ("undefined_trial_sharpe", trial_id)
+                continue
+            trial_returns_series, problem = _daily_returns(trial, settings, trial_id)
+            if problem is not None:
+                reason = str(problem["reason"])
+                excluded[reason] += 1
+                first_problem = first_problem or (
+                    reason,
+                    f"{trial_id}: {problem.get('detail')}",
+                )
+                continue
+            if not trial_returns_series.index.equals(returns.index):
+                excluded["unaligned_trial_returns"] += 1
+                first_problem = first_problem or ("unaligned_trial_returns", trial_id)
+                continue
             trial_sharpes.append(summary.sharpe_ratio)
+            trial_returns.append(trial_returns_series)
+        population = _search_population(
+            manifest,
+            selection,
+            bundle,
+            source_hash,
+            trial_ids,
+            available=available,
+            comparable=len(trial_returns),
+            excluded={key: excluded[key] for key in sorted(excluded)},
+        )
+        if first_problem is not None:
+            return (
+                _unavailable(first_problem[0], source, first_problem[1]),
+                None,
+                population,
+            )
         try:
-            result = deflated_sharpe_ratio(
+            estimate = estimate_effective_trials(
+                trial_returns, raw_attempted=selection.raw_attempted
+            )
+        except ValueError as exc:
+            return _unavailable("inference_error", source, str(exc)), None, population
+        if isinstance(estimate, EffectiveTrialsUnavailable):
+            return (
+                _unavailable(
+                    _estimate_reason(estimate.reason), source, estimate.detail
+                ),
+                None,
+                population,
+            )
+        try:
+            result = deflated_sharpe_ratio_with_effective_trials(
                 returns,
                 trial_sharpes,
                 periods_per_year=settings.periods_per_year,
-                n_trials=selection.raw_attempted,
+                raw_attempted=selection.raw_attempted,
+                effective_trials=estimate.effective_trials,
             )
         except ValueError as exc:
-            return _unavailable("inference_error", source, str(exc)), None
+            return _unavailable("inference_error", source, str(exc)), None, population
         if result is None:
-            return _unavailable("undefined_statistic", source), None
+            return _unavailable("undefined_statistic", source), None, population
         hurdle = _finite_or_none(result.hurdle_annualised)
         unavailable = {}
         if hurdle is None:
             unavailable["hurdle_annualised"] = "annualised_hurdle_overflow"
         if result.trial_sharpe_std_annualised is None:
             unavailable["trial_sharpe_std_annualised"] = "insufficient_trials"
-        return None, {
-            "dsr": result.dsr,
-            "psr_vs_zero": result.psr_vs_zero,
-            "hurdle_annualised": hurdle,
-            "n_trials": result.n_trials,
-            "trial_sharpe_std_annualised": result.trial_sharpe_std_annualised,
-            "trial_scope_count": len(trial_ids),
-            "search_population": "selected_training_scope",
-            "unavailable": unavailable,
-        }
+        if estimate.average_correlation is None:
+            unavailable["average_correlation"] = "insufficient_trials"
+        return (
+            None,
+            {
+                "dsr": result.dsr,
+                "psr_vs_zero": result.psr_vs_zero,
+                "hurdle_annualised": hurdle,
+                "raw_attempted": result.raw_attempted,
+                "available_trials": available,
+                "comparable_trials": estimate.comparable_trials,
+                "effective_trials": result.effective_trials,
+                "average_correlation": estimate.average_correlation,
+                "trial_sharpe_std_annualised": result.trial_sharpe_std_annualised,
+                "method": estimate.method,
+                "method_version": estimate.method_version,
+                "assumptions": list(estimate.assumptions),
+                "search_population": "single_complete_grid",
+                "selected_train_scope": selection.selected_train_scope,
+                "objective": selection.objective,
+                "coverage": "single_complete_grid_only",
+                "unavailable": unavailable,
+            },
+            population,
+        )
 
     def _publish_artifact(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Publish a content-addressed, immutable Markdown analysis artifact."""
@@ -878,6 +1080,72 @@ def _gap_reason(timestamps: list[str], frequency: str) -> str | None:
     parsed = parsed.as_unit("ns")
     deltas = parsed[1:].astype("int64") - parsed[:-1].astype("int64")
     return None if bool((deltas == duration).all()) else "observation_gap_unsupported"
+
+
+def _trial_position(scope_id: str) -> int:
+    """Grid position for a ``trial/<index>/train`` scope id."""
+    return int(scope_id.split("/")[1])
+
+
+def _estimate_reason(reason: str) -> str:
+    """Map a pure-estimator refusal to the analysis reason vocabulary."""
+    return {
+        "incomplete_population": "search_population_incomplete",
+        "insufficient_observations": "insufficient_observations",
+        "search_population_too_large": "search_population_too_large",
+        "search_exceeds_observations": "search_exceeds_observations",
+        "unaligned_series": "unaligned_trial_returns",
+        "constant_returns": "constant_trial_returns",
+        "undefined_correlation": "undefined_correlation",
+    }.get(reason, "search_population_incomplete")
+
+
+def _search_population(
+    manifest: ExecutionManifest,
+    selection: OptimizationSelection,
+    bundle: PerformanceBundle,
+    source_hash: str,
+    trial_ids: list[str],
+    *,
+    available: int | None,
+    comparable: int | None,
+    excluded: dict[str, int],
+) -> SearchPopulation:
+    """Bind the verified grid, selected scope and trial coverage into one record."""
+    search = manifest.optimization
+    assert search is not None
+    grid = digest(
+        {
+            "param_ranges": search.param_ranges,
+            "objective": search.optimization_metric,
+            "direction": search.direction,
+            "selected_train_scope": selection.selected_train_scope,
+            "planned": selection.planned,
+            "raw_attempted": selection.raw_attempted,
+            "completed": selection.completed,
+        }
+    )
+    return SearchPopulation(
+        run_id=bundle.run_id,
+        manifest_hash=manifest.manifest_hash,
+        source_hash=source_hash,
+        selected_train_scope=selection.selected_train_scope,
+        objective=selection.objective,
+        direction=selection.direction,
+        planned=selection.planned,
+        raw_attempted=selection.raw_attempted,
+        completed=selection.completed,
+        objective_available=selection.objective_available,
+        objective_unavailable=selection.objective_unavailable,
+        trial_scopes=len(trial_ids),
+        available_trials=available,
+        comparable_trials=comparable,
+        excluded_trials=excluded,
+        parameter_axes={
+            name: len(levels) for name, levels in search.param_ranges.items()
+        },
+        grid_digest=grid,
+    )
 
 
 def _source_hash(loaded: LoadedHistoryRun, scope: LoadedHistoryScope) -> str:

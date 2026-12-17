@@ -30,6 +30,7 @@ def test_saved_statistics_consumers_receive_their_original_sources() -> None:
     contract = "docs/statistics_analysis.md"
     implementation = {
         "src/tradingdev/domain/statistics/sharpe.py",
+        "src/tradingdev/domain/statistics/trials.py",
         "src/tradingdev/domain/statistics/breakeven.py",
         "src/tradingdev/domain/statistics/performance.py",
         "src/tradingdev/domain/performance/sampling.py",
@@ -90,6 +91,7 @@ def test_shared_entry_receives_saved_contracts_only_in_the_feature_tree(
     for path in (
         "src/tradingdev/domain/statistics/periods.py",
         "src/tradingdev/domain/statistics/sharpe.py",
+        "src/tradingdev/domain/statistics/trials.py",
         "src/tradingdev/domain/performance/sampling.py",
     ):
         _write(tmp_path, path, "# Standalone math.\n")

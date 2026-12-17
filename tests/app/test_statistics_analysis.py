@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from tradingdev.adapters.storage.execution_manifests import ExecutionManifestSto
 from tradingdev.adapters.storage.filesystem import WorkspacePaths
 from tradingdev.adapters.storage.performance import PerformanceStore
 from tradingdev.adapters.storage.sqlite import SQLiteStore
+from tradingdev.app import statistics_service
 from tradingdev.app.contracts.statistics import (
     BreakevenSummaryRecord,
     DSRRecord,
@@ -24,8 +26,10 @@ from tradingdev.app.contracts.statistics import (
     StatisticsAnalysisResponse,
     StatisticsQueryError,
 )
+from tradingdev.app.ranking_service import RankingService
+from tradingdev.app.selection_evidence import PublishedSelectionEvidence
 from tradingdev.app.statistics_service import ALGORITHM_VERSION, StatisticsService
-from tradingdev.app.trade_history_service import TradeHistoryService
+from tradingdev.app.trade_history_service import HistoryReadError, TradeHistoryService
 from tradingdev.domain.execution import ExecutionManifest, OptimizationSpec
 from tradingdev.domain.performance.artifacts import (
     FoldStats,
@@ -34,7 +38,11 @@ from tradingdev.domain.performance.artifacts import (
     ScopeObservations,
     build_artifacts,
 )
-from tradingdev.domain.statistics.sharpe import deflated_sharpe_ratio
+from tradingdev.domain.research_scope import optimization_backtest
+from tradingdev.domain.statistics.sharpe import (
+    deflated_sharpe_ratio_with_effective_trials,
+)
+from tradingdev.domain.statistics.trials import MAX_TRIAL_COUNT
 from tradingdev.domain.strategies.execution import StrategyExecution
 
 FIRST = pd.Timestamp("2024-01-01", tz="UTC")
@@ -104,8 +112,15 @@ def _publish(
     trial_count: int = 3,
     trial_parameters: dict[str, dict[str, int]] | None = None,
     trial_settings: dict[str, dict[str, Any]] | None = None,
+    trial_values: dict[str, dict[str, Any]] | None = None,
+    trial_equity: dict[str, list[float | None]] | None = None,
+    objective: str = "sharpe_ratio",
+    direction: str | None = None,
+    selection_record: bool = True,
+    with_manifest: bool = True,
     summary: bool = False,
     trial_skip_days: dict[str, int] | None = None,
+    trial_start_days: dict[str, int] | None = None,
     trial_missing_timestamps: set[str] | None = None,
 ) -> None:
     equity = _equity(30) if equity is None else equity
@@ -127,42 +142,67 @@ def _publish(
     }
     if summary:
         config["validation"] = {"mode": "automatic"}
-    search = (
-        OptimizationSpec.model_validate(
-            {
-                "param_ranges": {"fast": list(range(10, 10 + trial_count))},
-                "optimization_metric": "sharpe_ratio",
-                "train_start": "2024-01-01",
-                "train_end": "2024-02-01",
-                "test_start": "2024-02-02",
-                "test_end": "2024-03-01",
-            }
+    search_spec: dict[str, Any] = {
+        "param_ranges": {"fast": list(range(10, 10 + trial_count))},
+        "optimization_metric": objective,
+        "train_start": "2024-01-01",
+        "train_end": "2024-02-01",
+        "test_start": "2024-02-02",
+        "test_end": "2024-03-01",
+    }
+    if direction is not None:
+        search_spec["direction"] = direction
+    search = OptimizationSpec.model_validate(search_spec) if optimization else None
+    strategy = StrategyExecution(
+        kind="generated", program=GENERATED_PROGRAM, constructor_kwargs={"fast": 12}
+    )
+    if search is not None and search.direction == "minimize":
+        # The creation API refuses a non-catalog direction, but a saved
+        # manifest can still carry one. Build that historical shape directly so
+        # the analysis refuses it instead of mislabelling the selection.
+        base = ExecutionManifest.create(
+            kind="optimization",
+            config=config,
+            strategy_execution=strategy,
+            optimization=search.model_copy(update={"direction": "maximize"}),
         )
-        if optimization
-        else None
-    )
-    manifest = ExecutionManifest.create(
-        kind="optimization"
-        if optimization
-        else "walk_forward"
-        if summary
-        else "backtest",
-        config=config,
-        strategy_execution=StrategyExecution(
-            kind="generated", program=GENERATED_PROGRAM, constructor_kwargs={"fast": 12}
-        ),
-        optimization=search,
-    )
+        payload = {
+            "schema_version": 5,
+            "kind": base.kind,
+            "config": base.config_copy(),
+            "strategy_execution": base.strategy_execution.model_dump(mode="python"),
+            "optimization": search.model_dump(mode="python"),
+        }
+        manifest = ExecutionManifest(
+            schema_version=5,
+            kind=base.kind,
+            config=base.config_copy(),
+            strategy_execution=base.strategy_execution,
+            optimization=search,
+            manifest_hash=ExecutionManifest._digest(payload),
+        )
+    else:
+        manifest = ExecutionManifest.create(
+            kind="optimization"
+            if optimization
+            else "walk_forward"
+            if summary
+            else "backtest",
+            config=config,
+            strategy_execution=strategy,
+            optimization=search,
+        )
     store.create_run(
         run_id=run_id,
         job_id=run_id,
         strategy_id="fixture",
         artifact_dir=workspace.runs / run_id,
         metrics={"total_pnl": 30.0},
-        manifest_hash=manifest.manifest_hash,
+        manifest_hash=manifest.manifest_hash if with_manifest else None,
         dataset_id="snapshot-fingerprint",
     )
-    ExecutionManifestStore(workspace).publish(run_id, manifest)
+    if with_manifest:
+        ExecutionManifestStore(workspace).publish(run_id, manifest)
     frozen = _settings(capital=None if mode == "volume" else 1000.0)
     if settings is not None:
         frozen = settings
@@ -180,8 +220,17 @@ def _publish(
         if optimization
         else ["full"]
     )
+    contexts: dict[str, dict[str, Any]] = {}
+    if optimization:
+        for split in ("train", "test"):
+            resolved = optimization_backtest(manifest, split)
+            contexts[split] = {
+                **resolved.model_dump(mode="json"),
+                "random_seed": manifest.config.get("random_seed"),
+            }
     scopes: dict[str, PerformanceScope] = {}
     raw: dict[str, ScopeObservations] = {}
+    objective_values: dict[str, Any] = {}
     for name in names:
         slope = 2.0 if name == "trial/1/train" else 1.0
         scalars = _equity(len(equity), mode=mode, slope=slope)
@@ -191,9 +240,18 @@ def _publish(
             if skip_day is not None
             else timestamps
         )
+        shift = (trial_start_days or {}).get(name)
+        if shift:
+            scope_timestamps = [
+                (pd.Timestamp(value) + pd.Timedelta(days=shift)).isoformat()
+                for value in scope_timestamps
+            ]
+        scope_equity = (trial_equity or {}).get(name)
+        if scope_equity is None:
+            scope_equity = equity if name == names[0] else scalars
         value = ScopeObservations(
             init_cash=observations.init_cash,
-            equity_curve=equity if name == names[0] else scalars,
+            equity_curve=scope_equity,
             returns=None,
             timestamps=None
             if name in (trial_missing_timestamps or set())
@@ -205,15 +263,27 @@ def _publish(
         fast = 12
         if optimization:
             fast = 10 + (selected_index if trial_index is None else trial_index)
+        is_selected = trial_index is None or trial_index == selected_index
+        if direction == "minimize":
+            best = 1.0 if is_selected else 2.0
+        else:
+            best = 2.0 if is_selected else 1.0
+        values: dict[str, Any] = {"total_pnl": 30.0, "sharpe_ratio": best}
+        values[objective] = best
+        if trial_values and name in trial_values:
+            values = dict(trial_values[name])
+        objective_values[name] = values.get(objective)
         scopes[name] = PerformanceScope.model_validate(
             {
                 "mode": mode,
-                "values": {"total_pnl": 30.0, "sharpe_ratio": 2.0},
+                "values": values,
                 "parameters": (trial_parameters or {}).get(name, {"fast": fast}),
                 "split": "train" if name.startswith("trial") else "test",
                 "trial_index": trial_index,
                 "metadata": {
-                    "execution_context": config["backtest"],
+                    "execution_context": contexts["test" if name == "test" else "train"]
+                    if optimization
+                    else config["backtest"],
                     "settings": (trial_settings or {}).get(name, frozen),
                 },
             }
@@ -231,24 +301,29 @@ def _publish(
                 "metadata": {},
             }
         )
+    available = sum(
+        1
+        for name in names
+        if name.startswith("trial/") and objective_values.get(name) is not None
+    )
     selection = (
         OptimizationSelection(
             selected_train_scope=selected_train,
-            objective="sharpe_ratio",
-            direction="maximize",
+            objective=objective,
+            direction=search.direction if search is not None else "maximize",
             planned=trial_count,
             raw_attempted=trial_count,
             completed=trial_count,
-            objective_available=trial_count,
-            objective_unavailable=0,
+            objective_available=available,
+            objective_unavailable=trial_count - available,
         )
-        if optimization
+        if optimization and selection_record
         else None
     )
     default = "test_summary" if summary else "test" if optimization else "full"
     artifacts = build_artifacts(
         run_id,
-        manifest.manifest_hash,
+        manifest.manifest_hash if with_manifest else None,
         default,
         scopes,
         raw,
@@ -585,13 +660,31 @@ def test_dsr_only_for_verified_selected_training_scope(
     assert selected.inference.dsr.status == "available"
     dsr = _dsr(selected)
     assert dsr is not None
-    assert dsr.n_trials == 3
-    assert dsr.trial_scope_count == 3
-    assert dsr.search_population == "selected_training_scope"
+    assert dsr.raw_attempted == 3
+    assert dsr.available_trials == 3
+    assert dsr.comparable_trials == 3
+    assert 1.0 <= dsr.effective_trials <= 3.0
+    # The fixture's trial curves are nearly identical, so the implied count
+    # must collapse well below the three recorded attempts. A service that
+    # passed the raw count to the hurdle would report 3.0 here.
+    assert dsr.effective_trials < 2.0
+    assert dsr.average_correlation is not None
+    assert dsr.method == "average_correlation"
+    assert dsr.method_version == "blp-2014-a3-v1"
+    assert any("Pearson" in line for line in dsr.assumptions)
+    assert dsr.search_population == "single_complete_grid"
+    assert dsr.coverage == "single_complete_grid_only"
+    population = selected.inference.dsr.population
+    assert population is not None
+    assert population.raw_attempted == 3
+    assert population.excluded_trials == {}
+    assert population.parameter_axes == {"fast": 3}
+    assert len(population.grid_digest) == 64
     test = StatisticsAnalysisResponse.model_validate(service.analyze("run", "test"))
     assert test.inference.dsr.status == "unavailable"
     assert test.inference.dsr.unavailable is not None
     assert test.inference.dsr.unavailable.reason == "not_selected_training_scope"
+    assert test.inference.dsr.population is None
 
 
 def test_overflowing_dsr_hurdle_preserves_probabilities_and_artifact(
@@ -602,12 +695,16 @@ def test_overflowing_dsr_hurdle_preserves_probabilities_and_artifact(
     workspace, store, _ = storage
     _publish(workspace, store, optimization=True, trial_count=4)
     # Exercise the documented domain return at the saved-analysis boundary.
-    edge = deflated_sharpe_ratio(
-        [0.01, -0.02, 0.03, -0.01], [1.5e308, -1.5e308] * 2, periods_per_year=365
+    edge = deflated_sharpe_ratio_with_effective_trials(
+        [0.01, -0.02, 0.03, -0.01],
+        [1.5e308, -1.5e308] * 2,
+        periods_per_year=365,
+        raw_attempted=4,
+        effective_trials=4.0,
     )
     assert edge is not None and math.isinf(edge.hurdle_annualised)
     monkeypatch.setattr(
-        "tradingdev.app.statistics_service.deflated_sharpe_ratio",
+        "tradingdev.app.statistics_service.deflated_sharpe_ratio_with_effective_trials",
         lambda *args, **kwargs: edge,
     )
     scope = "trial/1/train"
@@ -643,21 +740,22 @@ def test_overflowing_dsr_hurdle_preserves_probabilities_and_artifact(
 
 
 @pytest.mark.parametrize(
-    ("field", "value"),
+    ("field", "value", "reason"),
     [
-        ("return_std_ddof", True),
-        ("return_std_ddof", 1.0),
-        ("risk_free_rate", False),
-        ("periods_per_year", True),
+        ("return_std_ddof", True, "trial_basis_differs"),
+        ("return_std_ddof", 1.0, "trial_basis_differs"),
+        ("risk_free_rate", False, "search_evidence_incomplete"),
+        ("periods_per_year", True, "search_evidence_incomplete"),
     ],
 )
 def test_dsr_uses_the_validated_settings_of_every_trial(
     storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
     field: str,
     value: float | bool,
+    reason: str,
 ) -> None:
     workspace, store, service = storage
-    basis = _settings(periods_per_year=1.0)
+    basis = _settings()
     trial = "trial/0/train"
     _publish(
         workspace,
@@ -671,8 +769,11 @@ def test_dsr_uses_the_validated_settings_of_every_trial(
     )
     assert result.inference.psr.status == "available"
     problem = result.inference.dsr.unavailable
-    assert problem is not None and problem.reason == "trial_basis_differs"
-    assert problem.detail == trial
+    assert problem is not None and problem.reason == reason
+    if reason == "trial_basis_differs":
+        assert problem.detail == trial
+    else:
+        assert problem.detail is not None and "manifest" in problem.detail
 
 
 def test_single_trial_identifies_why_sharpe_dispersion_is_absent(
@@ -712,8 +813,8 @@ def test_unverifiable_unselected_trial_only_blocks_dsr(
     dsr = result.inference.dsr
     assert dsr.result is None and dsr.unavailable is not None
     assert dsr.unavailable.reason == "search_evidence_incomplete"
-    assert dsr.unavailable.detail is not None and trial in dsr.unavailable.detail
-    assert "parameters_unavailable" in dsr.unavailable.detail
+    assert dsr.unavailable.detail is not None
+    assert "fixed grid position" in dsr.unavailable.detail
     assert "trial" in dsr.unavailable.next_step
 
     error = StatisticsQueryError.model_validate(service.analyze("run", trial))
@@ -832,6 +933,29 @@ def test_dsr_is_unavailable_when_a_non_selected_trial_has_a_gap(
     assert outcome.status == "unavailable"
     assert outcome.unavailable is not None
     assert outcome.unavailable.reason == "observation_gap_unsupported"
+
+
+def test_shifted_trial_grid_is_not_compressed_into_the_selected_period(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+) -> None:
+    workspace, store, service = storage
+    _publish(
+        workspace,
+        store,
+        optimization=True,
+        trial_start_days={"trial/0/train": 1},
+    )
+    response = StatisticsAnalysisResponse.model_validate(
+        service.analyze("run", "trial/1/train")
+    )
+    outcome = response.inference.dsr
+    assert outcome.status == "unavailable"
+    assert outcome.unavailable is not None
+    assert outcome.unavailable.reason == "unaligned_trial_returns"
+    population = outcome.population
+    assert population is not None
+    assert population.comparable_trials == 2
+    assert population.excluded_trials == {"unaligned_trial_returns": 1}
 
 
 @pytest.mark.parametrize("change", ["trial_observation", "fold_metadata"])
@@ -957,3 +1081,490 @@ def test_tampered_published_artifact_is_rejected(
     assert error.success is False
     assert error.code == "statistics_artifact_failed"
     assert path.read_bytes() == changed
+
+
+def test_population_and_dsr_do_not_depend_on_ranking_or_paging(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+) -> None:
+    workspace, store, service = storage
+    _publish(workspace, store, optimization=True)
+    first = StatisticsAnalysisResponse.model_validate(
+        service.analyze("run", "trial/1/train")
+    )
+    _, digest = PerformanceStore(workspace, store).load_with_hash("run")
+    ranking = RankingService(workspace=workspace, store=store)
+    evidence = PublishedSelectionEvidence(workspace, store)
+    for top_k in (1, 2, 100):
+        ranked = ranking.rank_run_scopes(
+            "run.sharpe_ratio", [("run", "test")], top_k=top_k
+        )
+        assert ranked["ranked_total"] == 1
+        assert (
+            ranked["ranked"][0]["selection_evidence"]["summary"]["raw_attempted"] == 3
+        )
+        for offset in (0, 1, 2):
+            page = evidence.page("run", digest, offset=offset, limit=1)
+            assert page.trials.total == 3
+
+    second = StatisticsAnalysisResponse.model_validate(
+        service.analyze("run", "trial/1/train")
+    )
+    assert second.inference.dsr == first.inference.dsr
+    assert second.source.source_hash == first.source.source_hash
+
+
+def test_tampered_trial_observations_fail_the_analysis(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+) -> None:
+    workspace, store, service = storage
+    _publish(workspace, store, optimization=True)
+    path = workspace.runs / "run" / "observations.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["scopes"]["trial/0/train"]["equity_curve"][0] = 999.0
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    error = StatisticsQueryError.model_validate(service.analyze("run", "trial/1/train"))
+
+    assert error.success is False
+    assert error.code == "performance_artifact_invalid"
+
+
+def test_single_trial_population_has_no_correlation(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+) -> None:
+    workspace, store, service = storage
+    _publish(workspace, store, optimization=True, trial_count=1)
+    response = StatisticsAnalysisResponse.model_validate(
+        service.analyze("run", "trial/0/train")
+    )
+
+    dsr = _dsr(response)
+    assert dsr is not None
+    assert dsr.raw_attempted == dsr.available_trials == dsr.comparable_trials == 1
+    assert dsr.effective_trials == 1.0
+    assert dsr.average_correlation is None
+    assert dsr.unavailable["average_correlation"] == "insufficient_trials"
+    assert response.metric_guidance["insufficient_trials"].reason == (
+        "insufficient_trials"
+    )
+
+
+def test_constant_trial_equity_keeps_its_exclusion_reason(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+) -> None:
+    workspace, store, service = storage
+    timestamps = _timestamps(30)
+    _publish(
+        workspace,
+        store,
+        optimization=True,
+        trial_equity={"trial/0/train": [1000.0] * len(timestamps)},
+    )
+    response = StatisticsAnalysisResponse.model_validate(
+        service.analyze("run", "trial/1/train")
+    )
+
+    outcome = response.inference.dsr
+    assert outcome.status == "unavailable"
+    assert outcome.unavailable is not None
+    assert outcome.unavailable.reason == "undefined_trial_sharpe"
+    population = outcome.population
+    assert population is not None
+    assert population.available_trials == 3
+    assert population.comparable_trials == 2
+    assert population.excluded_trials == {"undefined_trial_sharpe": 1}
+    assert population.objective_available == 3
+
+
+def test_missing_saved_sharpe_is_refused_with_finite_equity(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+) -> None:
+    workspace, store, service = storage
+    _publish(
+        workspace,
+        store,
+        optimization=True,
+        trial_values={"trial/0/train": {"total_pnl": 30.0, "sharpe_ratio": None}},
+    )
+    response = StatisticsAnalysisResponse.model_validate(
+        service.analyze("run", "trial/1/train")
+    )
+
+    outcome = response.inference.dsr
+    assert outcome.unavailable is not None
+    # The equity yields a finite Sharpe, but the saved objective is null. The
+    # trial never entered the selection, so it must not enter the DSR either.
+    assert outcome.unavailable.reason == "saved_sharpe_missing"
+    assert outcome.unavailable.detail == "trial/0/train"
+    population = outcome.population
+    assert population is not None
+    assert population.objective_available == 2
+    assert population.objective_unavailable == 1
+    assert population.available_trials == 2
+    assert population.comparable_trials == 2
+    assert population.excluded_trials == {"saved_sharpe_missing": 1}
+
+
+def test_incomplete_search_objective_is_refused(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+) -> None:
+    workspace, store, service = storage
+    _publish(
+        workspace,
+        store,
+        optimization=True,
+        trial_values={"trial/0/train": {"total_pnl": 30.0}},
+    )
+    response = StatisticsAnalysisResponse.model_validate(
+        service.analyze("run", "trial/1/train")
+    )
+
+    outcome = response.inference.dsr
+    assert outcome.status == "unavailable"
+    assert outcome.unavailable is not None
+    assert outcome.unavailable.reason == "search_evidence_incomplete"
+    assert outcome.unavailable.detail is not None
+    assert "objective" in outcome.unavailable.detail.lower()
+
+
+def test_non_sharpe_objective_is_refused_with_the_population(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+) -> None:
+    workspace, store, service = storage
+    _publish(workspace, store, optimization=True, objective="total_pnl")
+    response = StatisticsAnalysisResponse.model_validate(
+        service.analyze("run", "trial/1/train")
+    )
+
+    outcome = response.inference.dsr
+    assert outcome.status == "unavailable"
+    assert outcome.unavailable is not None
+    assert outcome.unavailable.reason == "objective_not_sharpe"
+    population = outcome.population
+    assert population is not None
+    assert population.objective == "total_pnl"
+    assert population.available_trials is None
+    assert population.comparable_trials is None
+    assert population.excluded_trials == {"not_evaluated": 3}
+
+
+def test_sharpe_minimization_is_not_the_dsr_selection(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+) -> None:
+    workspace, store, service = storage
+    _publish(workspace, store, optimization=True, direction="minimize")
+    response = StatisticsAnalysisResponse.model_validate(
+        service.analyze("run", "trial/1/train")
+    )
+
+    outcome = response.inference.dsr
+    assert outcome.status == "unavailable"
+    assert outcome.unavailable is not None
+    assert outcome.unavailable.reason == "selection_not_max_sharpe"
+    population = outcome.population
+    assert population is not None
+    assert population.direction == "minimize"
+    assert population.available_trials is None
+    assert population.comparable_trials is None
+    assert population.excluded_trials == {"not_evaluated": 3}
+
+
+def test_other_training_scope_is_refused(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+) -> None:
+    workspace, store, service = storage
+    _publish(workspace, store, optimization=True)
+    response = StatisticsAnalysisResponse.model_validate(
+        service.analyze("run", "trial/0/train")
+    )
+
+    outcome = response.inference.dsr
+    assert outcome.status == "unavailable"
+    assert outcome.unavailable is not None
+    assert outcome.unavailable.reason == "not_selected_training_scope"
+    assert outcome.population is None
+
+
+def test_unverifiable_manifest_refuses_the_population(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+) -> None:
+    workspace, store, service = storage
+    _publish(workspace, store, optimization=True, with_manifest=False)
+    response = StatisticsAnalysisResponse.model_validate(
+        service.analyze("run", "trial/1/train")
+    )
+
+    outcome = response.inference.dsr
+    assert outcome.status == "unavailable"
+    assert outcome.unavailable is not None
+    assert outcome.unavailable.reason == "search_population_unverifiable"
+    assert outcome.population is None
+
+
+def test_population_states_its_single_grid_coverage(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+) -> None:
+    workspace, store, service = storage
+    _publish(workspace, store, optimization=True)
+    response = StatisticsAnalysisResponse.model_validate(
+        service.analyze("run", "trial/1/train")
+    )
+
+    dsr = _dsr(response)
+    assert dsr is not None
+    assert dsr.coverage == "single_complete_grid_only"
+    assert dsr.search_population == "single_complete_grid"
+    assert dsr.selected_train_scope == "trial/1/train"
+    assert dsr.objective == "sharpe_ratio"
+    assert any("across runs" in line for line in response.limitations)
+
+
+def test_grid_digest_binds_the_recorded_axes(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+) -> None:
+    workspace, store, service = storage
+    _publish(workspace, store, run_id="three", optimization=True, trial_count=3)
+    _publish(workspace, store, run_id="four", optimization=True, trial_count=4)
+
+    first = StatisticsAnalysisResponse.model_validate(
+        service.analyze("three", "trial/1/train")
+    ).inference.dsr.population
+    second = StatisticsAnalysisResponse.model_validate(
+        service.analyze("four", "trial/1/train")
+    ).inference.dsr.population
+
+    assert first is not None and second is not None
+    assert first.parameter_axes == {"fast": 3}
+    assert second.parameter_axes == {"fast": 4}
+    assert first.grid_digest != second.grid_digest
+
+
+def test_analysis_leaves_saved_trial_evidence_intact(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+) -> None:
+    workspace, store, service = storage
+    _publish(workspace, store, optimization=True)
+    paths = [
+        workspace.runs / "run" / "performance.json",
+        workspace.runs / "run" / "observations.json",
+    ]
+    before = [path.read_bytes() for path in paths]
+
+    service.analyze("run", "trial/1/train", save_artifact=True)
+
+    assert [path.read_bytes() for path in paths] == before
+
+
+def test_search_population_over_the_trial_bound_is_refused(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+) -> None:
+    workspace, store, service = storage
+    count = MAX_TRIAL_COUNT + 1
+    _publish(workspace, store, optimization=True, trial_count=count)
+    response = StatisticsAnalysisResponse.model_validate(
+        service.analyze("run", "trial/1/train")
+    )
+
+    outcome = response.inference.dsr
+    assert outcome.unavailable is not None
+    assert outcome.unavailable.reason == "search_population_too_large"
+    population = outcome.population
+    assert population is not None
+    assert population.raw_attempted == count
+    assert population.available_trials is None
+    assert population.comparable_trials is None
+    assert population.excluded_trials == {"not_evaluated": count}
+
+
+def test_more_trials_than_observations_is_refused(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+) -> None:
+    workspace, store, service = storage
+    _publish(
+        workspace,
+        store,
+        optimization=True,
+        trial_count=21,
+        equity=_equity(20),
+    )
+    response = StatisticsAnalysisResponse.model_validate(
+        service.analyze("run", "trial/1/train")
+    )
+
+    outcome = response.inference.dsr
+    assert outcome.unavailable is not None
+    assert outcome.unavailable.reason == "search_exceeds_observations"
+    population = outcome.population
+    assert population is not None
+    assert population.comparable_trials == 21
+
+
+def test_unreadable_trial_keeps_its_exclusion_reason(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace, store, service = storage
+    _publish(workspace, store, optimization=True)
+    original = service._history.select_scope
+
+    def wrapper(loaded: Any, scope_id: str) -> Any:
+        if scope_id == "trial/0/train":
+            raise HistoryReadError("parameters_unavailable", "unreadable trial")
+        return original(loaded, scope_id)
+
+    monkeypatch.setattr(service._history, "select_scope", wrapper)
+    response = StatisticsAnalysisResponse.model_validate(
+        service.analyze("run", "trial/1/train")
+    )
+
+    outcome = response.inference.dsr
+    assert outcome.unavailable is not None
+    assert outcome.unavailable.reason == "search_evidence_incomplete"
+    assert outcome.unavailable.detail is not None
+    assert "unreadable trial" in outcome.unavailable.detail
+    population = outcome.population
+    assert population is not None
+    assert population.excluded_trials == {"unreadable_trial": 1}
+
+
+def test_unusable_trial_returns_keep_their_reason(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace, store, service = storage
+    _publish(workspace, store, optimization=True)
+    original = statistics_service._daily_returns
+
+    def wrapper(
+        scope: Any, settings: Any, source: str
+    ) -> tuple[pd.Series[float], dict[str, Any] | None]:
+        if scope.scope_id == "trial/0/train":
+            return pd.Series(dtype="float64"), statistics_service._unavailable(
+                "not_applicable", source
+            )
+        return original(scope, settings, source)
+
+    monkeypatch.setattr(statistics_service, "_daily_returns", wrapper)
+    response = StatisticsAnalysisResponse.model_validate(
+        service.analyze("run", "trial/1/train")
+    )
+
+    outcome = response.inference.dsr
+    assert outcome.unavailable is not None
+    assert outcome.unavailable.reason == "not_applicable"
+    population = outcome.population
+    assert population is not None
+    assert population.available_trials == 3
+    assert population.comparable_trials == 2
+    assert population.excluded_trials == {"not_applicable": 1}
+
+
+def test_estimator_error_is_reported_as_inference_error(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace, store, service = storage
+    _publish(workspace, store, optimization=True)
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise ValueError("estimator rejected the inputs")
+
+    monkeypatch.setattr(
+        "tradingdev.app.statistics_service.estimate_effective_trials", broken
+    )
+    response = StatisticsAnalysisResponse.model_validate(
+        service.analyze("run", "trial/1/train")
+    )
+
+    outcome = response.inference.dsr
+    assert outcome.unavailable is not None
+    assert outcome.unavailable.reason == "inference_error"
+    assert outcome.unavailable.detail == "estimator rejected the inputs"
+
+
+def test_undefined_dsr_result_is_reported(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace, store, service = storage
+    _publish(workspace, store, optimization=True)
+    monkeypatch.setattr(
+        "tradingdev.app.statistics_service.deflated_sharpe_ratio_with_effective_trials",
+        lambda *args, **kwargs: None,
+    )
+    response = StatisticsAnalysisResponse.model_validate(
+        service.analyze("run", "trial/1/train")
+    )
+
+    outcome = response.inference.dsr
+    assert outcome.unavailable is not None
+    assert outcome.unavailable.reason == "undefined_statistic"
+    assert outcome.population is not None
+
+
+def test_missing_selection_record_is_refused(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+) -> None:
+    workspace, store, service = storage
+    _publish(
+        workspace,
+        store,
+        optimization=True,
+        selection_record=False,
+        trial_values={"trial/0/train": {"total_pnl": 30.0}},
+    )
+    response = StatisticsAnalysisResponse.model_validate(
+        service.analyze("run", "trial/1/train")
+    )
+
+    outcome = response.inference.dsr
+    assert outcome.unavailable is not None
+    assert outcome.unavailable.reason == "search_evidence_incomplete"
+    assert outcome.unavailable.detail == "no selection record"
+
+
+def test_dsr_value_error_is_reported(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace, store, service = storage
+    _publish(workspace, store, optimization=True)
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise ValueError("dsr rejected the inputs")
+
+    monkeypatch.setattr(
+        "tradingdev.app.statistics_service.deflated_sharpe_ratio_with_effective_trials",
+        broken,
+    )
+    response = StatisticsAnalysisResponse.model_validate(
+        service.analyze("run", "trial/1/train")
+    )
+
+    outcome = response.inference.dsr
+    assert outcome.unavailable is not None
+    assert outcome.unavailable.reason == "inference_error"
+    assert outcome.unavailable.detail == "dsr rejected the inputs"
+
+
+def test_trial_with_non_finite_equity_keeps_its_exclusion_reason(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+) -> None:
+    workspace, store, service = storage
+    broken: list[float | None] = [None, *[1000.0 + index for index in range(29)]]
+    _publish(
+        workspace,
+        store,
+        optimization=True,
+        trial_equity={"trial/0/train": broken},
+    )
+    response = StatisticsAnalysisResponse.model_validate(
+        service.analyze("run", "trial/1/train")
+    )
+
+    outcome = response.inference.dsr
+    assert outcome.unavailable is not None
+    assert outcome.unavailable.reason == "invalid_equity"
+    population = outcome.population
+    assert population is not None
+    assert population.excluded_trials == {"invalid_equity": 1}

@@ -61,9 +61,9 @@
 ## FR-RES-009 單一 run/scope 統計分析
 
 - **需求**：使用者可從已保存且完整性已核驗的單一 run/scope 取得描述摘要、可用的推論及其限制；MCP 與 CLI 都可取得這份分析，並可交付衍生且不可變的可讀分析檔。
-- **驗收**：分析預設或指定 scope 的原始觀察值與凍結設定，保留原始報告與指標，無須重跑或下載行情。缺期保留為缺期，volume 不計算報酬型 Sharpe，DSR 須有選定訓練範圍的完整試驗母體。若 run 與所選範圍通過核驗，但重建母體時無法讀取其他訓練 trial，僅 DSR 不可用，並指出該 trial 與原因。查詢本身若失敗，須識別所請求的 run 與範圍並提供復原步驟。成功分析識別已核驗的來源，可計算的數值須有限，個別指標不可用時保留缺值、原因與下一步。同一來源與設定在相同演算法及執行環境（含套件版本）可重現。衍生檔記錄版本、設定、結果、限制與來源。
+- **驗收**：分析預設或指定 scope 的原始觀察值與凍結設定，保留原始報告與指標，無須重跑或下載行情。缺期保留為缺期，volume 不計算報酬型 Sharpe。DSR 須有選定訓練範圍的完整固定網格與 Sharpe 最大化目標，並以對齊的 trial 報酬序列估計有效獨立試驗數；原始嘗試數、可用試驗數與有效獨立試驗數分開回報，分頁、排序及 `top_k` 不改變結果。缺 Sharpe、常數、未對齊、缺期或不完整母體保留原因並使 DSR 不可用；test 範圍、其他 train 範圍、非 Sharpe 目標與無法核驗的 manifest 須拒絕，未知不當成 0 或 1。若 run 與所選範圍通過核驗，但重建母體時無法讀取其他訓練 trial，僅 DSR 不可用，並指出該 trial 與原因。查詢本身若失敗，須識別所請求的 run 與範圍並提供復原步驟。成功分析識別已核驗的來源，可計算的數值須有限，個別指標不可用時保留缺值、原因與下一步。同一來源與設定在相同演算法及執行環境（含套件版本）可重現。衍生檔記錄版本、設定、結果、限制與來源。
 - **契約**：[統計分析契約](../statistics_analysis.md)。
-- **驗證**：[統計分析 service](../../tests/app/test_statistics_analysis.py)、[MCP 歷史契約](../../tests/mcp/test_history_contracts.py)、[CLI 入口](../../tests/adapters/test_statistics_cli.py) 核對共用入口、不可用語意與衍生檔。
+- **驗證**：[統計分析 service](../../tests/app/test_statistics_analysis.py)、[有效獨立試驗數校準](../../tests/domain/statistics/test_statistics_trials_calibration.py)、[MCP 歷史契約](../../tests/mcp/test_history_contracts.py)、[CLI 入口](../../tests/adapters/test_statistics_cli.py) 核對共用入口、不可用語意、固定矩陣與衍生檔。
 
 ## FR-RES-010 保存集合的參數平臺分析
 
