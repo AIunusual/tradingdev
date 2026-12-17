@@ -9,7 +9,7 @@ import signal
 import subprocess
 import sys
 import time
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from typing import TYPE_CHECKING, Any
 
 import psutil
@@ -124,6 +124,19 @@ def _short_result(value: Any) -> str:
         if key in value and isinstance(value[key], scalar)
     }
     return _short(status)
+
+
+async def _settle_stdin_close(waiter: asyncio.Task[None] | None) -> None:
+    """Retrieve a shielded stdin close waiter without cancelling its future."""
+    if waiter is None:
+        return
+    try:
+        if not waiter.done():
+            await asyncio.wait({waiter}, timeout=_STDIN_CLOSE_SECONDS)
+    finally:
+        if waiter.done():
+            with suppress(asyncio.CancelledError, Exception):
+                waiter.result()
 
 
 async def _settle_reader_after_interrupt(reader: asyncio.Future[Any]) -> None:
@@ -403,12 +416,19 @@ async def run_codebuddy(
             process.stdin.write(payload.encode("utf-8") + b"\n")
             await process.stdin.drain()
 
+        stdin_close_waiter: asyncio.Task[None] | None = None
+
         async def close_stdin() -> None:
-            if process.stdin is not None:
-                process.stdin.close()
-                await asyncio.wait_for(
-                    process.stdin.wait_closed(), _STDIN_CLOSE_SECONDS
-                )
+            nonlocal stdin_close_waiter
+            assert process.stdin is not None
+            process.stdin.close()
+            stdin_close_waiter = asyncio.ensure_future(process.stdin.wait_closed())
+            done, _ = await asyncio.wait(
+                {stdin_close_waiter}, timeout=_STDIN_CLOSE_SECONDS
+            )
+            if stdin_close_waiter not in done:
+                raise TimeoutError
+            stdin_close_waiter.result()
 
         reader = asyncio.create_task(read_events())
         turn_number = 1
@@ -624,6 +644,7 @@ async def run_codebuddy(
                     raise cleanup_error from inspection_error
             finally:
                 try:
+                    await _settle_stdin_close(stdin_close_waiter)
                     if leader_exit_code is None:
                         try:
                             exit_code = await _wait_for_leader_exit(

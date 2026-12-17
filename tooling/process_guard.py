@@ -8,17 +8,17 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryFile, mkdtemp
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import psutil
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterable
-    from typing import TextIO
 
 CLEANUP_UNVERIFIED_EXIT_CODE = 86
 
@@ -62,6 +62,69 @@ def report_cleanup_failure(error: ProcessCleanupError) -> int:
     """Emit one structured stderr event and the cleanup-specific exit status."""
     print(json.dumps(error.payload(), ensure_ascii=False), file=sys.stderr)
     return CLEANUP_UNVERIFIED_EXIT_CODE
+
+
+class OutputLimitExceeded(subprocess.SubprocessError):
+    """Captured output exceeded its configured byte ceiling."""
+
+
+class _BoundedCapture:
+    """Drain both child pipes while retaining only a bounded prefix."""
+
+    def __init__(self, limit: int) -> None:
+        if limit <= 0:
+            raise ValueError("max_output_bytes must be positive")
+        self.limit = limit
+        self.exceeded = False
+        self._stdout = bytearray()
+        self._stderr = bytearray()
+        self._lock = threading.Lock()
+        self._streams: list[Any] = []
+        self._threads: list[threading.Thread] = []
+
+    def attach(self, process: subprocess.Popen[bytes]) -> None:
+        for stream, target in (
+            (process.stdout, self._stdout),
+            (process.stderr, self._stderr),
+        ):
+            assert stream is not None
+            self._streams.append(stream)
+            thread = threading.Thread(
+                target=self._drain, args=(stream, target), daemon=True
+            )
+            thread.start()
+            self._threads.append(thread)
+
+    def _drain(self, stream: Any, target: bytearray) -> None:
+        while True:
+            chunk = stream.read(65536)
+            if not chunk:
+                return
+            with self._lock:
+                remaining = self.limit - len(self._stdout) - len(self._stderr)
+                if remaining > 0:
+                    target.extend(chunk[:remaining])
+                if len(chunk) > remaining:
+                    self.exceeded = True
+
+    def finish(self) -> None:
+        deadline = time.monotonic() + 2.0
+        for thread in self._threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        if not any(thread.is_alive() for thread in self._threads):
+            for stream in self._streams:
+                with suppress(Exception):
+                    stream.close()
+
+    def text(self) -> tuple[str, str]:
+        return (
+            bytes(self._stdout).decode("utf-8", errors="replace"),
+            bytes(self._stderr).decode("utf-8", errors="replace"),
+        )
+
+    def timeout_output(self) -> tuple[bytes, bytes]:
+        stdout, stderr = self.text()
+        return stdout.encode("utf-8"), stderr.encode("utf-8")
 
 
 @contextmanager
@@ -186,8 +249,9 @@ def _run(
     cwd: Path,
     env: dict[str, str],
     timeout: float,
-    stdout: TextIO | None = None,
-    stderr: TextIO | None = None,
+    stdout: Any = None,
+    stderr: Any = None,
+    capture: _BoundedCapture | None = None,
 ) -> int:
     if not _observe({psutil.Process()}):
         raise RuntimeError(
@@ -203,6 +267,8 @@ def _run(
         leader = process_identity(process.pid)
         if leader is not None:
             known.add(leader)
+        if capture is not None:
+            capture.attach(process)
         deadline = time.monotonic() + timeout
         while process.poll() is None:
             if not _observe(known):
@@ -213,6 +279,10 @@ def _run(
             # before attributing the observer's delay to the child timeout.
             if process.poll() is not None:
                 break
+            if capture is not None and capture.exceeded:
+                raise OutputLimitExceeded(
+                    f"Captured output exceeded {capture.limit} bytes"
+                )
             if time.monotonic() >= deadline:
                 raise subprocess.TimeoutExpired(command, timeout)
             time.sleep(_POLL_SECONDS)
@@ -248,6 +318,8 @@ def _run(
         finally:
             if process.poll() is not None:
                 process.wait()
+            if capture is not None:
+                capture.finish()
     if failure is not None:
         if process.returncode == CLEANUP_UNVERIFIED_EXIT_CODE:
             raise ProcessCleanupError(
@@ -256,6 +328,8 @@ def _run(
                 interrupted=isinstance(failure, KeyboardInterrupt),
             ) from failure
         raise failure
+    if capture is not None and capture.exceeded:
+        raise OutputLimitExceeded(f"Captured output exceeded {capture.limit} bytes")
     assert process.returncode is not None
     return process.returncode
 
@@ -274,9 +348,33 @@ def run_checked(
 
 
 def run_captured(
-    command: list[str], *, cwd: Path, env: dict[str, str], timeout: float
+    command: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str],
+    timeout: float,
+    max_output_bytes: int | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Capture output without pipe backpressure, with the same descendant cleanup."""
+    if max_output_bytes is not None:
+        capture = _BoundedCapture(max_output_bytes)
+        try:
+            returncode = _run(
+                command,
+                cwd=cwd,
+                env=env,
+                timeout=timeout,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                capture=capture,
+            )
+        except subprocess.TimeoutExpired as error:
+            error.output, error.stderr = capture.timeout_output()
+            raise
+        stdout_text, stderr_text = capture.text()
+        return subprocess.CompletedProcess(
+            command, returncode, stdout_text, stderr_text
+        )
     with (
         TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as stdout,
         TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as stderr,

@@ -3467,6 +3467,86 @@ def test_stdin_close_timeout_fails_and_terminates_the_cli(
         _stop_recorded_child_if_present(tmp_path, pid_path, identity_path)
 
 
+def test_settle_stdin_close_suppresses_waiter_failure() -> None:
+    async def scenario() -> None:
+        async def failing() -> None:
+            raise ConnectionResetError("pipe closed")
+
+        waiter = asyncio.create_task(failing())
+        await asyncio.sleep(0)
+        await codebuddy_harness._settle_stdin_close(waiter)
+        assert waiter.done()
+
+    asyncio.run(scenario())
+
+
+def test_settle_stdin_close_does_not_cancel_a_pending_waiter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(codebuddy_harness, "_STDIN_CLOSE_SECONDS", 0.01)
+
+    async def scenario() -> None:
+        release = asyncio.Event()
+
+        async def waiting() -> None:
+            await release.wait()
+
+        waiter = asyncio.create_task(waiting())
+        await asyncio.sleep(0)
+        try:
+            await asyncio.wait_for(
+                codebuddy_harness._settle_stdin_close(waiter), timeout=1
+            )
+            assert not waiter.done()
+            assert not waiter.cancelled()
+        finally:
+            release.set()
+            await waiter
+
+    asyncio.run(scenario())
+
+
+def test_stdin_close_timeout_does_not_cancel_the_shared_close_future(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pid_path = tmp_path / "cli.pid"
+    identity_path = tmp_path / "cli.identity"
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, os, sys, time\n"
+        "import psutil\n"
+        "from pathlib import Path\n"
+        f"Path({str(pid_path)!r}).write_text(str(os.getpid()))\n"
+        f"Path({str(identity_path)!r}).write_text("
+        "f'{os.getpid()} {psutil.Process(os.getpid()).create_time()}')\n"
+        "print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+    monkeypatch.setattr(codebuddy_harness, "_STDIN_CLOSE_SECONDS", 0.05)
+
+    errors: list[dict[str, Any]] = []
+    loop = asyncio.new_event_loop()
+    loop.set_exception_handler(lambda _loop, context: errors.append(context))
+    try:
+        with pytest.raises(AssertionError, match="stdin did not close"):
+            loop.run_until_complete(
+                codebuddy_harness.run_codebuddy(
+                    tmp_path, "x" * 100_000, timeout_seconds=10
+                )
+            )
+        loop.run_until_complete(asyncio.sleep(0.05))
+        assert errors == []
+        _assert_recorded_child_stopped(pid_path, identity_path)
+    finally:
+        _stop_recorded_child_if_present(tmp_path, pid_path, identity_path)
+        loop.close()
+
+
 def test_identity_capture_failure_bounds_stdin_close(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

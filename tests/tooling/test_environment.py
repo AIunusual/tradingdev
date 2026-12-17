@@ -515,6 +515,27 @@ def test_codebuddy_probe_uses_a_clean_environment_and_hides_diagnostics(
     assert not Path(observed["cwd"]).exists()
 
 
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_codebuddy_probe_rejects_output_over_the_capture_limit(
+    tmp_path: Path, monkeypatch: MonkeyPatch, stream: str
+) -> None:
+    binary = tmp_path / "codebuddy"
+    binary.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        f"sys.{stream}.write('x' * (2 * 1024 * 1024))\n"
+        f"sys.{stream}.flush()\n"
+        "sys.stdout.write('OK\\n')\n"
+        "sys.stdout.flush()\n",
+        encoding="utf-8",
+    )
+    binary.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(binary))
+
+    with pytest.raises(environment.EnvironmentCheckError, match="login probe"):
+        environment.require_codebuddy()
+
+
 def test_local_probe_checks_connectivity_without_requesting_a_model() -> None:
     with socket.socket() as listener:
         listener.settimeout(2)

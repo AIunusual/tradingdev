@@ -199,6 +199,9 @@ def resolve_codebuddy_binary() -> str:
     )
 
 
+_CODEBUDDY_PROBE_OUTPUT_BYTES = 1024 * 1024
+
+
 def require_codebuddy() -> str:
     """Verify CLI login with one minimal model request in a temporary workspace."""
     from tooling.process_guard import process_workspace, run_captured
@@ -227,6 +230,7 @@ def require_codebuddy() -> str:
                 cwd=root,
                 env=codebuddy_clean_environment(),
                 timeout=90,
+                max_output_bytes=_CODEBUDDY_PROBE_OUTPUT_BYTES,
             )
     except (OSError, subprocess.SubprocessError) as error:
         raise EnvironmentCheckError(

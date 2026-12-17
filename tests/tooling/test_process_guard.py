@@ -169,6 +169,121 @@ def test_captured_output_preserves_diagnostics_without_pipe_blocking(
     assert not root.exists()
 
 
+def test_bounded_capture_returns_output_within_limit(tmp_path: Path) -> None:
+    command = [
+        sys.executable,
+        "-c",
+        "import sys; print('out'); print('err', file=sys.stderr)",
+    ]
+    result = run_captured(
+        command,
+        cwd=tmp_path,
+        env=dict(os.environ),
+        timeout=5,
+        max_output_bytes=1024,
+    )
+
+    assert result.returncode == 0
+    assert result.stdout == "out\n"
+    assert result.stderr == "err\n"
+
+
+def test_bounded_capture_rejects_output_over_limit(tmp_path: Path) -> None:
+    command = [
+        sys.executable,
+        "-c",
+        "import sys; sys.stdout.write('o' * 200000); sys.stderr.write('e' * 200000)",
+    ]
+
+    with pytest.raises(process_guard.OutputLimitExceeded, match="1024"):
+        run_captured(
+            command,
+            cwd=tmp_path,
+            env=dict(os.environ),
+            timeout=5,
+            max_output_bytes=1024,
+        )
+
+
+def test_bounded_capture_shares_the_limit_across_both_streams(
+    tmp_path: Path,
+) -> None:
+    command = [
+        sys.executable,
+        "-c",
+        "import sys; sys.stdout.write('o' * 600); sys.stderr.write('e' * 600)",
+    ]
+
+    with pytest.raises(process_guard.OutputLimitExceeded, match="1000"):
+        run_captured(
+            command,
+            cwd=tmp_path,
+            env=dict(os.environ),
+            timeout=5,
+            max_output_bytes=1000,
+        )
+
+
+def test_bounded_capture_requires_a_positive_limit(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="max_output_bytes must be positive"):
+        run_captured(
+            [sys.executable, "-c", "pass"],
+            cwd=tmp_path,
+            env=dict(os.environ),
+            timeout=5,
+            max_output_bytes=0,
+        )
+
+
+def test_bounded_capture_stops_a_child_that_keeps_writing(tmp_path: Path) -> None:
+    pid_path = tmp_path / "leader.pid"
+    command = [
+        sys.executable,
+        "-c",
+        "import os, sys, time\n"
+        "from pathlib import Path\n"
+        f"Path({str(pid_path)!r}).write_text(str(os.getpid()))\n"
+        "while True:\n"
+        "    sys.stdout.write('x' * 65536)\n"
+        "    sys.stdout.flush()\n"
+        "    time.sleep(0.001)\n",
+        _CHILD,
+    ]
+    started = time.monotonic()
+    try:
+        with pytest.raises(process_guard.OutputLimitExceeded, match="1024"):
+            run_captured(
+                command,
+                cwd=tmp_path,
+                env=dict(os.environ),
+                timeout=3,
+                max_output_bytes=1024,
+            )
+        assert time.monotonic() - started < 5
+        assert not psutil.pid_exists(int(pid_path.read_text()))
+    finally:
+        _emergency_cleanup(tmp_path)
+
+
+def test_bounded_capture_preserves_timeout_diagnostics(tmp_path: Path) -> None:
+    command = [
+        sys.executable,
+        "-c",
+        "import sys, time; print('started', flush=True); time.sleep(60)",
+    ]
+
+    with pytest.raises(subprocess.TimeoutExpired) as failure:
+        run_captured(
+            command,
+            cwd=tmp_path,
+            env=dict(os.environ),
+            timeout=0.3,
+            max_output_bytes=1024,
+        )
+
+    assert failure.value.output == b"started\n"
+
+
 @pytest.mark.parametrize("returncode", [0, 7])
 @pytest.mark.parametrize("captured", [False, True])
 def test_leader_exit_cleans_child_without_signalling_exited_group(
