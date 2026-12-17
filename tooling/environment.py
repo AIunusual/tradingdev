@@ -202,17 +202,18 @@ def resolve_codebuddy_binary() -> str:
 _CODEBUDDY_PROBE_OUTPUT_BYTES = 1024 * 1024
 
 
-def require_codebuddy() -> str:
-    """Verify CLI login with one minimal model request in a temporary workspace."""
+def require_codebuddy(model: str | None = None) -> str:
+    """Verify CLI login with one minimal request for the selected model."""
     from tooling.process_guard import process_workspace, run_captured
 
     binary = resolve_codebuddy_binary()
+    probe_model = model or "default-model"
     command = [
         binary,
         "-p",
         "--print",
         "--model",
-        "default-model",
+        probe_model,
         "--tools",
         "",
         "--strict-mcp-config",
@@ -238,15 +239,20 @@ def require_codebuddy() -> str:
         ) from error
     output = result.stdout + result.stderr
     # Never forward raw CLI output: it can contain account or credential hints.
-    if result.returncode or "Authentication required" in output:
+    if "Authentication required" in output:
         raise EnvironmentCheckError(
             "CodeBuddy is not logged in. Run 'codebuddy /login' with the "
             "international (.ai) account, then retry."
         )
+    if result.returncode:
+        raise EnvironmentCheckError(
+            f"The CodeBuddy login probe failed with status {result.returncode}; "
+            f"check the selected model {probe_model!r} and the CLI installation."
+        )
     if "OK" not in result.stdout:
         raise EnvironmentCheckError(
             "The CodeBuddy login probe did not return the expected response; "
-            "the selected model may be unavailable for this account."
+            f"the selected model {probe_model!r} may be unavailable for this account."
         )
     return binary
 

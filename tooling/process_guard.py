@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import select
 import shutil
 import signal
 import subprocess
@@ -68,6 +69,10 @@ class OutputLimitExceeded(subprocess.SubprocessError):
     """Captured output exceeded its configured byte ceiling."""
 
 
+_CAPTURE_JOIN_SECONDS = 2.0
+_CAPTURE_READ_SECONDS = 0.05
+
+
 class _BoundedCapture:
     """Drain both child pipes while retaining only a bounded prefix."""
 
@@ -79,6 +84,7 @@ class _BoundedCapture:
         self._stdout = bytearray()
         self._stderr = bytearray()
         self._lock = threading.Lock()
+        self._stop = threading.Event()
         self._streams: list[Any] = []
         self._threads: list[threading.Thread] = []
 
@@ -96,25 +102,41 @@ class _BoundedCapture:
             self._threads.append(thread)
 
     def _drain(self, stream: Any, target: bytearray) -> None:
-        while True:
-            chunk = stream.read(65536)
-            if not chunk:
-                return
-            with self._lock:
-                remaining = self.limit - len(self._stdout) - len(self._stderr)
-                if remaining > 0:
-                    target.extend(chunk[:remaining])
-                if len(chunk) > remaining:
-                    self.exceeded = True
+        try:
+            while not self._stop.is_set():
+                ready, _, _ = select.select([stream], [], [], _CAPTURE_READ_SECONDS)
+                if not ready:
+                    continue
+                chunk = stream.read(65536)
+                if not chunk:
+                    return
+                with self._lock:
+                    remaining = self.limit - len(self._stdout) - len(self._stderr)
+                    if remaining > 0:
+                        target.extend(chunk[:remaining])
+                    if len(chunk) > remaining:
+                        self.exceeded = True
+        except OSError, ValueError:
+            return
 
     def finish(self) -> None:
-        deadline = time.monotonic() + 2.0
+        deadline = time.monotonic() + _CAPTURE_JOIN_SECONDS
         for thread in self._threads:
             thread.join(max(0.0, deadline - time.monotonic()))
-        if not any(thread.is_alive() for thread in self._threads):
+        if any(thread.is_alive() for thread in self._threads):
+            self._stop.set()
+            deadline = time.monotonic() + _CAPTURE_JOIN_SECONDS
+            for thread in self._threads:
+                thread.join(max(0.0, deadline - time.monotonic()))
             for stream in self._streams:
                 with suppress(Exception):
                     stream.close()
+            raise ProcessCleanupError(
+                "Captured output reader was still active at the cleanup deadline"
+            )
+        for stream in self._streams:
+            with suppress(Exception):
+                stream.close()
 
     def text(self) -> tuple[str, str]:
         return (
@@ -258,7 +280,13 @@ def _run(
             "Process inspection access is required before running checks"
         )
     process = subprocess.Popen(
-        command, cwd=cwd, env=env, stdout=stdout, stderr=stderr, start_new_session=True
+        command,
+        cwd=cwd,
+        env=env,
+        stdout=stdout,
+        stderr=stderr,
+        start_new_session=True,
+        bufsize=0 if capture is not None else -1,
     )
     leader: psutil.Process | None = None
     known: set[psutil.Process] = set()
@@ -319,7 +347,17 @@ def _run(
             if process.poll() is not None:
                 process.wait()
             if capture is not None:
-                capture.finish()
+                try:
+                    capture.finish()
+                except ProcessCleanupError as error:
+                    if failure is not None:
+                        raise ProcessCleanupError(
+                            f"{type(failure).__name__}: {failure}; "
+                            f"cleanup failed: {error}",
+                            retained_workspaces=error.retained_workspaces,
+                            interrupted=isinstance(failure, KeyboardInterrupt),
+                        ) from failure
+                    raise
     if failure is not None:
         if process.returncode == CLEANUP_UNVERIFIED_EXIT_CODE:
             raise ProcessCleanupError(

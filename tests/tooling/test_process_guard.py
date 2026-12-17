@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -19,6 +21,7 @@ from tooling import process_guard
 from tooling.process_guard import (
     CLEANUP_UNVERIFIED_EXIT_CODE,
     ProcessCleanupError,
+    process_workspace,
     run_captured,
     run_checked,
 )
@@ -266,22 +269,192 @@ def test_bounded_capture_stops_a_child_that_keeps_writing(tmp_path: Path) -> Non
 
 
 def test_bounded_capture_preserves_timeout_diagnostics(tmp_path: Path) -> None:
+    pid_path = tmp_path / "leader.pid"
     command = [
         sys.executable,
         "-c",
-        "import sys, time; print('started', flush=True); time.sleep(60)",
+        "import os, sys, time\nfrom pathlib import Path\n"
+        f"Path({str(pid_path)!r}).write_text(str(os.getpid()))\n"
+        "print('started', flush=True)\n"
+        "time.sleep(60)\n",
+        _CHILD,
     ]
+    try:
+        with pytest.raises(subprocess.TimeoutExpired) as failure:
+            run_captured(
+                command,
+                cwd=tmp_path,
+                env=dict(os.environ),
+                timeout=0.3,
+                max_output_bytes=1024,
+            )
+        assert failure.value.output == b"started\n"
+        assert not psutil.pid_exists(int(pid_path.read_text()))
+    finally:
+        _emergency_cleanup(tmp_path)
 
-    with pytest.raises(subprocess.TimeoutExpired) as failure:
-        run_captured(
-            command,
-            cwd=tmp_path,
-            env=dict(os.environ),
-            timeout=0.3,
-            max_output_bytes=1024,
-        )
 
-    assert failure.value.output == b"started\n"
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_bounded_capture_counts_partial_chunk_before_eof(
+    tmp_path: Path, stream: str
+) -> None:
+    pid_path = tmp_path / "leader.pid"
+    command = [
+        sys.executable,
+        "-c",
+        "import os, sys, time\nfrom pathlib import Path\n"
+        f"Path({str(pid_path)!r}).write_text(str(os.getpid()))\n"
+        f"sys.{stream}.write('x' * 1025)\n"
+        f"sys.{stream}.flush()\n"
+        "time.sleep(30)\n",
+        _CHILD,
+    ]
+    started = time.monotonic()
+    try:
+        with pytest.raises(process_guard.OutputLimitExceeded, match="1024"):
+            run_captured(
+                command,
+                cwd=tmp_path,
+                env=dict(os.environ),
+                timeout=2,
+                max_output_bytes=1024,
+            )
+        assert time.monotonic() - started < 1.5
+        assert not psutil.pid_exists(int(pid_path.read_text()))
+    finally:
+        _emergency_cleanup(tmp_path)
+
+
+def test_bounded_capture_retains_workspace_for_active_reader(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    descendant_pid = tmp_path / "child.pid"
+    monkeypatch.setattr(process_guard, "_CAPTURE_JOIN_SECONDS", 0.05)
+    monkeypatch.setattr(process_guard, "_CAPTURE_READ_SECONDS", 0.005)
+    monkeypatch.setattr(
+        process_guard, "terminate_tree", lambda leader, known=None: None
+    )
+    command = [
+        sys.executable,
+        "-c",
+        "import subprocess, sys\nfrom pathlib import Path\n"
+        "child = subprocess.Popen([sys.executable, '-c', "
+        "'import time; time.sleep(30)', sys.argv[1]])\n"
+        f"Path({str(descendant_pid)!r}).write_text(str(child.pid))\n"
+        "print('started', flush=True)\n",
+        _CHILD,
+    ]
+    stack = ExitStack()
+    try:
+        with (
+            pytest.raises(ProcessCleanupError, match="reader") as error,
+            process_workspace(
+                prefix="tradingdev-capture-test-", label="capture test"
+            ) as workspace,
+        ):
+            stack.callback(shutil.rmtree, workspace, ignore_errors=True)
+            run_captured(
+                command,
+                cwd=workspace,
+                env=dict(os.environ),
+                timeout=5,
+                max_output_bytes=1024,
+            )
+        assert workspace.resolve() in error.value.retained_workspaces
+        assert workspace.exists()
+    finally:
+        _emergency_cleanup(tmp_path)
+        stack.close()
+
+
+def test_bounded_capture_cleanup_failure_preserves_timeout(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr(process_guard, "_CAPTURE_JOIN_SECONDS", 0.05)
+    monkeypatch.setattr(process_guard, "_CAPTURE_READ_SECONDS", 0.005)
+    monkeypatch.setattr(
+        process_guard, "terminate_tree", lambda leader, known=None: None
+    )
+    command = [
+        sys.executable,
+        "-c",
+        "import subprocess, sys, time\nfrom pathlib import Path\n"
+        "child = subprocess.Popen([sys.executable, '-c', "
+        "'import time; time.sleep(30)', sys.argv[1]], start_new_session=True)\n"
+        f"Path({str(tmp_path / 'child.pid')!r}).write_text(str(child.pid))\n"
+        "print('started', flush=True)\n"
+        "time.sleep(30)\n",
+        _CHILD,
+    ]
+    stack = ExitStack()
+    try:
+        with (
+            pytest.raises(ProcessCleanupError, match="cleanup failed") as error,
+            process_workspace(
+                prefix="tradingdev-capture-timeout-", label="capture timeout"
+            ) as workspace,
+        ):
+            stack.callback(shutil.rmtree, workspace, ignore_errors=True)
+            run_captured(
+                command,
+                cwd=workspace,
+                env=dict(os.environ),
+                timeout=0.2,
+                max_output_bytes=1024,
+            )
+        assert isinstance(error.value.__cause__, subprocess.TimeoutExpired)
+        assert workspace.resolve() in error.value.retained_workspaces
+        assert workspace.exists()
+    finally:
+        _emergency_cleanup(tmp_path)
+        stack.close()
+
+
+def test_bounded_capture_reader_ignores_closed_stream() -> None:
+    capture = process_guard._BoundedCapture(1024)
+
+    class ClosedStream:
+        def fileno(self) -> int:
+            raise ValueError("closed")
+
+    capture._drain(ClosedStream(), bytearray())
+
+
+def test_bounded_capture_finish_stops_reader_without_pipe_close(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    read_fd, write_fd = os.pipe()
+    real_stream = os.fdopen(read_fd, "rb", buffering=0)
+
+    class UnclosableStream:
+        def fileno(self) -> int:
+            return real_stream.fileno()
+
+        def read(self, size: int) -> bytes:
+            return real_stream.read(size)
+
+        def close(self) -> None:
+            return
+
+    monkeypatch.setattr(process_guard, "_CAPTURE_JOIN_SECONDS", 0.02)
+    monkeypatch.setattr(process_guard, "_CAPTURE_READ_SECONDS", 0.005)
+    capture = process_guard._BoundedCapture(1024)
+    stream = UnclosableStream()
+    os.write(write_fd, b"x")
+    capture._streams.append(stream)
+    thread = threading.Thread(
+        target=capture._drain, args=(stream, capture._stdout), daemon=True
+    )
+    thread.start()
+    capture._threads.append(thread)
+    try:
+        with pytest.raises(ProcessCleanupError, match="reader"):
+            capture.finish()
+        assert not thread.is_alive()
+    finally:
+        real_stream.close()
+        os.close(write_fd)
+        thread.join(timeout=1)
 
 
 @pytest.mark.parametrize("returncode", [0, 7])

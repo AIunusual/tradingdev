@@ -117,7 +117,7 @@ class _Prerequisites:
                     session.config.getoption("llm_base_url")
                 )
             elif provider == "codebuddy":
-                environment.require_codebuddy()
+                environment.require_codebuddy(session.config.getoption("llm_model"))
             else:
                 raise environment.EnvironmentCheckError("Select a live model provider.")
         except ProcessCleanupError as error:

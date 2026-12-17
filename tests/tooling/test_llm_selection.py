@@ -156,7 +156,13 @@ def test_codebuddy_prerequisites_validate_only_live_items(
     monkeypatch.setattr(
         tooling_environment, "require_strategy_runtime", lambda: "fixture-image"
     )
-    monkeypatch.setattr(tooling_environment, "require_codebuddy", lambda: "fixture")
+    observed_model: list[str | None] = []
+
+    def require_codebuddy(model: str | None = None) -> str:
+        observed_model.append(model)
+        return "fixture"
+
+    monkeypatch.setattr(tooling_environment, "require_codebuddy", require_codebuddy)
     options = {
         "collectonly": False,
         "showfixtures": False,
@@ -164,6 +170,7 @@ def test_codebuddy_prerequisites_validate_only_live_items(
         "setupplan": False,
         "llm_provider": "codebuddy",
         "llm_base_url": None,
+        "llm_model": "selected-model",
     }
     config = SimpleNamespace(
         getoption=lambda name, default=False: options.get(name, default)
@@ -182,6 +189,8 @@ def test_codebuddy_prerequisites_validate_only_live_items(
     session: Any = SimpleNamespace(config=config, items=[offline, live])
 
     _Prerequisites().pytest_collection_finish(session)
+
+    assert observed_model == ["selected-model"]
 
 
 def test_codebuddy_default_model_is_isolated_from_host(

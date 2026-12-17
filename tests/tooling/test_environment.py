@@ -536,6 +536,51 @@ def test_codebuddy_probe_rejects_output_over_the_capture_limit(
         environment.require_codebuddy()
 
 
+def test_codebuddy_probe_uses_selected_model(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    binary = tmp_path / "codebuddy"
+    record = tmp_path / "probe.json"
+    binary.write_text(
+        f"#!{sys.executable}\nimport json, sys\nfrom pathlib import Path\n"
+        f"Path({str(record)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+        "print('OK')\n",
+        encoding="utf-8",
+    )
+    binary.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(binary))
+
+    assert environment.require_codebuddy("fast-model") == str(binary)
+
+    args = json.loads(record.read_text())
+    assert args[args.index("--model") + 1] == "fast-model"
+
+
+def test_codebuddy_probe_non_auth_failure_is_not_reported_as_not_logged_in(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    binary = tmp_path / "codebuddy"
+    binary.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "print('OK')\n"
+        "print('credential-like model failure', file=sys.stderr)\n"
+        "raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    binary.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(binary))
+
+    with pytest.raises(environment.EnvironmentCheckError) as failure:
+        environment.require_codebuddy("fast-model")
+
+    message = str(failure.value)
+    assert "not logged in" not in message
+    assert "fast-model" in message
+    assert "failed with status 1" in message
+    assert "credential-like" not in message
+
+
 def test_local_probe_checks_connectivity_without_requesting_a_model() -> None:
     with socket.socket() as listener:
         listener.settimeout(2)

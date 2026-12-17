@@ -628,10 +628,12 @@ Codex 產品流程的預設參考配置為 `gpt-6.1-sol` 與 `high`。解析順�
 這些情境驗證單一客戶端透過 MCP 操作，不允許子代理或其他原生工具代做，
 也不修改使用者的全域 Codex 設定。
 
-CodeBuddy 入口在選定情境後，以隔離 workspace 執行一次最小的 `default-model`
-回覆探測確認登入；這個探測會呼叫一次模型，不使用其他情境的額度設定。探測的
-stdout 與 stderr 擷取共用總位元組上限，超過即視為無法完成探測並清理，不讀入
-完整輸出。啟動 CLI 前移除 WorkBuddy desktop 注入的 `CODEBUDDY_*` 覆蓋，避免已登入
+CodeBuddy 入口在選定情境後，以隔離 workspace 使用該次選定的模型執行一次最小
+回覆探測確認登入；這個探測會呼叫一次模型，不使用其他情境的額度設定。只有回報
+未登入時才提示重新登入；其他非零狀態或未取得預期回覆會指出所選模型與 CLI 狀態，
+不誤報為未登入。探測的 stdout 與 stderr 擷取共用總位元組上限，超過即視為無法完成
+探測並清理，不讀入完整輸出；清理期限後仍有擷取 reader 未結束時會停止 reader 並
+回報清理未驗證。啟動 CLI 前移除 WorkBuddy desktop 注入的 `CODEBUDDY_*` 覆蓋，避免已登入
 帳號被誤判為未登入。
 CLI 以 `--print`、`stream-json` 輸入／輸出、`--strict-mcp-config` 與隔離 MCP 設定執行，
 並停用 session persistence；MCP 初始化指引會以 `--append-system-prompt` 明確附加，
@@ -648,7 +650,8 @@ stdout 讀取失敗會立即結束對話或 finalization 並保留原始例外�
 診斷，不把它換成 reader 或等待錯誤；保留的 `ProcessCleanupError` 仍優先。
 關閉 stdin 的等待有獨立上限，逾時會使該次執行失敗並進入清理；identity capture 失敗路徑
 套用同一上限並保留原本的清理錯誤。等待期間不取消子程序的共用關閉 future，
-並在清理時收回等待結果，避免稍後關閉 pipe 時產生無關的回呼錯誤。成功對話關閉 stdin 後先給 CLI leader 有界優雅退出時間；
+並在清理時收回等待結果；清理期間被取消時保留原錯誤、附加 workspace 保留標記並收斂
+reader，避免稍後關閉 pipe 時產生無關的回呼錯誤。成功對話關閉 stdin 後先給 CLI leader 有界優雅退出時間；
 退出等待即使因後代仍持有 stdout 而未返回，也改以 child watcher 記錄的退出狀態判斷，
 不把 pipe 關閉當作 CLI 退出條件。超過這段時間才停止仍在運作的 leader 與子程序。
 成功回合的 leader 在優雅退出期限後仍存活時，先以已驗證的程序身分確認其仍存活並送出
