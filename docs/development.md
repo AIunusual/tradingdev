@@ -587,7 +587,8 @@ CodeBuddy 使用已登入的 CodeBuddy Code CLI（`codebuddy /login`，國際版
 pytest 的 `@檔案` 參數會在解析時展開，因此 provider 在展開後、環境確認與模型呼叫前
 再次核對；response file 可以帶其他 pytest 選項，但不能把 provider 改成其他值。
 直接使用 pytest 並指定 `--llm-provider codebuddy` 時，provider 選項同樣會在呼叫模型前
-拒絕未接通的參數化情境。腳本預設 model `default-model`、timeout 1800 秒，並選取
+拒絕未接通的參數化情境；`--collect-only`、`--setup-plan` 等純資訊模式仍可列出這些
+情境，不會執行模型。腳本預設 model `default-model`、timeout 1800 秒，並選取
 `test_natural_request_recovers_saved_report_version`。`CODEBUDDY_MODEL`、
 `CODEBUDDY_TIMEOUT`、`CODEBUDDY_SELECTION` 或後傳的選項可覆寫預設，例如：
 
@@ -628,8 +629,10 @@ Codex 產品流程的預設參考配置為 `gpt-6.1-sol` 與 `high`。解析順�
 也不修改使用者的全域 Codex 設定。
 
 CodeBuddy 入口在選定情境後，以隔離 workspace 執行一次最小的 `default-model`
-回覆探測確認登入；這個探測會呼叫一次模型，不使用其他情境的額度設定。啟動 CLI 前
-移除 WorkBuddy desktop 注入的 `CODEBUDDY_*` 覆蓋，避免已登入帳號被誤判為未登入。
+回覆探測確認登入；這個探測會呼叫一次模型，不使用其他情境的額度設定。探測的
+stdout 與 stderr 擷取共用總位元組上限，超過即視為無法完成探測並清理，不讀入
+完整輸出。啟動 CLI 前移除 WorkBuddy desktop 注入的 `CODEBUDDY_*` 覆蓋，避免已登入
+帳號被誤判為未登入。
 CLI 以 `--print`、`stream-json` 輸入／輸出、`--strict-mcp-config` 與隔離 MCP 設定執行，
 並停用 session persistence；MCP 初始化指引會以 `--append-system-prompt` 明確附加，
 因為 CLI 不會自行把指引轉送給模型。`TRADINGDEV_CODEBUDDY_EVENTS` 的非空值只用來啟用
@@ -644,7 +647,8 @@ stdout 讀取失敗會立即結束對話或 finalization 並保留原始例外�
 非預期的對話例外（例如使用者回呼的 `RuntimeError`）會被記錄為原始失敗，finalization 只附加
 診斷，不把它換成 reader 或等待錯誤；保留的 `ProcessCleanupError` 仍優先。
 關閉 stdin 的等待有獨立上限，逾時會使該次執行失敗並進入清理；identity capture 失敗路徑
-套用同一上限並保留原本的清理錯誤。成功對話關閉 stdin 後先給 CLI leader 有界優雅退出時間；
+套用同一上限並保留原本的清理錯誤。等待期間不取消子程序的共用關閉 future，
+並在清理時收回等待結果，避免稍後關閉 pipe 時產生無關的回呼錯誤。成功對話關閉 stdin 後先給 CLI leader 有界優雅退出時間；
 退出等待即使因後代仍持有 stdout 而未返回，也改以 child watcher 記錄的退出狀態判斷，
 不把 pipe 關閉當作 CLI 退出條件。超過這段時間才停止仍在運作的 leader 與子程序。
 成功回合的 leader 在優雅退出期限後仍存活時，先以已驗證的程序身分確認其仍存活並送出

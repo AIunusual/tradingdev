@@ -138,11 +138,27 @@ def pytest_configure(config: pytest.Config) -> None:
             raise pytest.UsageError(str(error)) from error
 
 
+_INFORMATION_ONLY_OPTIONS = (
+    "collectonly",
+    "showfixtures",
+    "show_fixtures_per_test",
+    "setupplan",
+)
+
+
+def _information_only(config: pytest.Config) -> bool:
+    return any(
+        config.getoption(option, default=False) for option in _INFORMATION_ONLY_OPTIONS
+    )
+
+
 def pytest_runtest_setup(item: pytest.Item) -> None:
     """Refuse unwired CodeBuddy scenarios before a live test calls a model."""
     if item.config.getoption("llm_provider") != "codebuddy":
         return
     if item.get_closest_marker("live_llm") is None:
+        return
+    if _information_only(item.config):
         return
     unsupported = unsupported_codebuddy_selection([item])
     if unsupported:
@@ -167,6 +183,8 @@ def pytest_collection_modifyitems(
 def pytest_collection_finish(session: pytest.Session) -> None:
     """Reject an entire CodeBuddy selection after -k deselection, before setup."""
     if session.config.getoption("llm_provider") != "codebuddy":
+        return
+    if _information_only(session.config):
         return
     supported_live = [
         item

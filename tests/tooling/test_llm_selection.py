@@ -220,6 +220,69 @@ def test_direct_codebuddy_pytest_rejects_unwired_scenario(tmp_path: Path) -> Non
     assert not (tmp_path / "model.ran").exists()
 
 
+def test_codebuddy_setup_hook_exempts_only_information_modes() -> None:
+    from tests import llm_plugin
+
+    options = {"llm_provider": "codebuddy", "collectonly": True}
+    config = SimpleNamespace(
+        getoption=lambda name, default=False: options.get(name, default)
+    )
+    item: Any = SimpleNamespace(
+        config=config,
+        nodeid="test_selection.py::test_unwired",
+        originalname="test_unwired",
+        get_closest_marker=lambda name: object() if name == "live_llm" else None,
+    )
+
+    llm_plugin.pytest_runtest_setup(item)
+
+    options["collectonly"] = False
+    with pytest.raises(pytest.UsageError, match="CodeBuddy supports only wired"):
+        llm_plugin.pytest_runtest_setup(item)
+
+
+def test_codebuddy_collection_finish_exempts_information_modes() -> None:
+    from tests import llm_plugin
+
+    options = {"llm_provider": "codebuddy", "collectonly": True}
+    config = SimpleNamespace(
+        getoption=lambda name, default=False: options.get(name, default)
+    )
+    live: Any = SimpleNamespace(
+        nodeid="test_selection.py::test_unwired",
+        originalname="test_unwired",
+        get_closest_marker=lambda name: object() if name == "live_llm" else None,
+    )
+    session: Any = SimpleNamespace(config=config, items=[live])
+
+    llm_plugin.pytest_collection_finish(session)
+
+    options["collectonly"] = False
+    with pytest.raises(pytest.UsageError, match="CodeBuddy supports only wired"):
+        llm_plugin.pytest_collection_finish(session)
+
+
+@pytest.mark.parametrize("option", ["--collect-only", "--setup-plan"])
+def test_codebuddy_information_modes_allow_unwired_scenarios(
+    tmp_path: Path, option: str
+) -> None:
+    result = _run_selection(
+        tmp_path,
+        "--llm-provider",
+        "codebuddy",
+        option,
+        "-q",
+        live_name="test_llm_authors_backtests_and_queries_results",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (
+        "CodeBuddy supports only wired scenarios" not in result.stdout + result.stderr
+    )
+    assert not (tmp_path / "model.ran").exists()
+    assert not (tmp_path / "unwired.ran").exists()
+
+
 @pytest.mark.parametrize(
     ("options", "diagnostic"),
     [
@@ -724,6 +787,16 @@ def test_codebuddy_script_rejects_provider_override_from_response_file(
     )
     assert "fixed to codebuddy" in result.stderr
     assert "Live-test prerequisites passed" not in result.stdout
+
+
+def test_codebuddy_script_collect_only_lists_all_missing_input_cases() -> None:
+    result = _run_codebuddy_script(
+        "--collect-only", "-q", "-k", "novice_missing_input_asks_before_work"
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "4 selected" in result.stdout
+    assert "unsupported selection" not in result.stderr
 
 
 def test_codebuddy_script_accepts_response_file_without_provider_override(
