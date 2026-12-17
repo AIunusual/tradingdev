@@ -3506,6 +3506,89 @@ def test_settle_stdin_close_does_not_cancel_a_pending_waiter(
     asyncio.run(scenario())
 
 
+def test_stdin_close_settlement_cancellation_preserves_failure_and_retains_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n"
+        "    break\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    async def cancel_settlement(waiter: Any) -> None:
+        del waiter
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(codebuddy_harness, "_settle_stdin_close", cancel_settlement)
+    settled: list[int] = []
+    original_settle = codebuddy_harness._settle_reader_after_interrupt
+
+    async def record_settle(reader: asyncio.Future[Any]) -> None:
+        settled.append(id(reader))
+        await original_settle(reader)
+
+    monkeypatch.setattr(
+        codebuddy_harness, "_settle_reader_after_interrupt", record_settle
+    )
+
+    async def fail_reply(turn: Any) -> str:
+        del turn
+        raise RuntimeError("callback exploded")
+
+    with pytest.raises(RuntimeError, match="callback exploded") as caught:
+        asyncio.run(
+            codebuddy_harness.run_codebuddy(tmp_path, "prompt", user_reply=fail_reply)
+        )
+
+    notes = "\n".join(getattr(caught.value, "__notes__", ()))
+    assert "stdin close settlement was interrupted" in notes
+    assert settled
+    assert any(
+        isinstance(item, ProcessCleanupError)
+        and tmp_path.resolve() in item.retained_workspaces
+        for item in _cause_chain(caught.value)
+    )
+
+
+def test_stdin_close_settlement_cancellation_without_prior_failure_retains_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n"
+        "    break\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    async def cancel_settlement(waiter: Any) -> None:
+        del waiter
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(codebuddy_harness, "_settle_stdin_close", cancel_settlement)
+
+    with pytest.raises(asyncio.CancelledError) as caught:
+        asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
+
+    assert any(
+        isinstance(item, ProcessCleanupError)
+        and tmp_path.resolve() in item.retained_workspaces
+        for item in _cause_chain(caught.value)
+    )
+
+
 def test_stdin_close_timeout_does_not_cancel_the_shared_close_future(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3528,6 +3611,27 @@ def test_stdin_close_timeout_does_not_cancel_the_shared_close_future(
     fake.chmod(0o755)
     monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
     monkeypatch.setattr(codebuddy_harness, "_STDIN_CLOSE_SECONDS", 0.05)
+    monkeypatch.setattr(codebuddy_harness, "_LEADER_GRACE_SECONDS", 0.01)
+
+    original_create = asyncio.create_subprocess_exec
+
+    async def create_with_large_stdin_buffer(*args: Any, **kwargs: Any) -> Any:
+        process = await original_create(*args, **kwargs)
+        assert process.stdin is not None
+        process.stdin.transport.set_write_buffer_limits(high=4 * 1024 * 1024, low=1024)
+        return process
+
+    pending_at_close: list[int] = []
+    original_close = asyncio.StreamWriter.close
+
+    def record_close(self: Any) -> None:
+        pending_at_close.append(self.transport.get_write_buffer_size())
+        original_close(self)
+
+    monkeypatch.setattr(
+        asyncio, "create_subprocess_exec", create_with_large_stdin_buffer
+    )
+    monkeypatch.setattr(asyncio.StreamWriter, "close", record_close)
 
     errors: list[dict[str, Any]] = []
     loop = asyncio.new_event_loop()
@@ -3536,9 +3640,11 @@ def test_stdin_close_timeout_does_not_cancel_the_shared_close_future(
         with pytest.raises(AssertionError, match="stdin did not close"):
             loop.run_until_complete(
                 codebuddy_harness.run_codebuddy(
-                    tmp_path, "x" * 100_000, timeout_seconds=10
+                    tmp_path, "x" * 1_000_000, timeout_seconds=10
                 )
             )
+        assert pending_at_close
+        assert pending_at_close[0] > 0
         loop.run_until_complete(asyncio.sleep(0.05))
         assert errors == []
         _assert_recorded_child_stopped(pid_path, identity_path)

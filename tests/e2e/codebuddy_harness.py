@@ -644,7 +644,20 @@ async def run_codebuddy(
                     raise cleanup_error from inspection_error
             finally:
                 try:
-                    await _settle_stdin_close(stdin_close_waiter)
+                    try:
+                        await _settle_stdin_close(stdin_close_waiter)
+                    except BaseException as error:
+                        detail = "CodeBuddy stdin close settlement was interrupted"
+                        marker = ProcessCleanupError(detail)
+                        marker.retain(root, "CodeBuddy test workspace")
+                        error.add_note(detail)
+                        error.__cause__ = marker
+                        if conversation_error is None:
+                            conversation_error = error
+                        else:
+                            _attach_retention_marker(conversation_error, marker, detail)
+                        await _settle_reader_after_interrupt(reader)
+                        raise error
                     if leader_exit_code is None:
                         try:
                             exit_code = await _wait_for_leader_exit(
