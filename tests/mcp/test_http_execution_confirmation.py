@@ -6,6 +6,9 @@ import asyncio
 import hashlib
 import json
 import socket
+import sqlite3
+from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -129,6 +132,102 @@ def test_http_confirmation_transfer_rejects_changed_bytes(
             rejected = await client.call("get_artifact", **arguments, offset=offset)
             assert rejected["code"] == "artifact_content_changed"
             assert "content" not in rejected
+            assert runtime.context.runner.calls == []
+            assert runtime.context.service.jobs.list_all_jobs() == []
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("fault", [None, "changed", "missing"])
+def test_confirmation_delivery_retry_keeps_plan_state_and_expiry(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fault: str | None
+) -> None:
+    """Issue #312: every delivery retry uses the same registered identity and plan."""
+
+    async def check() -> None:
+        async with (
+            http_plan_server(monkeypatch) as runtime,
+            runtime.connect() as client,
+        ):
+            prepared = await client.call(
+                "prepare_backtest", **runtime.context.arguments
+            )
+            document = prepared["confirmation_artifact"]
+            before = await client.call(
+                "get_execution_plan", plan_id=prepared["plan_id"]
+            )
+            assert before == prepared
+            arguments = {
+                "artifact_id": document["artifact_id"],
+                "include_content": True,
+                "expected_sha256": document["sha256"],
+            }
+            original = Path(document["server_path"]).read_bytes()
+
+            if fault in {"changed", "missing"}:
+                path = Path(document["server_path"])
+                if fault == "changed":
+                    path.write_bytes(original + b"changed")
+                else:
+                    path.unlink()
+                rejected = await client.call("get_artifact", **arguments)
+                assert rejected["code"] == (
+                    "artifact_content_changed"
+                    if fault == "changed"
+                    else "artifact_file_missing"
+                )
+                assert "content" not in rejected
+                retry = await client.call("get_artifact", **arguments)
+                assert retry == rejected
+                lookup = await client.call(
+                    "get_execution_plan", plan_id=prepared["plan_id"]
+                )
+                assert lookup["success"] is False
+                assert lookup["code"] == "execution_plan_invalid"
+                assert lookup["error"]
+                database = runtime.root / "workspace" / "tradingdev.sqlite"
+                with closing(
+                    sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)
+                ) as conn:
+                    rows = conn.execute(
+                        "SELECT payload, state FROM execution_plans WHERE plan_id=?",
+                        (prepared["plan_id"],),
+                    ).fetchall()
+                assert len(rows) == 1 and rows[0][1] == "ready"
+                saved_expiry = json.loads(rows[0][0])["expires_at"]
+                assert datetime.fromisoformat(saved_expiry) == datetime.fromisoformat(
+                    before["expires_at"]
+                )
+            else:
+                pages: list[str] = []
+                page = await client.call("get_artifact", **arguments)
+                assert page["success"]
+                while page["content_page"]["next_offset"] is not None:
+                    pages.append(page["content"])
+                    page = await client.call(
+                        "get_artifact",
+                        **arguments,
+                        offset=page["content_page"]["next_offset"],
+                    )
+                    assert page["success"], page
+                pages.append(page["content"])
+                delivered = tmp_path / "verified shared confirmation.html"
+                delivered.write_text("".join(pages), encoding="utf-8")
+                assert delivered.read_bytes() == original
+                assert (
+                    hashlib.sha256(delivered.read_bytes()).hexdigest()
+                    == document["sha256"]
+                )
+                # Retrying the same verified delivery cannot alter the artifact.
+                first_page = await client.call("get_artifact", **arguments)
+                assert first_page == await client.call("get_artifact", **arguments)
+                after = await client.call(
+                    "get_execution_plan", plan_id=prepared["plan_id"]
+                )
+                assert after == before
+                assert after["status"] == "ready"
+                assert after["expires_at"] == before["expires_at"]
+
             assert runtime.context.runner.calls == []
             assert runtime.context.service.jobs.list_all_jobs() == []
 

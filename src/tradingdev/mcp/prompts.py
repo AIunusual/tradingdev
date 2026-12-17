@@ -65,14 +65,15 @@ Strategy development workflow
 
 5. Present the prepared plan for review (all prepare_* tools).
    - Use get_artifact_download with confirmation_artifact's ID/hash for HTTP
-     delivery. If unavailable, get_artifact describes complete, hash-bound copying
-     through the host's file/attachment mechanism. Link server_path only when that
-     exact path is accessible to the user; transport alone does not prove access.
-     Present one readable HTML link on a normal Markdown line, preserving its exact
-     destination (encode special path characters). No code block, file:// or invented
-     URI. Do not paste the entire plan data or append an inaccessible original link.
-   - If delivery is unavailable, explain the limitation and stop; do not claim the
-     user can read the HTML or ask for approval of an undelivered document.
+     delivery. If it fails, use get_artifact hash-bound rules: verify a shared
+     original or copy a private server path. Link server_path only when the user
+     can open that exact path; transport alone does not prove access. Present one
+     readable HTML link on a Markdown line, preserve its destination (encode
+     special path characters). No code block, file:// or invented URI. Do not
+     paste plan data or append an inaccessible original link.
+   - If delivery is unavailable, explain and stop; do not claim the user can read
+     the HTML or ask for approval of an undelivered document. Retry with the same
+     ID/hash; delivery retries do not change plan state or expiry.
    - After delivery, quote confirmation_summary verbatim, preferably as a Markdown
      blockquote. Preserve every label, value, unit and train/test role; do not
      recalculate or shorten the execution assumptions needed for approval.

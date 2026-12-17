@@ -323,6 +323,71 @@ def test_confirmation_rules_are_shared_with_brief_tool_reminders(
     assert "cannot prove the decision's human origin" in decision
 
 
+def test_confirmation_delivery_contract_covers_shared_original_and_private_copy(
+    runtime_root: Path,
+) -> None:
+    """Issue #312: failure branches must be discoverable at MCP and in contracts."""
+    server = create_server(WorkspacePaths(runtime_root / "workspace"))
+    assert server.instructions is not None
+    instructions = " ".join(server.instructions.split())
+    assert "delivery retries do not change plan state or expiry" in instructions
+    assert "shared original" in instructions
+    assert "private server path" in instructions
+    assert "preserve its destination (encode special path characters)" in instructions
+
+    tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
+    artifact = " ".join((tools["get_artifact"].description or "").split())
+    download = " ".join((tools["get_artifact_download"].description or "").split())
+    for phrase in (
+        "pass its sha256 as expected_sha256 on every page",
+        "concatenate the UTF-8 text unchanged",
+        "link that same verified original",
+        "encode special path characters",
+        "A missing, partial or hash-changed file is a delivery failure",
+        "stop while waiting for confirmation",
+    ):
+        assert phrase in artifact, phrase
+    for phrase in (
+        "choose delivery by what the reader can actually open",
+        "verify that exact file with get_artifact",
+        "encode special path characters",
+        "For a private server path, page from offset=0",
+    ):
+        assert phrase in download, phrase
+
+    root = Path(__file__).resolve().parents[2]
+    plan_contract = " ".join(
+        (root / "docs" / "execution_plans.md").read_text(encoding="utf-8").split()
+    )
+    requirement = (root / "docs" / "requirements" / "execution.md").read_text(
+        encoding="utf-8"
+    )
+    for phrase in (
+        "verified shared original",
+        "private server path",
+        "Delivery retries keep the plan state and expiry unchanged",
+        "plan remains `ready`, waiting for confirmation",
+    ):
+        assert phrase in plan_contract, phrase
+    for phrase in (
+        "共用路徑可讀",
+        "確認單登錄的 SHA-256",
+        "核對原檔",
+        "無法取得完整檔案或檔案內容已變更",
+        "重試交付維持原計畫狀態與期限",
+        "tests/mcp/test_execution_plans.py",
+        "重試時計畫狀態與期限不變",
+    ):
+        assert phrase in requirement, phrase
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    for phrase in (
+        "核對原檔的已登錄 SHA-256",
+        "重試不會延長計畫有效期",
+        "docs/execution_plans.md#execution-plans-and-confirmation-documents",
+    ):
+        assert phrase in readme, phrase
+
+
 def test_preparation_schema_separates_code_checks_from_historical_execution(
     runtime_root: Path,
 ) -> None:
