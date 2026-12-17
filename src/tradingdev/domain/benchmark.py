@@ -247,6 +247,47 @@ def buy_and_hold(
     )
 
 
+# Stored datetime resolutions, coarsest first, with the nanoseconds each one
+# holds. Alignment compares two series at the coarser of their resolutions
+# instead of widening one to the other's: widening a far-future instant to
+# nanoseconds raises OutOfBoundsDatetime and used to leave the whole
+# performance artifact unpublished (issue #318).
+_RESOLUTION_NANOSECONDS = MappingProxyType(
+    {"s": 1_000_000_000, "ms": 1_000_000, "us": 1_000, "ns": 1}
+)
+
+
+def _coarser_resolution(left: pd.DatetimeIndex, right: pd.DatetimeIndex) -> str:
+    """Return the coarser stored resolution of two indexes."""
+    return max((left.unit, right.unit), key=_RESOLUTION_NANOSECONDS.__getitem__)
+
+
+def _utc_values(index: pd.DatetimeIndex) -> npt.NDArray[np.datetime64]:
+    """Return the index as naive UTC instants, so they compare as values."""
+    naive = index.tz_convert("UTC").tz_localize(None) if index.tz else index
+    return naive.to_numpy()
+
+
+def _on_resolution(
+    index: pd.DatetimeIndex, resolution: str
+) -> tuple[pd.DatetimeIndex, npt.NDArray[np.bool_]]:
+    """Narrow ``index`` to ``resolution`` and report which instants survived.
+
+    An instant that does not land exactly on the coarser grid has no equal
+    instant in a series stored at that resolution, so dropping it can remove
+    no match; the caller still counts it as an unaligned bar.
+    """
+    if index.unit == resolution:
+        return index, np.ones(len(index), dtype=bool)
+    values = _utc_values(index)
+    # Truncate to the coarser grid and back; only exact instants survive the
+    # round trip. ``round_ok=False`` then keeps the cast self-checking: a value
+    # that is not on the grid must fail rather than be silently truncated.
+    narrowed = values.astype(f"datetime64[{resolution}]").astype(values.dtype)
+    exact = values == narrowed
+    return index[exact].as_unit(resolution, round_ok=False), exact
+
+
 def aligned_closes(
     evidence: BenchmarkEvidence, timestamps: pd.DatetimeIndex
 ) -> tuple[pd.DatetimeIndex, npt.NDArray[np.float64], int]:
@@ -254,15 +295,31 @@ def aligned_closes(
 
     Returns the shared timestamps, their closes and how many scope bars the
     baseline is missing. Bars are never filled or shifted: an absent benchmark
-    observation is reported, not replaced by the previous close.
+    observation is reported, not replaced by the previous close. The shared
+    bars keep the scope's order.
+
+    Bars pair on the exact UTC instant, so a baseline stored in microseconds
+    and a scope stored in nanoseconds still match. Precision only decides
+    which instants can be represented, never which ones are equal: a price
+    one nanosecond away is a different bar and is never substituted.
     """
     if evidence.timestamps is None or evidence.closes is None:
         raise ValueError("Benchmark evidence has no observations")
-    series = pd.Series(evidence.closes, index=evidence.timestamps)
-    selected = series.reindex(timestamps)
-    present = selected.dropna()
+    if (evidence.timestamps.tz is None) != (timestamps.tz is None):
+        raise ValueError(
+            "Benchmark and scope timestamps must both be timezone-aware or both naive"
+        )
+    prices = np.asarray(evidence.closes, dtype=np.float64)
+    if len(prices) != len(evidence.timestamps):
+        raise ValueError("Benchmark closes do not align with its timestamps")
+    resolution = _coarser_resolution(evidence.timestamps, timestamps)
+    observed, observed_exact = _on_resolution(evidence.timestamps, resolution)
+    scoped, scoped_exact = _on_resolution(timestamps, resolution)
+    selected = pd.Series(prices[observed_exact], index=observed).reindex(scoped)
+    matched = ~selected.isna().to_numpy()
+    present = np.flatnonzero(scoped_exact)[matched]
     return (
-        pd.DatetimeIndex(present.index),
-        np.asarray(present.to_numpy(), dtype=np.float64),
-        int(selected.isna().sum()),
+        pd.DatetimeIndex(timestamps[present]),
+        np.asarray(selected.to_numpy()[matched], dtype=np.float64),
+        int(len(timestamps) - len(present)),
     )

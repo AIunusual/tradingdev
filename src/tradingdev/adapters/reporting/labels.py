@@ -70,6 +70,7 @@ _REASON_LABELS = {
     "benchmark_data_unavailable": "基準行情無法取得",
     "invalid_benchmark_prices": "基準收盤價不是有限正數",
     "no_shared_observations": "基準與回測 K 線沒有共同的時間戳",
+    "benchmark_alignment_failed": "基準與回測 K 線的時間戳無法對齊",
     "invalid_benchmark_cost_settings": "回測的成本設定無法套用到基準",
     "invalid_benchmark_execution": "基準成交設定或計算金額無效，無法建立基準",
     "benchmark_metrics_failed": "基準權益無法換算成績效指標",
