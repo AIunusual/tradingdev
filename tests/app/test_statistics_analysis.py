@@ -376,6 +376,59 @@ def test_overflowing_trade_notional_preserves_other_saved_analysis(
     assert reason.reason in Path(response.artifact.path).read_text(encoding="utf-8")
 
 
+def test_input_settings_may_be_null_without_a_reason(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+) -> None:
+    """init_cash and periods_per_year are frozen inputs, not computed metrics."""
+    workspace, store, service = storage
+    _publish(workspace, store, run_id="volume", mode="volume")
+    _publish(
+        workspace,
+        store,
+        run_id="no-annualisation",
+        settings=_settings(periods_per_year=None),
+    )
+    volume = StatisticsAnalysisResponse.model_validate(service.analyze("volume"))
+    assert volume.summary.status == "available"
+    assert volume.summary.result is not None
+    assert volume.summary.result.init_cash is None
+    assert "init_cash" not in volume.summary.result.unavailable
+    assert volume.summary.result.unavailable["total_return"] == "not_applicable"
+
+    no_annualisation = StatisticsAnalysisResponse.model_validate(
+        service.analyze("no-annualisation")
+    )
+    assert no_annualisation.summary.status == "available"
+    result = no_annualisation.summary.result
+    assert result is not None
+    assert result.periods_per_year is None
+    assert "periods_per_year" not in result.unavailable
+    assert result.init_cash == 1000.0
+    assert result.unavailable["sharpe_ratio"] == "missing_annualization"
+
+
+def test_breakeven_reports_the_average_loss_as_a_magnitude(
+    storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
+) -> None:
+    """avg_loss negates losses before averaging, so the published value is positive."""
+    workspace, store, service = storage
+    _publish(
+        workspace,
+        store,
+        trades=[
+            _trade(status="closed", pnl=20.0),
+            _trade(status="closed", pnl=-10.0),
+            _trade(status="closed", pnl=-10.0),
+        ],
+    )
+    response = StatisticsAnalysisResponse.model_validate(service.analyze("run"))
+    breakeven = _breakeven(response)
+    assert breakeven.avg_win == pytest.approx(20.0)
+    assert breakeven.avg_loss == pytest.approx(10.0)
+    assert breakeven.payoff_ratio == pytest.approx(2.0)
+    assert breakeven.breakeven_win_rate == pytest.approx(1 / 3)
+
+
 def test_first_equity_is_not_the_capital_basis(
     storage: tuple[WorkspacePaths, SQLiteStore, StatisticsService],
 ) -> None:
@@ -784,10 +837,9 @@ def test_unavailable_return_ratios_report_the_applicable_basis(
     response = StatisticsAnalysisResponse.model_validate(service.analyze("run"))
     result = response.summary.result
     assert result is not None
-    assert result["sharpe_ratio"] is None
-    assert result["return_information_ratio"] is None
-    unavailable = result["unavailable"]
-    assert isinstance(unavailable, dict)
+    assert result.sharpe_ratio is None
+    assert result.return_information_ratio is None
+    unavailable = result.unavailable
     assert unavailable["sharpe_ratio"] == reason
     assert unavailable["return_information_ratio"] == reason
     assert response.inference.psr.unavailable is not None

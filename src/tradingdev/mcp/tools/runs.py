@@ -238,7 +238,10 @@ def register_statistics(mcp: MCPServer, statistics: StatisticsService) -> None:
         """Analyze a saved run's default or specified scope without rerunning it.
 
         Returns a summary, breakeven and available Sharpe inference using frozen
-        settings. Set save_artifact to publish an immutable Markdown analysis.
+        settings. The output schema lists every field of each result block, which
+        values may be null, and its calculation basis; a null metric also has a
+        reason code in that block's unavailable map. Set save_artifact to publish
+        an immutable Markdown analysis.
         """
         payload = statistics.analyze(run_id, scope, save_artifact=save_artifact)
         if payload.get("success") is False:
