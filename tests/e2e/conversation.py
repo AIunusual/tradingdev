@@ -93,6 +93,7 @@ class _AnchorCandidate:
     """An anchor destination that counts only after visible link content."""
 
     href: str | None
+    has_href: bool = False
     visible: bool = False
     emitted: bool = False
 
@@ -180,6 +181,32 @@ _VISIBILITY_VALUES = frozenset(
 )
 
 
+_DISPLAY_OUTSIDE = frozenset({"block", "inline", "run-in"})
+_DISPLAY_INSIDE = frozenset(
+    {"flow", "flow-root", "table", "flex", "grid", "ruby", "math"}
+)
+_DISPLAY_LIST_ITEM_INSIDE = frozenset({"flow", "flow-root"})
+
+
+def _valid_display(value: str) -> bool:
+    tokens = value.split()
+    if len(tokens) == 1:
+        return tokens[0] in _DISPLAY_VALUES
+    if len(set(tokens)) != len(tokens):
+        return False
+    list_item = "list-item" in tokens
+    rest = [token for token in tokens if token != "list-item"]
+    outside = [token for token in rest if token in _DISPLAY_OUTSIDE]
+    inside = [token for token in rest if token in _DISPLAY_INSIDE]
+    if len(outside) + len(inside) != len(rest):
+        return False
+    if len(outside) > 1 or len(inside) > 1:
+        return False
+    if list_item:
+        return all(token in _DISPLAY_LIST_ITEM_INSIDE for token in inside)
+    return bool(outside and inside)
+
+
 def _style_hides(style: str) -> bool:
     """Resolve inline display/visibility declarations with CSS precedence."""
     effective: dict[str, tuple[str, bool]] = {}
@@ -195,8 +222,10 @@ def _style_hides(style: str) -> bool:
         if important:
             raw = re.sub(r"!\s*important\s*$", "", raw, flags=re.IGNORECASE).strip()
         raw = raw.lower()
-        allowed = _DISPLAY_VALUES if property_name == "display" else _VISIBILITY_VALUES
-        if not raw or any(token not in allowed for token in raw.split()):
+        if property_name == "display":
+            if not _valid_display(raw):
+                continue
+        elif raw not in _VISIBILITY_VALUES:
             continue
         current = effective.get(property_name)
         if current is not None and current[1] and not important:
@@ -289,6 +318,10 @@ class _AnchorHrefs(_HTMLVisibility):
         self.hrefs: list[str] = []
         self._anchors: list[_AnchorCandidate] = []
 
+    @property
+    def suppresses_label(self) -> bool:
+        return any(anchor.has_href for anchor in self._anchors)
+
     def note_text(self, data: str) -> None:
         if not data.strip() or self.hidden:
             return
@@ -305,34 +338,18 @@ class _AnchorHrefs(_HTMLVisibility):
         super().handle_starttag(tag, attrs)
         if tag.lower() != "a":
             return
-        href = next(
-            (_http_href(value) for name, value in attrs if name.lower() == "href"),
+        raw_href = next(
+            (value for name, value in attrs if name.lower() == "href"),
             None,
         )
-        self._anchors.append(_AnchorCandidate(None if self.hidden else href))
+        href = None if self.hidden else _http_href(raw_href)
+        self._anchors.append(_AnchorCandidate(href, has_href=raw_href is not None))
 
     def handle_endtag(self, tag: str) -> None:
         super().handle_endtag(tag)
         if tag.lower() != "a" or not self._anchors:
             return
         self._anchors.pop()
-
-
-def _comment_start_outside_quotes(content: str, index: int) -> int:
-    """Find a comment marker that is not part of a quoted attribute value."""
-    quote: str | None = None
-    position = index
-    while position < len(content):
-        char = content[position]
-        if quote is not None:
-            if char == quote:
-                quote = None
-        elif char in {'"', "'"}:
-            quote = char
-        elif content.startswith("<!--", position):
-            return position
-        position += 1
-    return -1
 
 
 class _VisibleBlockHTML(_HTMLVisibility):
@@ -348,11 +365,12 @@ class _VisibleBlockHTML(_HTMLVisibility):
         self.tokens.append(("separator", _html_separator(tag)))
         if tag.lower() != "a":
             return
-        href = next(
-            (_http_href(value) for name, value in attrs if name.lower() == "href"),
+        raw_href = next(
+            (value for name, value in attrs if name.lower() == "href"),
             None,
         )
-        self._anchors.append(_AnchorCandidate(None if self.hidden else href))
+        href = None if self.hidden else _http_href(raw_href)
+        self._anchors.append(_AnchorCandidate(href, has_href=raw_href is not None))
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         super().handle_startendtag(tag, attrs)
@@ -361,7 +379,8 @@ class _VisibleBlockHTML(_HTMLVisibility):
     def handle_data(self, data: str) -> None:
         if self.hidden:
             return
-        self.tokens.append(("text", data))
+        if not any(anchor.has_href for anchor in self._anchors):
+            self.tokens.append(("text", data))
         if not data.strip():
             return
         for anchor in self._anchors:
@@ -378,20 +397,11 @@ class _VisibleBlockHTML(_HTMLVisibility):
 
 
 def _visible_html_block(content: str, state: _HTMLVisibility) -> list[tuple[str, str]]:
-    """Drop HTML comments and keep visible block tokens with shared state."""
-    parts: list[str] = []
-    index = 0
-    while True:
-        start = _comment_start_outside_quotes(content, index)
-        if start < 0:
-            parts.append(content[index:])
-            parser = _VisibleBlockHTML(state)
-            parser.feed("".join(parts))
-            parser.close()
-            return parser.tokens
-        parts.append(content[index:start])
-        end = content.find("-->", start + len("<!--"))
-        index = len(content) if end < 0 else end + len("-->")
+    """Keep visible block tokens and anchors with shared HTML state."""
+    parser = _VisibleBlockHTML(state)
+    parser.feed(content)
+    parser.close()
+    return parser.tokens
 
 
 def _apply_html_visibility(content: str, visibility: _HTMLVisibility) -> None:
@@ -451,15 +461,18 @@ def delivered_http_links(text: str) -> list[str]:
             parts: list[str] = []
             destinations: list[str] = []
             markdown_visible: list[bool] = []
+            markdown_link_depth = 0
             anchors = _AnchorHrefs(visibility)
             for child in block.children or []:
                 if child.type == "link_open":
                     flush(parts)
+                    markdown_link_depth += 1
                     destinations.append(
                         "" if visibility.hidden else str(child.attrGet("href") or "")
                     )
                     markdown_visible.append(False)
                 elif child.type == "link_close":
+                    markdown_link_depth -= 1
                     visible = markdown_visible.pop()
                     destination = destinations.pop()
                     flush(parts)
@@ -477,7 +490,12 @@ def delivered_http_links(text: str) -> list[str]:
                     parts.append(separator)
                 elif child.type in {"text", "code_inline"}:
                     if not visibility.hidden:
-                        parts.append(child.content)
+                        if markdown_link_depth:
+                            if markdown_visible and child.content.strip():
+                                markdown_visible[-1] = True
+                            continue
+                        if not anchors.suppresses_label:
+                            parts.append(child.content)
                         before = len(anchors.hrefs)
                         anchors.note_text(child.content)
                         new_hrefs = anchors.hrefs[before:]

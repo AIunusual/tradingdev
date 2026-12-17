@@ -815,6 +815,75 @@ def test_delivered_http_links_keep_bare_url_before_markdown_destination() -> Non
     assert delivered_http_links(text) == [first, second]
 
 
+def test_delivered_http_links_count_markdown_destination_not_url_label() -> None:
+    label = "https://example.invalid/report"
+    text = f"[{label}]({_DOWNLOAD_URL})"
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
+def test_delivered_http_links_keep_bare_urls_outside_link_labels() -> None:
+    first = "https://example.invalid/first"
+    label = "https://example.invalid/label"
+    last = "https://example.invalid/last"
+    text = f"{first} [{label}]({_DOWNLOAD_URL}) {last}"
+
+    assert delivered_http_links(text) == [first, _DOWNLOAD_URL, last]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '<div><a href="https://dest.example/u">https://example.invalid/report</a></div>',
+        '下載：<a href="https://dest.example/u">https://example.invalid/report</a>',
+    ],
+    ids=["block-anchor", "inline-anchor"],
+)
+def test_delivered_http_links_count_html_anchor_destination_not_url_label(
+    text: str,
+) -> None:
+    assert delivered_http_links(text) == ["https://dest.example/u"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "<div><a>https://example.invalid/bare</a></div>",
+        "下載：<a>https://example.invalid/bare</a>",
+    ],
+    ids=["block-anchor", "inline-anchor"],
+)
+def test_delivered_http_links_keep_bare_url_in_an_anchor_without_href(
+    text: str,
+) -> None:
+    assert delivered_http_links(text) == ["https://example.invalid/bare"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '<div><a href="ftp://example.invalid/file">https://example.invalid/label</a></div>',
+        '下載：<a href="ftp://example.invalid/file">https://example.invalid/label</a>',
+    ],
+    ids=["block-anchor", "inline-anchor"],
+)
+def test_delivered_http_links_suppress_label_url_in_non_http_anchor(
+    text: str,
+) -> None:
+    assert delivered_http_links(text) == []
+
+
+@pytest.mark.parametrize("tag", ["style", "script"])
+def test_delivered_http_links_preserve_raw_text_closing_tag_with_comment_marker(
+    tag: str,
+) -> None:
+    hidden = f"<{tag}>/* <!-- */</{tag}>"
+    text = f"{hidden}\n\n[下載]({_DOWNLOAD_URL})"
+
+    assert delivered_http_links(hidden) == []
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
 def test_delivered_http_links_deduplicate_repeated_markdown_destinations() -> None:
     url = "https://example.invalid/repeated"
     text = f"[下載]({url}) 再次 [開啟]({url})"
@@ -1206,6 +1275,14 @@ def test_comparison_prose_ignores_hidden_html_blocks_but_keeps_visible_pair() ->
         ("display:none; display:bogus", False),
         ("display:bogus; display:block", True),
         ("visibility:hidden; visibility:bogus", False),
+        ("display:none; display:none block", False),
+        ("display:none; display:block block", False),
+        ("display:none; display:block inline flow", False),
+        ("display:none; display:block flow", True),
+        ("display:none; display:flow-root inline", True),
+        ("display:none; display:list-item block flow", True),
+        ("display:none; display:list-item flex", False),
+        ("visibility:hidden; visibility:visible hidden", False),
     ],
 )
 def test_delivered_http_links_resolve_effective_inline_style(

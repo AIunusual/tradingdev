@@ -392,11 +392,44 @@ def test_accepts_full_version_that_excludes_an_unrequired_section() -> None:
     [
         "第一份包含總覽與設定；另一份包含設定與研究，共 11 個章節。",
         "第一份包含總覽與設定；另一份沒有設定，也沒有總覽。",
+        "第一份包含總覽與設定；另一份沒有總覽與設定。",
+        "第一份包含總覽與設定；另一份沒有總覽或設定。",
+        "第一份包含總覽與設定；另一份只有設定與研究。",
+        "第一份包含總覽與設定；另一份只有設定與績效分析。",
     ],
 )
 def test_rejects_incorrect_settings_only_claims(text: str) -> None:
     with pytest.raises(AssertionError):
         _assert_html_evidence(_turn(text, manifest_ids=(FIRST, SECOND)))
+
+
+def test_accepts_settings_only_claim_that_excludes_research() -> None:
+    _assert_html_evidence(
+        _turn(
+            "第一份包含總覽與設定；另一份只有設定，不含研究。",
+            manifest_ids=(FIRST, SECOND),
+        )
+    )
+
+
+def test_accepts_settings_only_claim_mentioning_html_delivery() -> None:
+    _assert_html_evidence(
+        _turn(
+            "第一份包含總覽與設定；另一份只有設定，可下載 HTML 報告。",
+            manifest_ids=(FIRST, SECOND),
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "第一份包含總覽與設定，而第二份只有設定。",
+        "第一份包含總覽與設定，但第二份只有設定。",
+    ],
+)
+def test_accepts_conjunction_before_the_next_version_label(text: str) -> None:
+    _assert_html_evidence(_turn(text, manifest_ids=(FIRST, SECOND)))
 
 
 def test_rejects_comparison_hidden_in_an_html_block() -> None:

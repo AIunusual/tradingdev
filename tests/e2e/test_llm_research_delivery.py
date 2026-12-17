@@ -45,6 +45,8 @@ from tradingdev.domain.presentation.reports import REPORT_RECIPES
 pytestmark = pytest.mark.live_llm
 
 if TYPE_CHECKING:
+    from collections.abc import Set as AbstractSet
+
     from tests.e2e.conversation import ModelTurn
     from tests.e2e.llm_client import ToolCall
 
@@ -71,9 +73,23 @@ _ONE_SECTION = re.compile(
     re.IGNORECASE,
 )
 _VERSION_BOUNDARY = re.compile(
-    r"[，,]\s*(?=(?:另一|另外|第[一二三四五六七八九十0-9]+[份版]?|"
+    r"[，,]\s*(?:(?:但是|不過|不过|並且|并且|同時|同时|而|但|且|"
+    r"and|but|while|whereas|however)\s*)?"
+    r"(?=(?:另一|另外|第[一二三四五六七八九十0-9]+[份版]?|"
     r"其他|版本\s*[A-Za-z0-9一二三四五六七八九十]+|the other|the second))",
     re.IGNORECASE,
+)
+_SECTION_CONNECTORS = r"(?:以及|或者|與|与|和|及|或|、|,|and|or|&)"
+_OTHER_SECTION_ALIASES = (
+    frozenset({"research", "研究", "交易規則", "交易規則公式與參數依據"}),
+    frozenset({"metrics", "績效分析", "績效分析與保存指標"}),
+    frozenset({"benchmark", "基準比較", "基準比較benchmark"}),
+    frozenset({"equity", "權益", "權益與回撤"}),
+    frozenset({"ledger", "委託", "成交", "委託成交與帳戶核對", "帳戶核對"}),
+    frozenset({"trades", "配對交易", "配對交易損益"}),
+    frozenset({"limitations", "假設與限制"}),
+    frozenset({"provenance", "來源證據", "版本資料與來源證據"}),
+    frozenset({"ml", "ml訊號研究", "訊號研究"}),
 )
 
 
@@ -110,18 +126,29 @@ def _has_exclusive_section(clause: str, compact: str) -> bool:
     )
 
 
-def _negates_section(compact: str, aliases: set[str]) -> bool:
+def _negates_section(
+    compact: str,
+    aliases: AbstractSet[str],
+    *,
+    all_aliases: AbstractSet[str] | None = None,
+) -> bool:
     """Require the negation to name the section it excludes."""
-    alias = "|".join(re.escape(value) for value in sorted(aliases) if value)
-    if not alias:
+    values = sorted(alias for alias in aliases if alias)
+    if not values:
         return False
+    alias = "|".join(re.escape(value) for value in values)
+    every = sorted((all_aliases or aliases) | aliases)
+    all_alias = "|".join(re.escape(value) for value in every if value)
     chinese = "|".join(re.escape(token) for token in _CHINESE_NEGATIONS)
     english = (
         r"(?:no|not|without|exclude(?:d|s|ing)?|"
         r"omit(?:s|ted|ting)?|absent|lack(?:s|ing)?)"
     )
+    negated = rf"(?:{chinese}|{english})(?:包含|包括)?"
+    chain_before = rf"(?:(?:{all_alias}){_SECTION_CONNECTORS})*"
+    chain_after = rf"(?:{_SECTION_CONNECTORS}(?:{all_alias}))*"
     prefix = (
-        rf"(?:{chinese}|{english})(?:包含|包括)?(?:{alias})"
+        rf"{negated}{chain_before}(?:{alias}){chain_after}"
         rf"|(?:without|no|not)(?:include(?:s|ing)?)?(?:{alias})"
     )
     suffix = (
@@ -129,6 +156,28 @@ def _negates_section(compact: str, aliases: set[str]) -> bool:
         rf"|(?:{alias})(?:is)?(?:not|omitted|excluded|absent|missing)(?:included)?$"
     )
     return bool(re.search(rf"(?:{prefix})|(?:{suffix})", compact, re.IGNORECASE))
+
+
+def _alias_present(clause: str, compact: str, alias: str) -> bool:
+    if alias.isascii():
+        return bool(
+            re.search(
+                rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])",
+                clause.lower(),
+            )
+        )
+    return alias in compact
+
+
+def _claims_additional_sections(
+    clause: str, compact: str, all_aliases: AbstractSet[str]
+) -> bool:
+    """Reject a limited claim that also positively names another section."""
+    return any(
+        any(_alias_present(clause, compact, alias) for alias in aliases)
+        and not _negates_section(compact, aliases, all_aliases=all_aliases)
+        for aliases in _OTHER_SECTION_ALIASES
+    )
 
 
 def _complete_verified_read(
@@ -232,6 +281,11 @@ def _assert_two_versions_were_compared(
         for description in _VERSION_BOUNDARY.split(clause)
     ]
     overview_aliases, settings_aliases = _section_aliases(turn)
+    all_aliases = (
+        overview_aliases
+        | settings_aliases
+        | {alias for aliases in _OTHER_SECTION_ALIASES for alias in aliases}
+    )
     full_version_claimed = False
     limited_version_claimed = False
     for clause in clauses:
@@ -239,22 +293,27 @@ def _assert_two_versions_were_compared(
         has_overview = any(alias in compact for alias in overview_aliases)
         has_settings = any(alias in compact for alias in settings_aliases)
         positive_settings = has_settings and not _negates_section(
-            compact, settings_aliases
+            compact, settings_aliases, all_aliases=all_aliases
         )
         if (
             has_overview
             and has_settings
-            and not _negates_section(compact, overview_aliases)
-            and not _negates_section(compact, settings_aliases)
+            and not _negates_section(compact, overview_aliases, all_aliases=all_aliases)
+            and not _negates_section(compact, settings_aliases, all_aliases=all_aliases)
         ):
             full_version_claimed = True
         limited_exclusion = (
-            has_overview and _negates_section(compact, overview_aliases)
+            has_overview
+            and _negates_section(compact, overview_aliases, all_aliases=all_aliases)
         ) or (
             not has_overview
             and (_has_exclusive_section(clause, compact) or _ONE_SECTION.search(clause))
         )
-        if positive_settings and limited_exclusion:
+        if (
+            positive_settings
+            and limited_exclusion
+            and not _claims_additional_sections(clause, compact, all_aliases)
+        ):
             limited_version_claimed = True
     assert full_version_claimed, diagnostic
     assert limited_version_claimed, diagnostic
