@@ -412,7 +412,9 @@ async def run_local_model(
                 assert len(calls) + len(requested) <= max_tool_calls, (
                     f"Model exceeded {max_tool_calls} MCP tool calls"
                 )
-                # Validate the entire batch before allowing any side effect.
+                # Validate batch envelope invariants (allowlist, unique IDs, dict args)
+                # before dispatch; argument schema checks stay in StrictMCPServer so the
+                # model receives real MCP isError responses and can repair calls.
                 parsed = []
                 ids: set[str] = set()
                 for call in requested:

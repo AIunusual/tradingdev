@@ -801,6 +801,149 @@ def test_gemini_client_round_trips_against_real_stdio_mcp_server(
         )
 
 
+@pytest.mark.integration
+def test_gemini_client_receives_real_mcp_schema_errors_and_repairs_calls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "offline-mock-transport-key")
+    with temporary_mcp_workspace() as workspace:
+        step = 0
+
+        async def run() -> list[ToolCall]:
+            def respond(request: httpx.Request) -> httpx.Response:
+                nonlocal step
+                step += 1
+                if step == 1:
+                    return _gemini_response(
+                        [
+                            {
+                                "functionCall": {
+                                    "id": "list",
+                                    "name": "list_strategies",
+                                    "args": {"kind": "bundled"},
+                                }
+                            },
+                            {
+                                "functionCall": {
+                                    "id": "semantic-missing",
+                                    "name": "get_strategy",
+                                    "args": {"strategy_id": "missing_strategy"},
+                                }
+                            },
+                            {
+                                "functionCall": {
+                                    "id": "unknown-key",
+                                    "name": "get_strategy",
+                                    "args": {
+                                        "strategy_id": "kd_crossover",
+                                        "strateg_id": "typo",
+                                    },
+                                }
+                            },
+                            {
+                                "functionCall": {
+                                    "id": "missing-required",
+                                    "name": "get_strategy",
+                                    "args": {},
+                                }
+                            },
+                        ]
+                    )
+                if step == 2:
+                    body = json.loads(request.content)
+                    user_turn = body["contents"][-1]
+                    assert user_turn["role"] == "user"
+                    parts = user_turn["parts"]
+                    assert [p["functionResponse"]["id"] for p in parts] == [
+                        "list",
+                        "semantic-missing",
+                        "unknown-key",
+                        "missing-required",
+                    ]
+                    by_id = {
+                        p["functionResponse"]["id"]: p["functionResponse"]["response"]
+                        for p in parts
+                    }
+
+                    listed = by_id["list"]
+                    assert listed["isError"] is False
+                    assert any(
+                        item["strategy_id"] == "kd_crossover"
+                        for item in listed["structuredContent"]["items"]
+                    )
+
+                    semantic = by_id["semantic-missing"]
+                    assert semantic["isError"] is False
+                    semantic_result = semantic["structuredContent"]["result"]
+                    assert semantic_result["success"] is False
+                    assert "missing_strategy" in semantic_result["error"]
+
+                    unknown_key = by_id["unknown-key"]
+                    assert unknown_key["isError"] is True
+                    assert any(
+                        "Unknown arguments for get_strategy: strateg_id"
+                        in item.get("text", "")
+                        for item in unknown_key["content"]
+                    )
+
+                    missing_req = by_id["missing-required"]
+                    assert missing_req["isError"] is True
+                    assert any(
+                        "strategy_id" in item.get("text", "")
+                        for item in missing_req["content"]
+                    )
+
+                    return _gemini_response(
+                        [
+                            {
+                                "functionCall": {
+                                    "id": "repaired",
+                                    "name": "get_strategy",
+                                    "args": {"strategy_id": "kd_crossover"},
+                                }
+                            }
+                        ]
+                    )
+
+                assert step == 3
+                body = json.loads(request.content)
+                repaired_parts = body["contents"][-1]["parts"]
+                assert len(repaired_parts) == 1
+                repaired_fr = repaired_parts[0]["functionResponse"]
+                assert repaired_fr["id"] == "repaired"
+                repaired_resp = repaired_fr["response"]
+                assert repaired_resp["isError"] is False
+                result = repaired_resp["structuredContent"]["result"]
+                assert result["success"] is True
+                assert result["strategy_id"] == "kd_crossover"
+                assert result["source_code"]
+                return _gemini_response([{"text": "已修復參數並讀取策略。"}])
+
+            fake_config = SimpleNamespace(
+                getoption=lambda name: {
+                    "llm_provider": "gemini",
+                    "llm_model": "gemini-3.5-flash-lite",
+                    "llm_timeout": 30.0,
+                    "llm_reasoning_effort": "low",
+                    "llm_temperature": 0.0,
+                    "gemini_base_url": "https://generativelanguage.googleapis.com/v1beta",
+                }[name]
+            )
+            async with workspace.connect() as client:
+                return await run_direct_mcp_model(
+                    client,
+                    "請讀取內建策略",
+                    fake_config,  # type: ignore[arg-type]
+                    transport=httpx.MockTransport(respond),
+                )
+
+        calls = asyncio.run(run())
+        assert step == 3
+        assert len(calls) == 5
+        assert calls[-1].arguments == {"strategy_id": "kd_crossover"}
+        assert calls[-1].result["success"] is True
+
+
 def test_gemini_429_rate_limit_retries_same_round_without_replaying_mcp_calls(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
