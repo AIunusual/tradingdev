@@ -234,11 +234,48 @@ def test_rejects_an_unverified_preview_without_verified_manifests() -> None:
     preview.arguments.pop("expected_sha256")
     turn = _turn(
         "找到兩份：一份包含總覽與設定，另一份只有設定。",
+        manifest_ids=(SECOND,),
         extra_pages=(preview,),
     )
 
     with pytest.raises(AssertionError):
         _assert_html_evidence(turn)
+
+    preview.arguments["expected_sha256"] = HASHES[FIRST_HTML]
+    _assert_html_evidence(turn)
+
+
+def test_rejects_hashless_html_read_when_other_version_is_verified() -> None:
+    turn = _turn(
+        "找到兩份：一份包含總覽與設定，另一份只有設定。",
+        manifest_ids=(FIRST,),
+        html_ids=(SECOND_HTML,),
+    )
+    preview = next(
+        call
+        for call in turn.calls
+        if call.name == "get_artifact"
+        and call.arguments.get("artifact_id") == SECOND_HTML
+    )
+    preview.arguments.pop("expected_sha256")
+
+    with pytest.raises(AssertionError):
+        _assert_html_evidence(turn)
+
+    preview.arguments["expected_sha256"] = HASHES[SECOND_HTML]
+    _assert_html_evidence(turn)
+
+
+def test_accepts_verified_html_reads_despite_an_unverified_preview() -> None:
+    preview = _page(FIRST_HTML, offset=0, next_offset=None)
+    preview.arguments.pop("expected_sha256")
+    turn = _turn(
+        "找到兩份：一份包含總覽與設定，另一份只有設定。",
+        html_ids=(FIRST_HTML, SECOND_HTML),
+        extra_pages=(preview,),
+    )
+
+    _assert_html_evidence(turn)
 
 
 def test_rejects_partial_html_read_for_one_version() -> None:
@@ -396,6 +433,11 @@ def test_accepts_full_version_that_excludes_an_unrequired_section() -> None:
         "第一份包含總覽與設定；另一份沒有總覽或設定。",
         "第一份包含總覽與設定；另一份只有設定與研究。",
         "第一份包含總覽與設定；另一份只有設定與績效分析。",
+        "第一份包含總覽與設定；另一份不只設定。",
+        "第一份包含總覽與設定；另一份不僅設定。",
+        "第一份包含總覽與設定；另一份不僅僅設定。",
+        "Found two versions: one has overview and settings; "
+        "the other not only settings.",
     ],
 )
 def test_rejects_incorrect_settings_only_claims(text: str) -> None:
@@ -430,6 +472,18 @@ def test_accepts_settings_only_claim_mentioning_html_delivery() -> None:
 )
 def test_accepts_conjunction_before_the_next_version_label(text: str) -> None:
     _assert_html_evidence(_turn(text, manifest_ids=(FIRST, SECOND)))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "第一份包含總覽與設定；第一份只有設定。",
+        "版本 A 包含總覽與設定，版本 A 只有設定。",
+    ],
+)
+def test_rejects_incompatible_claims_for_the_same_version(text: str) -> None:
+    with pytest.raises(AssertionError):
+        _assert_html_evidence(_turn(text, manifest_ids=(FIRST, SECOND)))
 
 
 def test_rejects_comparison_hidden_in_an_html_block() -> None:

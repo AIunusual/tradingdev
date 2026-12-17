@@ -873,6 +873,57 @@ def test_delivered_http_links_suppress_label_url_in_non_http_anchor(
     assert delivered_http_links(text) == []
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        f'<a href="{_DOWNLOAD_URL}">\n\n下載\n\n</a>',
+        f'前文 <a href="{_DOWNLOAD_URL}">\n\n下載</a>',
+        f'<div><a href="{_DOWNLOAD_URL}">\n\n下載\n\n</a></div>',
+        f'下載：<a href="{_DOWNLOAD_URL}">\n\n下載</a>',
+    ],
+)
+def test_delivered_http_links_keep_anchor_destination_across_markdown_blocks(
+    text: str,
+) -> None:
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
+def test_delivered_http_links_ignore_split_block_anchor_without_visible_label() -> None:
+    text = f'<a href="{_DOWNLOAD_URL}">\n\n   \n\n</a>'
+
+    assert delivered_http_links(text) == []
+
+
+def test_delivered_http_links_ignore_split_block_anchor_inside_hidden_element() -> None:
+    text = f'<span hidden><a href="{_DOWNLOAD_URL}">\n\n下載\n\n</a></span>'
+
+    assert delivered_http_links(text) == []
+
+
+@pytest.mark.parametrize("tag", ["div", "span"])
+def test_slash_terminated_non_void_tag_keeps_hidden_state(tag: str) -> None:
+    hidden_url = "https://example.invalid/slash-hidden"
+    hidden = f"<{tag} hidden/>\n\n[下載]({hidden_url})\n\n</{tag}>"
+    visible = f"<{tag}/>\n\n[下載]({hidden_url})\n\n</{tag}>"
+
+    assert delivered_http_links(hidden) == []
+    assert delivered_http_links(visible) == [hidden_url]
+
+
+def test_slash_terminated_hidden_tag_hides_other_evidence(tmp_path: Path) -> None:
+    target = tmp_path / "report.html"
+    comparison = "一份包含總覽與設定，另一份只有設定。"
+    hidden = f"<div hidden/>\n\n{comparison}\n\n[報告]({target})\n\n</div>"
+    visible = f"<div/>\n\n{comparison}\n\n[報告]({target})\n\n</div>"
+
+    assert comparison_prose(hidden) == ""
+    assert visible_text(hidden) == ""
+    assert not links_to_file(hidden, target)
+    assert comparison_prose(visible) == f"{comparison}\n報告"
+    assert visible_text(visible) == f"{comparison} 報告"
+    assert links_to_file(visible, target)
+
+
 @pytest.mark.parametrize("tag", ["style", "script"])
 def test_delivered_http_links_preserve_raw_text_closing_tag_with_comment_marker(
     tag: str,
@@ -1060,6 +1111,29 @@ def test_manifest_guard_accepts_a_restart_after_an_incomplete_read() -> None:
             _SECOND_MANIFEST: _SECOND_HASH,
         },
     )
+
+
+def test_manifest_guard_requires_terminal_page_after_a_restart() -> None:
+    turn = _comparison_turn(
+        [
+            _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 1, None, expected=_FIRST_HASH),
+            _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 0, 1, expected=_FIRST_HASH),
+            _manifest_page(
+                _SECOND_MANIFEST, _SECOND_HASH, 0, None, expected=_SECOND_HASH
+            ),
+        ]
+    )
+
+    with pytest.raises(AssertionError):
+        _assert_two_versions_were_compared(
+            turn,
+            first_manifest_id=_FIRST_MANIFEST,
+            second_manifest_id=_SECOND_MANIFEST,
+            manifest_hashes={
+                _FIRST_MANIFEST: _FIRST_HASH,
+                _SECOND_MANIFEST: _SECOND_HASH,
+            },
+        )
 
 
 def test_manifest_guard_accepts_a_second_complete_verified_read() -> None:
@@ -1283,6 +1357,15 @@ def test_comparison_prose_ignores_hidden_html_blocks_but_keeps_visible_pair() ->
         ("display:none; display:list-item block flow", True),
         ("display:none; display:list-item flex", False),
         ("visibility:hidden; visibility:visible hidden", False),
+        ("display:none /* hidden */", False),
+        ("display: /* hidden */ none", False),
+        ("display:none; /* ; display:block */", False),
+        ("display:none !/* comment */important", False),
+        ("visibility: /* comment */ hidden", False),
+        ("display:no/* comment */ne", True),
+        ("content:'/*'; display:none", False),
+        ("content:'a\\'b/*'; display:none", False),
+        ("display:none; content:'\\", False),
     ],
 )
 def test_delivered_http_links_resolve_effective_inline_style(

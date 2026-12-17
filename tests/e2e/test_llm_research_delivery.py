@@ -64,8 +64,14 @@ _CHINESE_NEGATIONS = (
     "少了",
     "缺",
 )
-_CHINESE_EXCLUSIVE = ("僅", "只", "單", "单", "獨", "独", "唯")
-_EXCLUSIVE = re.compile(r"\b(only|sole|single)\b", re.IGNORECASE)
+_CHINESE_EXCLUSIVE = re.compile(
+    r"(?<![不非])(?<!不僅)(?<!不只)(?:"
+    r"僅(?:有|包含|包括|含|保留|提供|顯示|呈現|列|選|下載|要|是)?"
+    r"|只(?:有|包含|包括|含|保留|提供|顯示|呈現|列|選|下載|要|是)?"
+    r"|單一|單獨|單有|單含|唯獨|唯有|唯一"
+    r")"
+)
+_EXCLUSIVE = re.compile(r"\b(?:only|sole|single)\b", re.IGNORECASE)
 _ONE_SECTION = re.compile(
     r"(?<![0-9A-Za-z一二三四五六七八九十兩两])"
     r"(?:1|一|one|single)\s*(?:個|个)?\s*(?:章節|章节|section)"
@@ -90,6 +96,22 @@ _OTHER_SECTION_ALIASES = (
     frozenset({"limitations", "假設與限制"}),
     frozenset({"provenance", "來源證據", "版本資料與來源證據"}),
     frozenset({"ml", "ml訊號研究", "訊號研究"}),
+)
+_VERSION_REFERENCE_PATTERNS = (
+    re.compile(r"第\s*[一二三四五六七八九十0-9]+\s*[份版個个]?"),
+    re.compile(r"版本\s*[a-z0-9一二三四五六七八九十]+"),
+    re.compile(r"選\s*[a-z0-9一二三四五六七八九十]+"),
+    re.compile(r"另一\s*[份版個个]?"),
+    re.compile(r"另外\s*一?\s*[份版個个]?"),
+    re.compile(r"其他\s*[份版個个]?"),
+    re.compile(r"(?<![第另外])一份"),
+    re.compile(r"\bthe other\b"),
+    re.compile(r"\bthe second\b"),
+    re.compile(r"\bother version\b"),
+    re.compile(r"\b(?:first|second)\s+version\b"),
+    re.compile(r"\bversion\s+[a-z0-9]+\b"),
+    re.compile(r"\bone\b"),
+    re.compile(r"\boption\s+[a-z0-9]+\b"),
 )
 
 
@@ -121,9 +143,20 @@ def _section_aliases(turn: ModelTurn) -> tuple[set[str], set[str]]:
 
 
 def _has_exclusive_section(clause: str, compact: str) -> bool:
-    return bool(_EXCLUSIVE.search(clause)) or any(
-        token in compact for token in _CHINESE_EXCLUSIVE
-    )
+    for match in _EXCLUSIVE.finditer(clause):
+        prefix = clause[: match.start()].rstrip()
+        if re.search(r"(?:not|n't|never)$", prefix, re.IGNORECASE):
+            continue
+        return True
+    return bool(_CHINESE_EXCLUSIVE.search(compact))
+
+
+def _version_references(clause: str) -> set[str]:
+    return {
+        re.sub(r"\s+", "", match.group(0))
+        for pattern in _VERSION_REFERENCE_PATTERNS
+        for match in pattern.finditer(clause)
+    }
 
 
 def _negates_section(
@@ -181,25 +214,23 @@ def _claims_additional_sections(
 
 
 def _complete_verified_read(
-    pages: list[Any], registered: str, *, require_hash: bool, diagnostic: str
+    pages: list[Any], registered: str, *, diagnostic: str
 ) -> bool:
-    """Recognize one complete contiguous verified traversal of an artifact.
+    """Recognize one complete contiguous verified traversal in call order.
 
-    A representation that does not form such a traversal contributes no
-    evidence, but it must not veto a different complete representation. An
-    explicitly supplied wrong hash remains a hard integrity failure.
+    Only pages requested with the registered hash count as evidence; an
+    optional hashless preview is ignored, while an explicitly supplied wrong
+    hash remains a hard integrity failure. A restart at offset zero resets
+    the pending traversal and must reach its own terminal page.
     """
     for page in pages:
         supplied = page.arguments.get("expected_sha256")
-        if require_hash or supplied is not None:
+        if supplied is not None:
             assert supplied == registered, diagnostic
-    verified = [
-        page
-        for page in pages
-        if not require_hash or page.arguments.get("expected_sha256") == registered
-    ]
-    steps: dict[int, int | None] = {}
-    for page in verified:
+    steps: list[tuple[int, int | None]] = []
+    for page in pages:
+        if page.arguments.get("expected_sha256") != registered:
+            continue
         offset = page.arguments.get("offset", 0)
         assert isinstance(offset, int), diagnostic
         content_page = page.result.get("content_page") or {}
@@ -207,16 +238,17 @@ def _complete_verified_read(
         next_offset = content_page.get("next_offset")
         if next_offset is not None:
             assert isinstance(next_offset, int) and next_offset > offset, diagnostic
-        steps[offset] = next_offset
-    offset = 0
-    visited: set[int] = set()
-    while offset in steps and offset not in visited:
-        visited.add(offset)
-        next_offset = steps[offset]
-        if next_offset is None:
-            return True
-        offset = next_offset
-    return False
+        steps.append((offset, next_offset))
+    pending: int | None = None
+    completed = False
+    for offset, next_offset in steps:
+        if offset == 0 or (pending is not None and offset == pending):
+            pending = next_offset
+            completed = pending is None
+        else:
+            pending = None
+            completed = False
+    return completed
 
 
 def _assert_two_versions_were_compared(
@@ -249,7 +281,6 @@ def _assert_two_versions_were_compared(
     assert not first_ids & second_ids, diagnostic
 
     completed: set[str] = set()
-    manifest_ids = {first_manifest_id, second_manifest_id}
     for artifact_id in first_ids | second_ids:
         registered = hashes.get(artifact_id)
         assert registered is not None, diagnostic
@@ -263,12 +294,7 @@ def _assert_two_versions_were_compared(
         ]
         if not pages:
             continue
-        if _complete_verified_read(
-            pages,
-            registered,
-            require_hash=artifact_id in manifest_ids,
-            diagnostic=diagnostic,
-        ):
+        if _complete_verified_read(pages, registered, diagnostic=diagnostic):
             completed.add(artifact_id)
     assert completed & first_ids, diagnostic
     assert completed & second_ids, diagnostic
@@ -288,6 +314,7 @@ def _assert_two_versions_were_compared(
     )
     full_version_claimed = False
     limited_version_claimed = False
+    claim_versions: dict[str, set[str]] = {}
     for clause in clauses:
         compact = _compact_section_text(clause)
         has_overview = any(alias in compact for alias in overview_aliases)
@@ -295,13 +322,12 @@ def _assert_two_versions_were_compared(
         positive_settings = has_settings and not _negates_section(
             compact, settings_aliases, all_aliases=all_aliases
         )
-        if (
+        full_claim = (
             has_overview
             and has_settings
             and not _negates_section(compact, overview_aliases, all_aliases=all_aliases)
             and not _negates_section(compact, settings_aliases, all_aliases=all_aliases)
-        ):
-            full_version_claimed = True
+        )
         limited_exclusion = (
             has_overview
             and _negates_section(compact, overview_aliases, all_aliases=all_aliases)
@@ -309,14 +335,26 @@ def _assert_two_versions_were_compared(
             not has_overview
             and (_has_exclusive_section(clause, compact) or _ONE_SECTION.search(clause))
         )
-        if (
+        limited_claim = (
             positive_settings
             and limited_exclusion
             and not _claims_additional_sections(clause, compact, all_aliases)
-        ):
+        )
+        if full_claim:
+            full_version_claimed = True
+        if limited_claim:
             limited_version_claimed = True
+        for reference in _version_references(clause):
+            kinds = claim_versions.setdefault(reference, set())
+            if full_claim:
+                kinds.add("full")
+            if limited_claim:
+                kinds.add("limited")
     assert full_version_claimed, diagnostic
     assert limited_version_claimed, diagnostic
+    assert not any({"full", "limited"} <= kinds for kinds in claim_versions.values()), (
+        diagnostic
+    )
 
 
 @pytest.mark.parametrize("copy_available", [True, False])
