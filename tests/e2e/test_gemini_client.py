@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
+import os
+import subprocess
+import sys
 import traceback
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, create_autospec
@@ -380,6 +383,33 @@ def test_gemini_25_pro_rejects_disabled_or_out_of_range_thinking_budgets(
         )
 
 
+def test_gemini_35_rejects_xhigh_before_first_request() -> None:
+    model = "gemini-3.5-flash-lite"
+    expected_msg = "xhigh is supported only on gemini-4-neon and gemini-4-hydrogen"
+    with pytest.raises(ValueError, match=expected_msg):
+        gemini_thinking_config(model, "xhigh")
+
+    client, _ = _mock_client()
+
+    def fail_if_called(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("No HTTP request must be sent for xhigh on gemini-3.5")
+
+    with pytest.raises(ValueError, match=expected_msg):
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "Check strategies",
+                model=model,
+                api_key="fixture-key",
+                reasoning_effort="xhigh",
+                timeout_seconds=5,
+                transport=httpx.MockTransport(fail_if_called),
+            )
+        )
+    with pytest.raises(ValueError, match="thinking token budget"):
+        gemini_thinking_config("gemini-2.5-flash", "xhigh")
+
+
 @pytest.mark.parametrize(
     ("model", "effort"),
     [
@@ -749,12 +779,12 @@ def test_gemini_http_error_redacts_api_key() -> None:
     client, _ = _mock_client()
     secret = "secret-ai-studio-token-999"
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond_json(request: httpx.Request) -> httpx.Response:
         prefix = f"Permission denied for key {secret} "
         padding = "x" * (1180 - len(prefix))
         return httpx.Response(
             403,
-            text=f"{prefix}{padding}{secret}",
+            json={"error": {"message": f"{prefix}{padding}{secret}"}},
             request=request,
         )
 
@@ -766,12 +796,63 @@ def test_gemini_http_error_redacts_api_key() -> None:
                 model="gemini-2.5-pro",
                 api_key=secret,
                 timeout_seconds=5,
-                transport=httpx.MockTransport(respond),
+                transport=httpx.MockTransport(respond_json),
             )
         )
     assert secret not in str(failure.value)
     assert "secret-ai-studio" not in str(failure.value)
     assert "[REDACTED]" in str(failure.value)
+
+    escaped_secret = 'secret\\key"with/escapes'
+
+    def respond_json_escaped(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            403,
+            headers={"content-type": "application/json"},
+            content=(
+                b'{"error": {"message": "bad key: secret\\\\key\\u0022with/escapes"}}'
+            ),
+            request=request,
+        )
+
+    with pytest.raises(httpx.HTTPStatusError) as escaped_failure:
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "Check strategies",
+                model="gemini-3.5-flash-lite",
+                api_key=escaped_secret,
+                timeout_seconds=5,
+                transport=httpx.MockTransport(respond_json_escaped),
+            )
+        )
+    escaped_msg = str(escaped_failure.value)
+    assert escaped_secret not in escaped_msg
+    assert r"secret\\key\u0022with/escapes" not in escaped_msg
+    assert "bad key: [REDACTED]" in escaped_msg
+
+    def respond_plain_text(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            403,
+            text=f"Permission denied for key {secret}",
+            request=request,
+        )
+
+    with pytest.raises(httpx.HTTPStatusError) as text_failure:
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "Check strategies",
+                model="gemini-3.5-flash-lite",
+                api_key=secret,
+                timeout_seconds=5,
+                transport=httpx.MockTransport(respond_plain_text),
+            )
+        )
+    text_msg = str(text_failure.value)
+    assert secret not in text_msg
+    assert "Permission denied" not in text_msg
+    assert "<non-JSON error body omitted" in text_msg
 
     def respond_redirect(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
@@ -1645,6 +1726,424 @@ def test_gemini_429_structured_per_minute_quota_overrides_incidental_daily_messa
         assert inconclusive_requests == 1
         assert sleeps == []
 
+    # Scoped limit: 0 checks: fail fast whenever ANY limit: 0 entry cannot be matched
+    # exclusively to a confirmed positive structured violation.
+    for fail_payload in (
+        # Multi-violation (one positive m1, one missing quotaValue m2) on separate lines
+        {
+            "error": {
+                "code": 429,
+                "message": (
+                    "Quota exceeded for metric: m1, limit: 250000\n"
+                    "Quota exceeded for metric: m2, limit: 0; please retry in 2s"
+                ),
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaId": "InputTokensPerMinute",
+                                "quotaMetric": "m1",
+                                "quotaValue": "250000",
+                            },
+                            {"quotaMetric": "m2"},
+                        ],
+                    },
+                    {
+                        "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                        "retryDelay": "2s",
+                    },
+                ],
+            }
+        },
+        # Multi-violation on the same comma-separated line
+        {
+            "error": {
+                "code": 429,
+                "message": (
+                    "Quota exceeded for m1, limit: 250000, m2, limit: 0; "
+                    "please retry in 2s"
+                ),
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaId": "InputTokensPerMinute",
+                                "quotaMetric": "m1",
+                                "quotaValue": "250000",
+                            },
+                            {"quotaMetric": "m2"},
+                        ],
+                    }
+                ],
+            }
+        },
+        # Generic unattributed limit: 0 alongside positive violation m1
+        {
+            "error": {
+                "code": 429,
+                "message": "Quota exceeded, limit: 0; please retry in 2s",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaId": "InputTokensPerMinute",
+                                "quotaMetric": "m1",
+                                "quotaValue": "250000",
+                            }
+                        ],
+                    }
+                ],
+            }
+        },
+        # Prefix collision: m10 must not match positive violation m1
+        {
+            "error": {
+                "code": 429,
+                "message": (
+                    "Quota exceeded for metric: m10, limit: 0; please retry in 2s"
+                ),
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaId": "InputTokensPerMinute",
+                                "quotaMetric": "m1",
+                                "quotaValue": "250000",
+                            }
+                        ],
+                    }
+                ],
+            }
+        },
+        # Conflicting violations for the same metric m1 (one positive, one missing)
+        {
+            "error": {
+                "code": 429,
+                "message": (
+                    "Quota exceeded for metric: m1, limit: 0; please retry in 2s"
+                ),
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaId": "InputTokensPerMinute",
+                                "quotaMetric": "m1",
+                                "quotaValue": "250000",
+                            },
+                            {"quotaMetric": "m1"},
+                        ],
+                    }
+                ],
+            }
+        },
+        # Single comma-separated line: positive m1 then unattributed unlisted limit: 0
+        {
+            "error": {
+                "code": 429,
+                "message": (
+                    "Quota exceeded for m1, limit: 250000, m_unlisted, limit: 0; "
+                    "please retry in 2s"
+                ),
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaId": "InputTokensPerMinute",
+                                "quotaMetric": "m1",
+                                "quotaValue": "250000",
+                            }
+                        ],
+                    }
+                ],
+            }
+        },
+        # Single scope naming both positive m1 and non-positive m2 alongside limit: 0
+        {
+            "error": {
+                "code": 429,
+                "message": (
+                    "Quota exceeded for m1 or m2, limit: 0; please retry in 2s"
+                ),
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaId": "InputTokensPerMinute",
+                                "quotaMetric": "m1",
+                                "quotaValue": 250000,
+                            },
+                            {"quotaMetric": "m2", "quotaValue": "bad-number"},
+                        ],
+                    }
+                ],
+            }
+        },
+        # Non-dict details / non-list violations / non-dict violation / per_day metric
+        {
+            "error": {
+                "code": 429,
+                "message": "Quota exceeded; please retry in 2s",
+                "details": [
+                    "not-a-dict",
+                    {"@type": 123, "violations": []},
+                    {"@type": "type.googleapis.com/google.rpc.Other", "violations": []},
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": "not-a-list",
+                    },
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            "not-a-dict",
+                            {
+                                "quotaMetric": "requests_per_day",
+                                "quotaValue": True,
+                            },
+                        ],
+                    },
+                ],
+            }
+        },
+        # quotaId per_day and quotaMetric perDay variants
+        {
+            "error": {
+                "code": 429,
+                "message": "Quota exceeded",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {"quotaId": "requests_per_day"},
+                        ],
+                    }
+                ],
+            }
+        },
+        {
+            "error": {
+                "code": 429,
+                "message": "Quota exceeded",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {"quotaMetric": "requestsPerDay"},
+                        ],
+                    }
+                ],
+            }
+        },
+        # Negative quotaValue & string "0.0" without limit: 0 in message fail fast
+        {
+            "error": {
+                "code": 429,
+                "message": "Quota exceeded; please retry in 2s",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaId": "InputTokensPerSecond",
+                                "quotaMetric": "m_neg",
+                                "description": "Limit per second",
+                                "quotaValue": -5,
+                            }
+                        ],
+                    }
+                ],
+            }
+        },
+        {
+            "error": {
+                "code": 429,
+                "message": "Quota exceeded; please retry in 2s",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaId": "m_zstr",
+                                "quotaValue": "0.0",
+                            }
+                        ],
+                    }
+                ],
+            }
+        },
+        # Whitespace/unparseable string quotaValue with limit: 0 fail fast
+        {
+            "error": {
+                "code": 429,
+                "message": "Quota exceeded, limit: 0; please retry in 2s",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaId": "   ",
+                                "quotaMetric": "m_ws",
+                                "description": "Other window",
+                                "quotaValue": "   ",
+                            },
+                            {
+                                "quotaId": "   ",
+                                "quotaMetric": "m_bad",
+                                "quotaValue": "bad-number",
+                            },
+                        ],
+                    }
+                ],
+            }
+        },
+        {
+            "error": {
+                "code": 429,
+                "message": "Quota exceeded",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {"quotaId": "m_zero", "quotaValue": 0.0},
+                        ],
+                    }
+                ],
+            }
+        },
+        # Description per day / zero limit in description
+        {
+            "error": {
+                "code": 429,
+                "message": "Quota exceeded",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaMetric": "m1",
+                                "description": "Requests per day exceeded",
+                            }
+                        ],
+                    }
+                ],
+            }
+        },
+        {
+            "error": {
+                "code": 429,
+                "message": "Quota exceeded",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaMetric": "m1",
+                                "description": "Free tier limit: 0",
+                            }
+                        ],
+                    }
+                ],
+            }
+        },
+    ):
+        sleeps.clear()
+        scoped_fail_requests = 0
+
+        def respond_scoped_fail(
+            request: httpx.Request, body: dict[str, Any] = fail_payload
+        ) -> httpx.Response:
+            nonlocal scoped_fail_requests
+            scoped_fail_requests += 1
+            return httpx.Response(429, json=body, request=request)
+
+        with pytest.raises(httpx.HTTPStatusError):
+            asyncio.run(
+                run_gemini_model(
+                    client,
+                    "Check",
+                    model="gemini-3.5-flash-lite",
+                    api_key="test-key",
+                    timeout_seconds=60,
+                    transport=httpx.MockTransport(respond_scoped_fail),
+                )
+            )
+        assert scoped_fail_requests == 1
+        assert sleeps == []
+
+    # When limit: 0 is scoped to the exact positive per-minute quota OR message has a
+    # non-zero limit (limit: 0.5), retry succeeds.
+    for retry_payload in (
+        {
+            "error": {
+                "code": 429,
+                "message": (
+                    "Quota exceeded for metric: m1, limit: 0; please retry in 2s"
+                ),
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaId": "InputTokensPerMinute",
+                                "quotaMetric": "m1",
+                                "quotaValue": "250000",
+                            }
+                        ],
+                    }
+                ],
+            }
+        },
+        {
+            "error": {
+                "code": 429,
+                "message": "Quota exceeded, limit: 0.5; please retry in 2s",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaId": "InputTokensPerMinute",
+                                "quotaMetric": "m1",
+                                "quotaValue": "250000",
+                            }
+                        ],
+                    }
+                ],
+            }
+        },
+    ):
+        sleeps.clear()
+        scoped_retry_requests = 0
+
+        def respond_scoped_retry(
+            request: httpx.Request, body: dict[str, Any] = retry_payload
+        ) -> httpx.Response:
+            nonlocal scoped_retry_requests
+            scoped_retry_requests += 1
+            if scoped_retry_requests == 1:
+                return httpx.Response(429, json=body, request=request)
+            return _gemini_response([{"text": "recovered"}])
+
+        recovered = asyncio.run(
+            run_gemini_model(
+                client,
+                "Check",
+                model="gemini-3.5-flash-lite",
+                api_key="test-key",
+                timeout_seconds=60,
+                transport=httpx.MockTransport(respond_scoped_retry),
+            )
+        )
+        assert recovered == []
+        assert scoped_retry_requests == 2
+        assert sleeps == [pytest.approx(2.5)]
+
 
 def test_gemini_429_skips_retry_when_delay_exceeds_remaining_timeout_or_max_retries(
     monkeypatch: pytest.MonkeyPatch,
@@ -2006,11 +2505,18 @@ def test_gemini_redacts_key_from_visible_reply_logs_and_callbacks_preserving_his
     }
 
 
-def test_gemini_does_not_return_success_when_final_callback_crosses_deadline() -> None:
+def test_gemini_does_not_return_success_when_final_callback_crosses_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     client, _ = _mock_client()
+    now = 100.0
+    monkeypatch.setattr("tests.e2e.gemini_client.time.monotonic", lambda: now)
+    callback_ran = False
 
     async def slow_final_callback(turn: ModelTurn) -> str | None:
-        time.sleep(0.05)
+        nonlocal now, callback_ran
+        callback_ran = True
+        now += 15.0
         return None
 
     with pytest.raises(AssertionError, match="Gemini model exceeded"):
@@ -2020,13 +2526,43 @@ def test_gemini_does_not_return_success_when_final_callback_crosses_deadline() -
                 "check",
                 model="gemini-3.5-flash-lite",
                 api_key="test-key",
-                timeout_seconds=0.02,
+                timeout_seconds=10.0,
                 transport=httpx.MockTransport(
                     lambda _req: _gemini_response([{"text": "finished"}])
                 ),
                 user_reply=slow_final_callback,
             )
         )
+    assert callback_ran is True
+
+    # Deadline reached while processing HTTP response must prevent user_reply from
+    # starting synchronous work at all (exact deadline == now boundary).
+    now = 200.0
+    pre_reply_called = False
+
+    async def unreached_reply(turn: ModelTurn) -> str | None:
+        nonlocal pre_reply_called
+        pre_reply_called = True
+        return None
+
+    def slow_response(_req: httpx.Request) -> httpx.Response:
+        nonlocal now
+        now += 10.0
+        return _gemini_response([{"text": "finished"}])
+
+    with pytest.raises(AssertionError, match="Gemini model exceeded"):
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "check",
+                model="gemini-3.5-flash-lite",
+                api_key="test-key",
+                timeout_seconds=10.0,
+                transport=httpx.MockTransport(slow_response),
+                user_reply=unreached_reply,
+            )
+        )
+    assert pre_reply_called is False
 
 
 def test_gemini_redacts_api_key_from_model_version_and_validation_assertions(
@@ -2165,10 +2701,17 @@ def test_gemini_redacts_api_key_from_model_version_and_validation_assertions(
 
 def test_gemini_enforces_deadline_on_transport_close_and_between_batched_tool_calls(
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    now = 100.0
+    monkeypatch.setattr("tests.e2e.gemini_client.time.monotonic", lambda: now)
+    closed = False
+
     class SlowCloseTransport(httpx.MockTransport):
         async def aclose(self) -> None:
-            time.sleep(0.05)
+            nonlocal now, closed
+            closed = True
+            now += 15.0
 
     client, _ = _mock_client()
     with pytest.raises(AssertionError, match="Gemini model exceeded"):
@@ -2178,17 +2721,20 @@ def test_gemini_enforces_deadline_on_transport_close_and_between_batched_tool_ca
                 "check",
                 model="gemini-3.5-flash-lite",
                 api_key="test-key",
-                timeout_seconds=0.02,
+                timeout_seconds=10.0,
                 transport=SlowCloseTransport(
                     lambda _req: _gemini_response([{"text": "finished"}])
                 ),
             )
         )
+    assert closed is True
 
     batch_client, call_tool = _mock_client()
+    now = 200.0
 
     def slow_first_callback(_call: ToolCall) -> None:
-        time.sleep(0.05)
+        nonlocal now
+        now += 15.0
 
     with pytest.raises(AssertionError) as batch_failure:
         asyncio.run(
@@ -2197,7 +2743,7 @@ def test_gemini_enforces_deadline_on_transport_close_and_between_batched_tool_ca
                 "check",
                 model="gemini-3.5-flash-lite",
                 api_key="test-key",
-                timeout_seconds=0.02,
+                timeout_seconds=10.0,
                 transport=httpx.MockTransport(
                     lambda _req: _gemini_response(
                         [
@@ -2365,9 +2911,14 @@ def test_gemini_redacts_escaped_secrets_and_tool_call_diagnostics(
 
     # Per-attempt deadline enforcement across 429 retry sleep.
     retry_requests = 0
+    retry_sleeps: list[float] = []
+    now = 300.0
+    monkeypatch.setattr("tests.e2e.gemini_client.time.monotonic", lambda: now)
 
-    async def slow_retry_sleep(_delay: float) -> None:
-        time.sleep(0.05)
+    async def slow_retry_sleep(delay: float) -> None:
+        nonlocal now
+        retry_sleeps.append(delay)
+        now += 15.0
 
     monkeypatch.setattr("tests.e2e.gemini_client.asyncio.sleep", slow_retry_sleep)
 
@@ -2389,11 +2940,434 @@ def test_gemini_redacts_escaped_secrets_and_tool_call_diagnostics(
                 "Check",
                 model="gemini-3.5-flash-lite",
                 api_key="test-key",
-                timeout_seconds=0.03,
+                timeout_seconds=10.0,
                 transport=httpx.MockTransport(respond_429),
             )
         )
+    assert retry_sleeps == [0.0]
     assert retry_requests == 1
+
+
+def test_gemini_rejects_unhashable_finish_reason_under_normal_and_optimize_modes() -> (
+    None
+):
+    client, call_tool = _mock_client()
+    secret = "secret-finish-reason-key-123"
+    for malformed_reason in ([f"STOP-{secret}"], {"reason": f"STOP-{secret}"}):
+        with pytest.raises(
+            AssertionError, match="Gemini tool-call response stopped unexpectedly"
+        ) as failure:
+            asyncio.run(
+                run_gemini_model(
+                    client,
+                    "Check",
+                    model="gemini-3.5-flash-lite",
+                    api_key=secret,
+                    timeout_seconds=5,
+                    transport=httpx.MockTransport(
+                        lambda req, reason=malformed_reason: httpx.Response(
+                            200,
+                            json={
+                                "candidates": [
+                                    {
+                                        "content": {
+                                            "role": "model",
+                                            "parts": [
+                                                {
+                                                    "functionCall": {
+                                                        "name": "list_strategies",
+                                                        "args": {},
+                                                    }
+                                                }
+                                            ],
+                                        },
+                                        "finishReason": reason,
+                                    }
+                                ]
+                            },
+                            request=req,
+                        )
+                    ),
+                )
+            )
+        assert secret not in str(failure.value)
+        assert "[REDACTED]" in str(failure.value)
+        assert call_tool.await_count == 0
+
+    script = """
+import asyncio, json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+import httpx
+from mcp_types import ListToolsResult, Tool
+from tests.e2e.gemini_client import run_gemini_model
+
+client = SimpleNamespace(
+    instructions="Check",
+    session=SimpleNamespace(
+        list_tools=AsyncMock(
+            return_value=ListToolsResult(
+                tools=[
+                    Tool(
+                        name="list_strategies",
+                        description="list",
+                        input_schema={},
+                    )
+                ]
+            )
+        ),
+        call_tool=AsyncMock(),
+    ),
+)
+
+async def exercise():
+    for payload, expected_match in (
+        (
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "role": "model",
+                            "parts": [
+                                {"functionCall": {"name": "evil_tool", "args": {}}}
+                            ],
+                        }
+                    }
+                ]
+            },
+            "Disallowed or invalid Gemini tool call",
+        ),
+        (
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "role": "model",
+                            "parts": [
+                                {
+                                    "functionCall": {
+                                        "name": "list_strategies",
+                                        "args": {},
+                                    }
+                                }
+                            ],
+                        },
+                        "finishReason": ["STOP"],
+                    }
+                ]
+            },
+            "Gemini tool-call response stopped unexpectedly",
+        ),
+    ):
+        try:
+            await run_gemini_model(
+                client,
+                "Check",
+                model="gemini-3.5-flash-lite",
+                api_key="opt-mode-secret",
+                timeout_seconds=5,
+                transport=httpx.MockTransport(
+                    lambda req, body=payload: httpx.Response(
+                        200, json=body, request=req
+                    )
+                ),
+            )
+        except AssertionError as exc:
+            assert expected_match in str(exc), str(exc)
+            assert client.session.call_tool.await_count == 0
+        else:
+            raise RuntimeError(f"expected AssertionError under -O for {expected_match}")
+
+asyncio.run(exercise())
+print("OK_UNDER_OPT")
+"""
+    opt_run = subprocess.run(
+        [sys.executable, "-O", "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert opt_run.returncode == 0, opt_run.stdout + opt_run.stderr
+    assert "OK_UNDER_OPT" in opt_run.stdout
+
+
+def test_gemini_bridge_hides_api_key_from_pytest_showlocals_output(
+    tmp_path: Any,
+) -> None:
+    from tests.e2e.gemini_client import _SecretKey
+
+    secret = "secret-showlocals-key-987654"
+    bad_secret = "bad key secret-invalid-showlocals-987"
+    wrapped = _SecretKey(secret)
+    assert secret not in str(wrapped)
+    assert secret not in repr(wrapped)
+    assert "[REDACTED]" in repr(wrapped)
+
+    test_file = tmp_path / "test_leak.py"
+    test_file.write_text(
+        """
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+import httpx
+from mcp_types import ListToolsResult
+from tests.e2e.gemini_client import run_gemini_model
+
+def test_fail() -> None:
+    client = SimpleNamespace(
+        instructions="Check",
+        session=SimpleNamespace(list_tools=AsyncMock(return_value=ListToolsResult(tools=[]))),
+    )
+    asyncio.run(
+        run_gemini_model(
+            client,
+            "Check",
+            model="gemini-3.5-flash-lite",
+            timeout_seconds=5,
+            transport=httpx.MockTransport(
+                lambda req: httpx.Response(
+                    403,
+                    text="Permission denied for secret-showlocals-key-987654",
+                    request=req,
+                )
+            ),
+        )
+    )
+""",
+        encoding="utf-8",
+    )
+    base_env = {
+        **os.environ,
+        "PYTHONPATH": str(Path(__file__).resolve().parents[2]),
+    }
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-l",
+            "--tb=short",
+            "-p",
+            "no:cacheprovider",
+            str(test_file),
+        ],
+        cwd=tmp_path,
+        env={**base_env, "GEMINI_API_KEY": secret},
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert result.returncode == pytest.ExitCode.TESTS_FAILED
+    combined = result.stdout + result.stderr
+    assert "HTTPStatusError" in combined
+    assert secret not in combined
+
+    invalid_result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-l",
+            "--tb=short",
+            "-p",
+            "no:cacheprovider",
+            str(test_file),
+        ],
+        cwd=tmp_path,
+        env={**base_env, "GEMINI_API_KEY": bad_secret},
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert invalid_result.returncode == pytest.ExitCode.TESTS_FAILED
+    invalid_combined = invalid_result.stdout + invalid_result.stderr
+    assert "AssertionError" in invalid_combined
+    assert bad_secret not in invalid_combined
+
+
+def test_gemini_edge_envelope_redaction_and_turn_limits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.e2e import gemini_client
+
+    secret = "secret-tuple-redact-111"
+    assert gemini_client._redact_value(("a-secret", [secret]), "") == (
+        "a-secret",
+        [secret],
+    )
+    assert gemini_client._redact_value(("keep", [f"v-{secret}"]), secret) == (
+        "keep",
+        ["v-[REDACTED]"],
+    )
+    assert gemini_client._redact_secret("raw", "") == "raw"
+    assert (
+        gemini_client._gemini_model_version_summary(
+            "gemini-3.5-flash-lite", {"modelVersion": "   "}
+        )
+        == " requested_model=gemini-3.5-flash-lite model_version=unverified"
+    )
+    assert (
+        gemini_client._gemini_model_version_summary(
+            "gemini-3.5-flash-lite", {"modelVersion": "gemini-3.5-flash-lite"}
+        )
+        == " requested_model=gemini-3.5-flash-lite model_version=gemini-3.5-flash-lite"
+    )
+
+    no_desc_tool = Tool(name="get_job_status", description="", input_schema={})
+    client, _ = _mock_client(extra_tools=[no_desc_tool])
+    bad_payloads: tuple[Any, ...] = (
+        [],
+        {"candidates": "not-a-list"},
+        {"candidates": ["not-a-dict"]},
+        {
+            "candidates": [
+                {"content": {"role": "model", "parts": [{"functionCall": "bad"}]}}
+            ]
+        },
+        {
+            "candidates": [
+                {
+                    "content": {
+                        "role": "model",
+                        "parts": [
+                            {"functionCall": {"name": 123}},
+                        ],
+                    }
+                }
+            ]
+        },
+        {
+            "candidates": [
+                {
+                    "content": {
+                        "role": "model",
+                        "parts": [
+                            {"functionCall": {"id": 123, "name": "list_strategies"}}
+                        ],
+                    }
+                }
+            ]
+        },
+        {
+            "candidates": [
+                {
+                    "content": {
+                        "role": "model",
+                        "parts": [
+                            {"functionCall": {"id": "", "name": "list_strategies"}}
+                        ],
+                    }
+                }
+            ]
+        },
+    )
+    for bad_json in bad_payloads:
+        with pytest.raises(AssertionError):
+            asyncio.run(
+                run_gemini_model(
+                    client,
+                    "Check",
+                    model="gemini-3.5-flash-lite",
+                    api_key=secret,
+                    timeout_seconds=5,
+                    transport=httpx.MockTransport(
+                        lambda req, body=bad_json: httpx.Response(
+                            200, json=body, request=req
+                        )
+                    ),
+                )
+            )
+
+    with pytest.raises(AssertionError, match="must not be empty"):
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "Check",
+                model="gemini-3.5-flash-lite",
+                api_key=secret,
+                timeout_seconds=5,
+                transport=httpx.MockTransport(
+                    lambda _req: _gemini_response([{"text": "hi"}])
+                ),
+                user_reply=AsyncMock(return_value="   "),
+            )
+        )
+
+    with pytest.raises(AssertionError, match="conversation turns"):
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "Check",
+                model="gemini-3.5-flash-lite",
+                api_key=secret,
+                timeout_seconds=5,
+                max_turns=1,
+                transport=httpx.MockTransport(
+                    lambda _req: _gemini_response([{"text": "hi"}])
+                ),
+                user_reply=AsyncMock(return_value="continue"),
+            )
+        )
+
+    # Pre-request deadline exceeded at round 2 start
+    now = 500.0
+    monkeypatch.setattr("tests.e2e.gemini_client.time.monotonic", lambda: now)
+
+    async def expire_during_reply(_turn: ModelTurn) -> str | None:
+        nonlocal now
+        now += 15.0
+        return "follow up"
+
+    with pytest.raises(AssertionError, match="Gemini model exceeded"):
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "Check",
+                model="gemini-3.5-flash-lite",
+                api_key=secret,
+                timeout_seconds=10.0,
+                transport=httpx.MockTransport(
+                    lambda _req: _gemini_response([{"text": "hi"}])
+                ),
+                user_reply=expire_during_reply,
+            )
+        )
+
+    # Polling pause on get_job_status-only batch
+    now = 600.0
+    poll_sleeps: list[float] = []
+
+    async def record_poll_sleep(delay: float) -> None:
+        poll_sleeps.append(delay)
+
+    monkeypatch.setattr("tests.e2e.gemini_client.asyncio.sleep", record_poll_sleep)
+    poll_step = 0
+
+    def respond_poll(_req: httpx.Request) -> httpx.Response:
+        nonlocal poll_step
+        poll_step += 1
+        if poll_step == 1:
+            return _gemini_response(
+                [{"functionCall": {"name": "get_job_status", "args": {}}}]
+            )
+        return _gemini_response([{"text": "job done"}])
+
+    poll_calls = asyncio.run(
+        run_gemini_model(
+            client,
+            "Poll job",
+            model="gemini-3.5-flash-lite",
+            api_key=secret,
+            timeout_seconds=10.0,
+            tool_names=["get_job_status"],
+            transport=httpx.MockTransport(respond_poll),
+        )
+    )
+    assert [c.name for c in poll_calls] == ["get_job_status"]
+    assert poll_sleeps == [0.5]
 
 
 @pytest.mark.integration

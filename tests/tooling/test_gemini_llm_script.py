@@ -170,6 +170,40 @@ def test_gemini_launcher_rejects_parallelism_before_setup(
     assert not (script_workspace / "environment.ran").exists()
 
 
+@pytest.mark.parametrize("source", ["arguments", "environment"])
+@pytest.mark.parametrize("flag", ["-l", "--showlocals", "-vl"])
+def test_gemini_launcher_rejects_showlocals_before_setup(
+    script_workspace: Path, source: str, flag: str
+) -> None:
+    environment = _script_environment(script_workspace)
+    environment["TRADINGDEV_TEST_ENV_FAILURE"] = "runtime"
+    options = [flag]
+    if source == "environment":
+        environment["PYTEST_ADDOPTS"] = flag
+        options = []
+    result = run_captured(
+        [
+            "bash",
+            "scripts/check-llm-gemini.sh",
+            "--llm-model",
+            "gemini-3.8-flash",
+            "-k",
+            "cleanup_only",
+            *options,
+        ],
+        cwd=script_workspace,
+        env=environment,
+        timeout=20,
+    )
+    assert result.returncode == pytest.ExitCode.USAGE_ERROR, (
+        result.stdout + result.stderr
+    )
+    assert "showlocals" in result.stderr
+    assert not (script_workspace / "cleanup.ran").exists()
+    assert not (script_workspace / "setup.ran").exists()
+    assert not (script_workspace / "environment.ran").exists()
+
+
 def test_gemini_script_streams_progress_and_stops_at_first_failure(
     script_workspace: Path,
 ) -> None:

@@ -458,12 +458,12 @@ def test_gemini_4_named_levels_including_xhigh_reach_selected_tests(
 def test_gemini_information_only_allows_blank_model_env_but_rejects_blank_cli_model(
     tmp_path: Path,
 ) -> None:
-    for blank_env in ("", "   "):
+    for env_model in ("", "   ", "models/", "../traversal"):
         listed = _run_selection(
             tmp_path,
             "--llm-provider=gemini",
             "--collect-only",
-            overrides={"TRADINGDEV_GEMINI_MODEL": blank_env},
+            overrides={"TRADINGDEV_GEMINI_MODEL": env_model},
         )
         assert listed.returncode == 0, listed.stdout + listed.stderr
         assert "test_selection.py::test_model" in listed.stdout
@@ -479,6 +479,16 @@ def test_gemini_information_only_allows_blank_model_env_but_rejects_blank_cli_mo
         )
         assert rejected.returncode == pytest.ExitCode.USAGE_ERROR
         assert "Gemini LLM tests require --llm-model" in rejected.stderr
+
+    effort_listed = _run_selection(
+        tmp_path,
+        "--llm-provider=gemini",
+        "--collect-only",
+        "--llm-reasoning-effort=HIGH",
+        overrides={"TRADINGDEV_GEMINI_MODEL": "models/"},
+    )
+    assert effort_listed.returncode == 0, effort_listed.stdout + effort_listed.stderr
+    assert "test_selection.py::test_model" in effort_listed.stdout
 
 
 @pytest.mark.parametrize(
@@ -515,6 +525,16 @@ def test_gemini_information_only_allows_blank_model_env_but_rejects_blank_cli_mo
             ["--llm-model=gemini-3.8-flash", "--llm-reasoning-effort=minimal"],
             {},
             "gemini-3.8-flash",
+        ),
+        (
+            ["--llm-model=gemini-3.5-flash-lite", "--llm-reasoning-effort=xhigh"],
+            {},
+            "xhigh is supported only on gemini-4-neon and gemini-4-hydrogen",
+        ),
+        (
+            [],
+            {"TRADINGDEV_GEMINI_MODEL": "models/"},
+            "valid model identifier",
         ),
         (
             ["--llm-model=gemini-4-neon", "--llm-reasoning-effort=minimal"],

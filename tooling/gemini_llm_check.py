@@ -105,6 +105,12 @@ def main() -> int:
                     "parallel and loop-on-failure options. "
                     "Live-test prerequisites run in this process."
                 )
+            if config.getoption("showlocals", default=False):
+                raise pytest.UsageError(
+                    "scripts/check-llm-gemini.sh disables local-variable tracebacks "
+                    "(-l/--showlocals) to avoid exposing GEMINI_API_KEY in failure "
+                    "output."
+                )
             return (yield)
 
     return int(

@@ -120,6 +120,12 @@ def validate_gemini_model_reasoning_effort(model_id: str, reasoning_effort: str)
             + ", ".join(GEMINI_25_REASONING_EFFORTS)
             + ", or an integer thinking token budget (-1 or >= 0)"
         )
+    if validated == "xhigh":
+        raise ValueError(
+            f"Gemini model {normalized!r} does not accept reasoning effort "
+            f"{reasoning_effort.strip()!r}; xhigh is supported only on "
+            "gemini-4-neon and gemini-4-hydrogen"
+        )
     return validated
 
 
@@ -274,12 +280,7 @@ def pytest_configure(config: pytest.Config) -> None:
         try:
             gemini_service_url(config.getoption("gemini_base_url"))
             raw_model = config.getoption("llm_model")
-            env_model = os.environ.get("TRADINGDEV_GEMINI_MODEL")
-            if (
-                information_only
-                and raw_model is None
-                and (env_model is None or not env_model.strip())
-            ):
+            if information_only and raw_model is None:
                 raw_effort = (
                     os.environ.get("TRADINGDEV_GEMINI_REASONING_EFFORT")
                     if effort is None

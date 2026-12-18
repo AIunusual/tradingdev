@@ -85,6 +85,7 @@ _MESSAGE_RETRY_RE = re.compile(
     r"please retry in\s+([0-9]+(?:\.[0-9]+)?)\s*(ms|s)\b", re.IGNORECASE
 )
 _ZERO_LIMIT_RE = re.compile(r"\blimit:\s*0(?![.\d])", re.IGNORECASE)
+_LIMIT_ENTRY_RE = re.compile(r"\blimit:\s*([0-9]+(?:\.[0-9]+)?)", re.IGNORECASE)
 _STRIPPED_SCHEMA_KEYS = frozenset(
     {"$defs", "$schema", "discriminator", "propertyNames"}
 )
@@ -274,13 +275,14 @@ def _gemini_model_version_summary(
     requested_model: str,
     payload: dict[str, Any],
     *,
-    secret: str = "",
+    secret: str | _SecretKey = "",
 ) -> str:
+    secret_text = _secret_value(secret)
     raw_version = payload.get("modelVersion")
     if not isinstance(raw_version, str) or not raw_version.strip():
         return f" requested_model={requested_model} model_version=unverified"
     served_raw = raw_version.strip().removeprefix("models/")
-    has_secret = bool(secret and secret in raw_version)
+    has_secret = bool(secret_text and secret_text in raw_version)
     suffix_pattern = (
         r"(?:-(?:\d+(?:-\d+)*|latest|preview(?:-[a-z0-9._-]+)?|exp(?:-[a-z0-9._-]+)?))?"
     )
@@ -293,36 +295,104 @@ def _gemini_model_version_summary(
         is not None
     )
     served = _short_text(
-        _redact_secret(raw_version.strip(), secret).removeprefix("models/"), 120
+        _redact_secret(raw_version.strip(), secret_text).removeprefix("models/"), 120
     )
     suffix = "" if same_model else " (substituted)"
     return f" requested_model={requested_model} model_version={served}{suffix}"
 
 
-def _redact_secret(text: str, secret: str) -> str:
-    return text.replace(secret, "[REDACTED]") if secret else text
+class _SecretKey:
+    """Opaque API-key wrapper that avoids exposing the secret in repr tracebacks."""
+
+    __slots__ = ("_value",)
+
+    def __init__(self, value: str) -> None:
+        self._value = value
+
+    def reveal(self) -> str:
+        return self._value
+
+    def __repr__(self) -> str:
+        return "'[REDACTED]'"
+
+    def __str__(self) -> str:
+        return "[REDACTED]"
 
 
-def _redact_value(value: Any, secret: str) -> Any:
-    if not secret:
+def _secret_value(secret: str | _SecretKey) -> str:
+    return secret.reveal() if isinstance(secret, _SecretKey) else secret
+
+
+def _resolve_secret_key(api_key: str | None) -> _SecretKey:
+    __tracebackhide__ = True
+    candidate = api_key if api_key is not None else os.environ.get("GEMINI_API_KEY")
+    try:
+        return _SecretKey(validate_gemini_api_key(candidate))
+    except EnvironmentCheckError as exc:
+        raise AssertionError(str(exc)) from None
+
+
+def _build_gemini_request(
+    http: httpx.AsyncClient,
+    endpoint: str,
+    secret: _SecretKey,
+    body_bytes: bytes,
+    *,
+    timeout: float,
+) -> httpx.Request:
+    __tracebackhide__ = True
+    return http.build_request(
+        "POST",
+        endpoint,
+        headers={
+            "x-goog-api-key": secret.reveal(),
+            "content-type": "application/json",
+        },
+        content=body_bytes,
+        timeout=timeout,
+    )
+
+
+def _redact_secret(text: str, secret: str | _SecretKey) -> str:
+    secret_text = _secret_value(secret)
+    return text.replace(secret_text, "[REDACTED]") if secret_text else text
+
+
+def _redact_value(value: Any, secret: str | _SecretKey) -> Any:
+    secret_text = _secret_value(secret)
+    if not secret_text:
         return value
     if isinstance(value, str):
-        return _redact_secret(value, secret)
+        return _redact_secret(value, secret_text)
     if isinstance(value, list):
-        return [_redact_value(item, secret) for item in value]
+        return [_redact_value(item, secret_text) for item in value]
     if isinstance(value, tuple):
-        return tuple(_redact_value(item, secret) for item in value)
+        return tuple(_redact_value(item, secret_text) for item in value)
     if isinstance(value, dict):
         return {
-            _redact_value(key, secret): _redact_value(item, secret)
+            _redact_value(key, secret_text): _redact_value(item, secret_text)
             for key, item in value.items()
         }
     return value
 
 
-def _sanitize_diagnostic(value: object, secret: str, limit: int = 160) -> str:
+def _sanitize_diagnostic(
+    value: object, secret: str | _SecretKey, limit: int = 160
+) -> str:
     redacted = _redact_value(value, secret)
     return _short_text(_redact_secret(repr(redacted), secret), limit)
+
+
+def _error_body_summary(
+    response: httpx.Response, secret: str | _SecretKey, limit: int = 1200
+) -> str:
+    try:
+        parsed = response.json()
+    except ValueError, UnicodeDecodeError:
+        return f"<non-JSON error body omitted ({len(response.content)} bytes)>"
+    redacted = _redact_value(parsed, secret)
+    rendered = json.dumps(redacted, ensure_ascii=False)
+    return _short_text(_redact_secret(rendered, secret), limit)
 
 
 def _parse_duration_seconds(raw: object) -> float | None:
@@ -355,13 +425,39 @@ def _parse_retry_after_header(value: str | None) -> float | None:
     return max(0.0, (parsed - datetime.now(UTC)).total_seconds())
 
 
+def _contains_quota_identifier(text: str, identifier: str) -> bool:
+    return (
+        re.search(
+            rf"(?<![A-Za-z0-9_./-]){re.escape(identifier)}(?![A-Za-z0-9_./-])",
+            text,
+        )
+        is not None
+    )
+
+
+def _parse_quota_value(raw_value: object) -> float | None:
+    if isinstance(raw_value, bool):
+        return None
+    if isinstance(raw_value, (int, float)):
+        number = float(raw_value)
+        return number if math.isfinite(number) else None
+    if isinstance(raw_value, str) and raw_value.strip():
+        try:
+            number = float(raw_value.strip())
+        except ValueError:
+            return None
+        return number if math.isfinite(number) else None
+    return None
+
+
 def _is_non_retryable_quota(payload: dict[str, Any]) -> bool:
     error = payload.get("error")
     if not isinstance(error, dict):
         return False
     details = error.get("details")
     saw_retryable_interval = False
-    saw_positive_limit = False
+    positive_identifiers: set[str] = set()
+    non_positive_identifiers: set[str] = set()
     if isinstance(details, list):
         for item in details:
             if not isinstance(item, dict):
@@ -393,9 +489,8 @@ def _is_non_retryable_quota(payload: dict[str, Any]) -> bool:
                     or _ZERO_LIMIT_RE.search(description) is not None
                 ):
                     return True
-                if (not isinstance(quota_value, bool) and quota_value == 0) or (
-                    isinstance(quota_value, str) and quota_value.strip() == "0"
-                ):
+                parsed_quota = _parse_quota_value(quota_value)
+                if parsed_quota is not None and parsed_quota <= 0:
                     return True
                 for text in (quota_id, quota_metric):
                     if isinstance(text, str) and any(
@@ -413,25 +508,36 @@ def _is_non_retryable_quota(payload: dict[str, Any]) -> bool:
                     for token in ("per minute", "per second")
                 ):
                     saw_retryable_interval = True
-                if (
-                    isinstance(quota_value, (int, float))
-                    and not isinstance(quota_value, bool)
-                    and math.isfinite(float(quota_value))
-                    and float(quota_value) > 0
-                ):
-                    saw_positive_limit = True
-                elif isinstance(quota_value, str) and quota_value.strip():
-                    try:
-                        parsed_value = float(quota_value.strip())
-                    except ValueError:
-                        parsed_value = 0.0
-                    if math.isfinite(parsed_value) and parsed_value > 0:
-                        saw_positive_limit = True
+                has_positive_value = parsed_quota is not None and parsed_quota > 0
+                violation_ids = [
+                    text.strip().lower()
+                    for text in (quota_id, quota_metric)
+                    if isinstance(text, str) and text.strip()
+                ]
+                if has_positive_value:
+                    positive_identifiers.update(violation_ids)
+                else:
+                    non_positive_identifiers.update(violation_ids)
     message = error.get("message")
     if not isinstance(message, str):
         return False
-    if not saw_positive_limit and _ZERO_LIMIT_RE.search(message) is not None:
-        return True
+    confirmed_positive_ids = positive_identifiers - non_positive_identifiers
+    prev_end = 0
+    for match in _LIMIT_ENTRY_RE.finditer(message):
+        entry_prefix = message[prev_end : match.start()]
+        prev_end = match.end()
+        if float(match.group(1)) != 0.0:
+            continue
+        scope = re.split(r"[\r\n;]+", entry_prefix)[-1].lower()
+        matched_positive = any(
+            _contains_quota_identifier(scope, ident) for ident in confirmed_positive_ids
+        )
+        matched_non_positive = any(
+            _contains_quota_identifier(scope, ident)
+            for ident in non_positive_identifiers
+        )
+        if not matched_positive or matched_non_positive:
+            return True
     return not saw_retryable_interval and "per day" in message.lower()
 
 
@@ -503,15 +609,11 @@ async def run_gemini_model(
     thoughtSignature fields and thought blocks) are echoed back verbatim into
     conversation contents so multi-step reasoning and tool calls remain valid.
     """
-    assert client.instructions.strip(), (
-        "MCP initialization instructions must be forwarded to the model"
-    )
-    try:
-        resolved_key = validate_gemini_api_key(
-            api_key if api_key is not None else os.environ.get("GEMINI_API_KEY")
+    if not client.instructions.strip():
+        raise AssertionError(
+            "MCP initialization instructions must be forwarded to the model"
         )
-    except EnvironmentCheckError as exc:
-        raise AssertionError(str(exc)) from exc
+    resolved_key = _resolve_secret_key(api_key)
     model_id = normalize_gemini_model(model)
     service_url = gemini_service_url(base_url)
     endpoint = f"{service_url}/models/{model_id}:generateContent"
@@ -579,7 +681,6 @@ async def run_gemini_model(
                 body_bytes = http.build_request(
                     "POST",
                     endpoint,
-                    headers={"x-goog-api-key": resolved_key},
                     json=request,
                 ).content
                 _progress(f"{stage}: {request_sizes.observe(body_bytes)}")
@@ -589,14 +690,11 @@ async def run_gemini_model(
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         raise TimeoutError("Gemini model scenario deadline exceeded")
-                    attempt_request = http.build_request(
-                        "POST",
+                    attempt_request = _build_gemini_request(
+                        http,
                         endpoint,
-                        headers={
-                            "x-goog-api-key": resolved_key,
-                            "content-type": "application/json",
-                        },
-                        content=body_bytes,
+                        resolved_key,
+                        body_bytes,
                         timeout=remaining,
                     )
                     started = time.monotonic()
@@ -626,7 +724,7 @@ async def run_gemini_model(
                             )
                             await asyncio.sleep(delay)
                             continue
-                        if delay is not None and delay >= remaining:
+                        elif delay is not None:
                             rem = max(0.0, remaining)
                             skip_note = (
                                 f"; rate-limit retry skipped "
@@ -635,9 +733,7 @@ async def run_gemini_model(
                     try:
                         response.raise_for_status()
                     except httpx.HTTPStatusError as exc:
-                        detail = _short_text(
-                            _redact_secret(response.text, resolved_key), 1200
-                        )
+                        detail = _error_body_summary(response, resolved_key)
                         raise httpx.HTTPStatusError(
                             f"{_redact_secret(str(exc), resolved_key)}\n"
                             f"{stage} failed after {elapsed:.2f}s{skip_note}; "
@@ -648,38 +744,46 @@ async def run_gemini_model(
                     break
 
                 payload = response.json()
-                assert isinstance(payload, dict), (
-                    "Gemini response must be a JSON object, "
-                    f"got {type(payload).__name__}"
-                )
+                if not isinstance(payload, dict):
+                    raise AssertionError(
+                        "Gemini response must be a JSON object, "
+                        f"got {type(payload).__name__}"
+                    )
                 candidates = payload.get("candidates")
-                assert isinstance(candidates, list) and candidates, (
-                    "Gemini response missing non-empty candidates list"
-                )
+                if not isinstance(candidates, list) or not candidates:
+                    raise AssertionError(
+                        "Gemini response missing non-empty candidates list"
+                    )
                 candidate = candidates[0]
-                assert isinstance(candidate, dict), (
-                    "Gemini candidate must be an object, "
-                    f"got {type(candidate).__name__}"
-                )
+                if not isinstance(candidate, dict):
+                    raise AssertionError(
+                        "Gemini candidate must be an object, "
+                        f"got {type(candidate).__name__}"
+                    )
                 finish_reason = candidate.get("finishReason")
                 content = candidate.get("content")
-                assert isinstance(content, dict), (
-                    "Gemini candidate content must be an object, "
-                    f"got {type(content).__name__}"
-                )
+                if not isinstance(content, dict):
+                    raise AssertionError(
+                        "Gemini candidate content must be an object, "
+                        f"got {type(content).__name__}"
+                    )
                 role = content.get("role")
-                assert role == "model", (
-                    "Gemini candidate role must be 'model', "
-                    f"got {_sanitize_diagnostic(role, resolved_key)}"
-                )
+                if role != "model":
+                    raise AssertionError(
+                        "Gemini candidate role must be 'model', "
+                        f"got {_sanitize_diagnostic(role, resolved_key)}"
+                    )
                 raw_parts = content.get("parts")
                 parts = [] if raw_parts is None else raw_parts
-                assert isinstance(parts, list), (
-                    f"Gemini content parts must be a list, got {type(parts).__name__}"
-                )
-                assert all(isinstance(part, dict) for part in parts), (
-                    "Gemini content parts must contain only JSON objects"
-                )
+                if not isinstance(parts, list):
+                    raise AssertionError(
+                        "Gemini content parts must be a list, "
+                        f"got {type(parts).__name__}"
+                    )
+                if not all(isinstance(part, dict) for part in parts):
+                    raise AssertionError(
+                        "Gemini content parts must contain only JSON objects"
+                    )
 
                 requested = [
                     part["functionCall"] for part in parts if "functionCall" in part
@@ -701,10 +805,11 @@ async def run_gemini_model(
 
                 if not requested:
                     reason_diag = _sanitize_diagnostic(finish_reason, resolved_key)
-                    assert finish_reason == "STOP", (
-                        "Gemini text response stopped unexpectedly: "
-                        f"finishReason={reason_diag}"
-                    )
+                    if finish_reason != "STOP":
+                        raise AssertionError(
+                            "Gemini text response stopped unexpectedly: "
+                            f"finishReason={reason_diag}"
+                        )
                     visible_reply = _redact_secret(
                         "".join(
                             part["text"]
@@ -723,61 +828,72 @@ async def run_gemini_model(
                         break
                     from tests.e2e.conversation import ModelTurn
 
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Gemini model scenario deadline exceeded")
                     reply = await user_reply(
                         ModelTurn(turn_number, visible_reply, calls[turn_start:])
                     )
                     if reply is None:
                         break
-                    assert reply.strip(), "Test user reply must not be empty"
-                    assert turn_number < max_turns, (
-                        f"Model exceeded {max_turns} conversation turns"
-                    )
+                    if not reply.strip():
+                        raise AssertionError("Test user reply must not be empty")
+                    if turn_number >= max_turns:
+                        raise AssertionError(
+                            f"Model exceeded {max_turns} conversation turns"
+                        )
                     contents.append({"role": "user", "parts": [{"text": reply}]})
                     turn_number += 1
                     turn_start = len(calls)
                     continue
 
-                assert finish_reason in {"STOP", None}, (
-                    "Gemini tool-call response stopped unexpectedly: "
-                    f"finishReason={_sanitize_diagnostic(finish_reason, resolved_key)}"
-                )
-                assert len(calls) + len(requested) <= max_tool_calls, (
-                    f"Model exceeded {max_tool_calls} MCP tool calls"
-                )
+                if finish_reason is not None and finish_reason != "STOP":
+                    diag = _sanitize_diagnostic(finish_reason, resolved_key)
+                    raise AssertionError(
+                        "Gemini tool-call response stopped unexpectedly: "
+                        f"finishReason={diag}"
+                    )
+                if len(calls) + len(requested) > max_tool_calls:
+                    raise AssertionError(
+                        f"Model exceeded {max_tool_calls} MCP tool calls"
+                    )
                 # Validate batch envelope invariants (allowlist, unique IDs, dict args)
                 # before dispatch; argument schema checks stay in StrictMCPServer so the
                 # model receives real MCP isError responses and can repair calls.
                 parsed: list[tuple[str | None, str, dict[str, Any]]] = []
                 seen_ids: set[str] = set()
                 for function_call in requested:
-                    assert isinstance(function_call, dict), (
-                        "Gemini functionCall must be an object, "
-                        f"got {type(function_call).__name__}"
-                    )
+                    if not isinstance(function_call, dict):
+                        raise AssertionError(
+                            "Gemini functionCall must be an object, "
+                            f"got {type(function_call).__name__}"
+                        )
                     name = function_call.get("name")
-                    assert isinstance(name, str) and name in allowed, (
-                        "Disallowed or invalid Gemini tool call: "
-                        f"{_sanitize_diagnostic(name, resolved_key)}"
-                    )
+                    if not isinstance(name, str) or name not in allowed:
+                        raise AssertionError(
+                            "Disallowed or invalid Gemini tool call: "
+                            f"{_sanitize_diagnostic(name, resolved_key)}"
+                        )
                     raw_id = function_call.get("id")
                     call_id: str | None = None
                     if raw_id is not None:
-                        assert (
-                            isinstance(raw_id, str)
-                            and raw_id
-                            and raw_id not in seen_ids
-                        ), (
-                            "Invalid or duplicate Gemini tool call id: "
-                            f"{_sanitize_diagnostic(raw_id, resolved_key)}"
-                        )
+                        if (
+                            not isinstance(raw_id, str)
+                            or not raw_id
+                            or raw_id in seen_ids
+                        ):
+                            raise AssertionError(
+                                "Invalid or duplicate Gemini tool call id: "
+                                f"{_sanitize_diagnostic(raw_id, resolved_key)}"
+                            )
                         seen_ids.add(raw_id)
                         call_id = raw_id
                     raw_args = function_call.get("args")
                     arguments = {} if raw_args is None else raw_args
-                    assert isinstance(arguments, dict), (
-                        f"Gemini tool {name} arguments must be an object, "
-                        f"got {type(arguments).__name__}"
-                    )
+                    if not isinstance(arguments, dict):
+                        raise AssertionError(
+                            f"Gemini tool {name} arguments must be an object, "
+                            f"got {type(arguments).__name__}"
+                        )
                     parsed.append((call_id, name, arguments))
 
                 contents.append(deepcopy(content))
