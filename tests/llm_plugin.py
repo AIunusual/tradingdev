@@ -22,10 +22,17 @@ DEFAULT_CODEX_MODEL = "gpt-6.1-sol"
 DEFAULT_CODEX_REASONING_EFFORT = "high"
 CODEX_REASONING_EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
 GEMINI_25_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high")
-GEMINI_4_REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
+GEMINI_4_CARBON_REASONING_EFFORTS = ("low", "medium", "high")
+GEMINI_4_REASONING_EFFORTS = ("low", "medium", "high", "xhigh")
 GEMINI_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
 _GEMINI_MODEL_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_GEMINI_VERSION_PATTERN = re.compile(
+    r"^gemini-(\d+)(?:\.(\d+))?(?:[.-]|$)", re.IGNORECASE
+)
 _GEMINI_4_MODEL_PATTERN = re.compile(r"^gemini-4(?:[.-]|$)", re.IGNORECASE)
+_GEMINI_4_CARBON_PATTERN = re.compile(
+    r"^gemini-4(?:[.-][0-9]+)?-carbon(?:[.-]|$)", re.IGNORECASE
+)
 
 
 def normalize_gemini_model(model: str) -> str:
@@ -34,7 +41,7 @@ def normalize_gemini_model(model: str) -> str:
     if not normalized or _GEMINI_MODEL_ID_PATTERN.fullmatch(normalized) is None:
         raise ValueError(
             "Gemini --llm-model must be a valid model identifier "
-            "(for example: gemini-2.5-pro)"
+            "(for example: gemini-3.8-flash)"
         )
     return normalized
 
@@ -57,27 +64,60 @@ def validate_gemini_reasoning_effort(reasoning_effort: str) -> str:
 
 def is_gemini_4_model(model_id: str) -> bool:
     """Return True for Gemini 4 model identifiers (which reject thinkingBudget)."""
-    return _GEMINI_4_MODEL_PATTERN.match(model_id) is not None
+    normalized = normalize_gemini_model(model_id)
+    return _GEMINI_4_MODEL_PATTERN.match(normalized) is not None
 
 
 def validate_gemini_model_reasoning_effort(model_id: str, reasoning_effort: str) -> str:
     """Validate reasoning effort against model-family capabilities."""
+    normalized = normalize_gemini_model(model_id)
     validated = validate_gemini_reasoning_effort(reasoning_effort)
-    if is_gemini_4_model(model_id):
-        if validated not in GEMINI_4_REASONING_EFFORTS:
+    if is_gemini_4_model(normalized):
+        supported = (
+            GEMINI_4_CARBON_REASONING_EFFORTS
+            if _GEMINI_4_CARBON_PATTERN.match(normalized) is not None
+            else GEMINI_4_REASONING_EFFORTS
+        )
+        if validated not in supported:
             raise ValueError(
-                f"Gemini 4 model {model_id!r} does not accept thinkingBudget or "
-                "'none'; --llm-reasoning-effort must be one of "
-                + ", ".join(GEMINI_4_REASONING_EFFORTS)
+                f"Gemini 4 model {normalized!r} does not accept reasoning effort "
+                f"{reasoning_effort.strip()!r}; --llm-reasoning-effort must be one of "
+                + ", ".join(supported)
             )
         return validated
-    if model_id.lower().startswith("gemini-2.5") and validated == "xhigh":
+    if normalized.lower().startswith("gemini-2.5") and validated == "xhigh":
         raise ValueError(
-            f"Gemini 2.5 model {model_id!r} --llm-reasoning-effort must be one of "
+            f"Gemini 2.5 model {normalized!r} --llm-reasoning-effort must be one of "
             + ", ".join(GEMINI_25_REASONING_EFFORTS)
             + ", or an integer thinking token budget (-1 or >= 0)"
         )
     return validated
+
+
+def gemini_supports_temperature(model_id: str) -> bool:
+    """Return False for Gemini 3.6+ and Gemini 4+ models that ignore temperature."""
+    normalized = normalize_gemini_model(model_id)
+    match = _GEMINI_VERSION_PATTERN.match(normalized)
+    if match is None:
+        return True
+    major = int(match.group(1))
+    minor = int(match.group(2)) if match.group(2) is not None else 0
+    return not (major > 3 or (major == 3 and minor >= 6))
+
+
+def validate_gemini_temperature(
+    model_id: str, temperature: float | None
+) -> float | None:
+    """Reject explicit --llm-temperature for Gemini 3.6+ and Gemini 4+ models."""
+    if temperature is None:
+        return None
+    normalized = normalize_gemini_model(model_id)
+    if not gemini_supports_temperature(normalized):
+        raise ValueError(
+            f"Gemini model {normalized!r} ignores custom temperature "
+            "(Gemini 3.6+ and Gemini 4+); omit --llm-temperature"
+        )
+    return temperature
 
 
 def gemini_settings(
@@ -88,7 +128,7 @@ def gemini_settings(
     if raw_model is None or not raw_model.strip():
         raise ValueError(
             "Gemini LLM tests require --llm-model "
-            "(for example: --llm-model gemini-2.5-pro) or TRADINGDEV_GEMINI_MODEL"
+            "(for example: --llm-model gemini-3.8-flash) or TRADINGDEV_GEMINI_MODEL"
         )
     resolved_model = normalize_gemini_model(raw_model)
     raw_effort = (
@@ -225,6 +265,7 @@ def pytest_configure(config: pytest.Config) -> None:
                 model, resolved_effort = gemini_settings(raw_model, effort)
                 config.option.llm_model = model
                 config.option.llm_reasoning_effort = resolved_effort
+                validate_gemini_temperature(model, temperature)
         except (EnvironmentCheckError, ValueError) as error:
             raise pytest.UsageError(str(error)) from error
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
@@ -24,6 +25,7 @@ from tests.e2e.gemini_client import (
 )
 from tests.e2e.llm_client import ToolCall, run_direct_mcp_model
 from tests.integration.mcp_harness import MCPClient, temporary_mcp_workspace
+from tests.mcp.http_harness import http_plan_server
 from tradingdev.adapters.storage.filesystem import WorkspacePaths
 from tradingdev.mcp.server import create_server
 
@@ -77,6 +79,7 @@ def _gemini_response(
     *,
     finish_reason: str = "STOP",
     usage: dict[str, int] | None = None,
+    model_version: str | None = None,
 ) -> httpx.Response:
     payload: dict[str, Any] = {
         "candidates": [
@@ -88,6 +91,8 @@ def _gemini_response(
     }
     if usage is not None:
         payload["usageMetadata"] = usage
+    if model_version is not None:
+        payload["modelVersion"] = model_version
     return httpx.Response(200, json=payload)
 
 
@@ -251,8 +256,14 @@ def test_gemini_schema_sanitizer_breaks_recursive_refs_and_keeps_property_names(
             "high",
             {"thinkingLevel": "HIGH", "includeThoughts": True},
         ),
-        ("gemini-4-pro", "low", {"thinkingLevel": "LOW", "includeThoughts": True}),
-        ("gemini-4-pro", "xhigh", {"thinkingLevel": "XHIGH", "includeThoughts": True}),
+        (
+            "gemini-3.5-flash-lite",
+            "minimal",
+            {"thinkingLevel": "MINIMAL", "includeThoughts": True},
+        ),
+        ("gemini-4-neon", "low", {"thinkingLevel": "LOW", "includeThoughts": True}),
+        ("gemini-4-neon", "xhigh", {"thinkingLevel": "XHIGH", "includeThoughts": True}),
+        ("gemini-4-carbon", "high", {"thinkingLevel": "HIGH", "includeThoughts": True}),
         (
             "gemini-3.5-flash-lite",
             "none",
@@ -273,27 +284,35 @@ def test_gemini_thinking_config_matches_model_generation(
 
 
 @pytest.mark.parametrize(
-    ("model", "effort"),
+    ("model", "effort", "expected_levels", "disallowed"),
     [
-        ("gemini-4-pro", "none"),
-        ("models/gemini-4-carbon", "2048"),
-        ("gemini-4.0-flash", "0"),
-        ("gemini-4-hydrogen", "-1"),
+        ("gemini-4-neon", "minimal", "low, medium, high, xhigh", ()),
+        ("gemini-4-neon", "none", "low, medium, high, xhigh", ()),
+        ("gemini-4.0-flash", "0", "low, medium, high, xhigh", ()),
+        ("gemini-4-hydrogen", "-1", "low, medium, high, xhigh", ()),
+        ("models/gemini-4-carbon", "2048", "low, medium, high", ("xhigh", "minimal")),
+        ("gemini-4-carbon", "xhigh", "low, medium, high", ("xhigh", "minimal")),
+        ("gemini-4-carbon", "minimal", "low, medium, high", ("xhigh", "minimal")),
     ],
 )
-def test_gemini_4_rejects_thinking_budget_and_none_before_first_request(
-    model: str, effort: str
+def test_gemini_4_rejects_unsupported_efforts_before_first_request(
+    model: str,
+    effort: str,
+    expected_levels: str,
+    disallowed: tuple[str, ...],
 ) -> None:
-    expected = r"minimal, low, medium, high, xhigh"
-    with pytest.raises(ValueError, match=expected):
+    with pytest.raises(ValueError, match=expected_levels) as config_error:
         gemini_thinking_config(model, effort)
+    supported_hint = str(config_error.value).rsplit("must be one of ", 1)[-1]
+    for item in disallowed:
+        assert item not in supported_hint
 
     client, _ = _mock_client()
 
     def fail_if_called(request: httpx.Request) -> httpx.Response:
         raise AssertionError("No HTTP request must be sent for invalid Gemini 4 effort")
 
-    with pytest.raises(ValueError, match=expected):
+    with pytest.raises(ValueError, match=expected_levels):
         asyncio.run(
             run_gemini_model(
                 client,
@@ -305,6 +324,115 @@ def test_gemini_4_rejects_thinking_budget_and_none_before_first_request(
                 transport=httpx.MockTransport(fail_if_called),
             )
         )
+
+
+def test_gemini_temperature_rejects_3_6_plus_and_allows_omitted_or_earlier() -> None:
+    client, _ = _mock_client()
+
+    def fail_if_called(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("No HTTP request must be sent for ignored temperature")
+
+    for model, temp in (
+        ("gemini-3.6-flash", 0.4),
+        ("gemini-3.8-flash", 0.0),
+        ("gemini-4-neon", 0.2),
+        ("models/gemini-4-carbon", 1.0),
+    ):
+        with pytest.raises(ValueError, match="ignores custom temperature"):
+            asyncio.run(
+                run_gemini_model(
+                    client,
+                    "Check",
+                    model=model,
+                    api_key="fixture-key",
+                    temperature=temp,
+                    timeout_seconds=5,
+                    transport=httpx.MockTransport(fail_if_called),
+                )
+            )
+
+    observed_configs: list[dict[str, Any]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        observed_configs.append(json.loads(request.content)["generationConfig"])
+        return _gemini_response([{"text": "ok"}])
+
+    allowed_cases: tuple[tuple[str, float | None, dict[str, Any]], ...] = (
+        ("gemini-3.8-flash", None, {"seed": 42}),
+        ("gemini-4-neon", None, {"seed": 42}),
+        ("gemini-3.5-flash-lite", 0.4, {"seed": 42, "temperature": 0.4}),
+        ("gemini-3-flash", 0.4, {"seed": 42, "temperature": 0.4}),
+        ("gemini-2.5-flash", 0.4, {"seed": 42, "temperature": 0.4}),
+    )
+    for allowed_model, allowed_temp, expected in allowed_cases:
+        observed_configs.clear()
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "Check",
+                model=allowed_model,
+                api_key="fixture-key",
+                temperature=allowed_temp,
+                timeout_seconds=5,
+                transport=httpx.MockTransport(respond),
+            )
+        )
+        assert observed_configs == [expected]
+
+
+def test_gemini_logs_served_model_version_substitution_and_unverified(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    client, _ = _mock_client()
+    for requested, served, expected_log in (
+        (
+            "gemini-3.5-flash-lite",
+            "models/gemini-3.5-flash-lite-001",
+            (
+                "requested_model=gemini-3.5-flash-lite "
+                "model_version=gemini-3.5-flash-lite-001"
+            ),
+        ),
+        (
+            "gemini-2.5-pro",
+            "gemini-3.8-flash",
+            (
+                "requested_model=gemini-2.5-pro "
+                "model_version=gemini-3.8-flash (substituted)"
+            ),
+        ),
+        (
+            "gemini-3.5-flash",
+            "gemini-3.5-flash-lite",
+            (
+                "requested_model=gemini-3.5-flash "
+                "model_version=gemini-3.5-flash-lite (substituted)"
+            ),
+        ),
+        (
+            "gemini-3.5-flash-lite",
+            None,
+            "requested_model=gemini-3.5-flash-lite model_version=unverified",
+        ),
+    ):
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "Check",
+                model=requested,
+                api_key="fixture-key",
+                timeout_seconds=5,
+                transport=httpx.MockTransport(
+                    lambda _req, mv=served: _gemini_response(
+                        [{"text": "ok"}], model_version=mv
+                    )
+                ),
+            )
+        )
+        out = capsys.readouterr().out
+        assert expected_log in out
+        if "substituted" not in expected_log:
+            assert "(substituted)" not in out
 
 
 def test_gemini_requires_mcp_instructions_and_nonempty_api_key(
@@ -1160,10 +1288,7 @@ def test_gemini_429_retry_delay_uses_retry_after_and_exponential_fallback(
         {
             "error": {
                 "code": 429,
-                "message": (
-                    "Quota exceeded for metric, limit: 0, "
-                    "key secret-ai-studio-token-999"
-                ),
+                "message": "Quota exceeded for key secret-ai-studio-token-999",
                 "details": [
                     {
                         "@type": "type.googleapis.com/google.rpc.QuotaFailure",
@@ -1178,6 +1303,35 @@ def test_gemini_429_retry_delay_uses_retry_after_and_exponential_fallback(
                         ],
                     }
                 ],
+            }
+        },
+        {
+            "error": {
+                "code": 429,
+                "message": "Quota exceeded for key secret-ai-studio-token-999",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaId": (
+                                    "GenerateContentInputTokens"
+                                    "PerModelPerMinute-FreeTier"
+                                ),
+                                "quotaValue": 0,
+                            }
+                        ],
+                    }
+                ],
+            }
+        },
+        {
+            "error": {
+                "code": 429,
+                "message": (
+                    "Quota exceeded for metric, limit: 0, "
+                    "key secret-ai-studio-token-999"
+                ),
             }
         },
     ],
@@ -1475,3 +1629,222 @@ def test_gemini_disables_env_proxies_for_loopback_http_and_keeps_https_proxy_sup
         assert "x-goog-api-key: loopback-secret-key" in received_headers[0].lower()
 
     asyncio.run(exercise_loopback())
+
+
+@pytest.mark.parametrize(
+    "bad_parts",
+    [
+        [None],
+        [{"functionCall": {"name": "list_strategies", "args": {}}}, None],
+        ["non-object"],
+    ],
+)
+def test_gemini_rejects_non_object_part_elements_before_dispatch_or_history(
+    bad_parts: list[Any],
+) -> None:
+    client, call_tool = _mock_client()
+    callback_called = False
+
+    async def unexpected_reply(turn: ModelTurn) -> str | None:
+        nonlocal callback_called
+        callback_called = True
+        return None
+
+    with pytest.raises(AssertionError):
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "check",
+                model="gemini-3.5-flash-lite",
+                api_key="test-key",
+                timeout_seconds=5,
+                transport=httpx.MockTransport(
+                    lambda req: httpx.Response(
+                        200,
+                        json={
+                            "candidates": [
+                                {
+                                    "content": {"role": "model", "parts": bad_parts},
+                                    "finishReason": "STOP",
+                                }
+                            ]
+                        },
+                        request=req,
+                    )
+                ),
+                user_reply=unexpected_reply,
+            )
+        )
+    call_tool.assert_not_awaited()
+    assert not callback_called
+
+
+def test_gemini_redacts_key_from_visible_reply_logs_and_callbacks_preserving_history(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    client, _ = _mock_client()
+    secret = "secret-visible-reply-key-123"
+    observed_requests: list[dict[str, Any]] = []
+    callback_texts: list[str] = []
+
+    raw_model_parts: list[dict[str, Any]] = [
+        {
+            "thought": True,
+            "text": f"internal thought mentioning {secret}",
+            "thoughtSignature": "sig-keep",
+        },
+        {"text": f"Echoing key {secret} in final text"},
+    ]
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        observed_requests.append(json.loads(request.content))
+        if len(observed_requests) == 1:
+            return _gemini_response(deepcopy(raw_model_parts))
+        return _gemini_response([{"text": "done"}])
+
+    async def user_reply(turn: ModelTurn) -> str | None:
+        callback_texts.append(turn.text)
+        assert secret not in turn.text
+        if turn.number == 1:
+            assert "[REDACTED]" in turn.text
+            return "next turn"
+        return None
+
+    calls = asyncio.run(
+        run_gemini_model(
+            client,
+            "check",
+            model="gemini-3.5-flash-lite",
+            api_key=secret,
+            timeout_seconds=10,
+            transport=httpx.MockTransport(respond),
+            user_reply=user_reply,
+        )
+    )
+
+    assert calls == []
+    assert len(callback_texts) == 2
+    assert secret not in capsys.readouterr().out
+    assert observed_requests[1]["contents"][1] == {
+        "role": "model",
+        "parts": raw_model_parts,
+    }
+
+
+def test_gemini_does_not_return_success_when_final_callback_crosses_deadline() -> None:
+    client, _ = _mock_client()
+
+    async def slow_final_callback(turn: ModelTurn) -> str | None:
+        time.sleep(0.05)
+        return None
+
+    with pytest.raises(AssertionError, match="Gemini model exceeded"):
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "check",
+                model="gemini-3.5-flash-lite",
+                api_key="test-key",
+                timeout_seconds=0.02,
+                transport=httpx.MockTransport(
+                    lambda _req: _gemini_response([{"text": "finished"}])
+                ),
+                user_reply=slow_final_callback,
+            )
+        )
+
+
+@pytest.mark.integration
+def test_gemini_client_round_trips_against_real_http_mcp_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "offline-mock-transport-key")
+
+    async def exercise() -> list[ToolCall]:
+        step = 0
+        observed_instructions: list[str] = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            nonlocal step
+            step += 1
+            body = json.loads(request.content)
+            observed_instructions.append(body["systemInstruction"]["parts"][0]["text"])
+            if step == 1:
+                return _gemini_response(
+                    [
+                        {
+                            "functionCall": {
+                                "name": "list_strategies",
+                                "args": {"kind": "bundled"},
+                            }
+                        }
+                    ]
+                )
+            tool_turn = body["contents"][-1]["parts"][0]["functionResponse"]
+            assert tool_turn["name"] == "list_strategies"
+            assert tool_turn["response"]["isError"] is False
+            assert any(
+                item["strategy_id"] == "kd_crossover"
+                for item in tool_turn["response"]["structuredContent"]["items"]
+            )
+            return _gemini_response([{"text": "HTTP MCP 完成。"}])
+
+        fake_config = SimpleNamespace(
+            getoption=lambda name: {
+                "llm_provider": "gemini",
+                "llm_model": "gemini-3.5-flash-lite",
+                "llm_timeout": 30.0,
+                "llm_reasoning_effort": "low",
+                "llm_temperature": 0.0,
+                "gemini_base_url": "https://generativelanguage.googleapis.com/v1beta",
+            }[name]
+        )
+        async with (
+            http_plan_server(monkeypatch) as runtime,
+            runtime.connect() as client,
+        ):
+            assert client.instructions and "save_strategy" in client.instructions
+            calls = await run_direct_mcp_model(
+                client,
+                "請列出內建策略",
+                fake_config,  # type: ignore[arg-type]
+                transport=httpx.MockTransport(respond),
+            )
+        assert step == 2
+        assert observed_instructions and all(
+            "save_strategy" in text for text in observed_instructions
+        )
+        return calls
+
+    calls = asyncio.run(exercise())
+    assert len(calls) == 1
+    assert calls[0].name == "list_strategies"
+
+
+def test_stdio_mcp_workspace_excludes_gemini_api_key_from_server_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mcp.client.stdio import stdio_client as original_stdio
+
+    from tests.integration import mcp_harness
+
+    monkeypatch.setenv("GEMINI_API_KEY", "secret-host-api-key")
+    captured_envs: list[dict[str, str]] = []
+
+    def spy_stdio(params: Any, **kwargs: Any) -> Any:
+        captured_envs.append(dict(params.env or {}))
+        return original_stdio(params, **kwargs)
+
+    monkeypatch.setattr(mcp_harness, "stdio_client", spy_stdio)
+
+    with temporary_mcp_workspace() as workspace:
+
+        async def check() -> None:
+            async with workspace.connect() as client:
+                assert client.instructions
+
+        asyncio.run(check())
+
+    assert len(captured_envs) == 1
+    assert "GEMINI_API_KEY" not in captured_envs[0]
+    assert captured_envs[0].get("TRADINGDEV_WORKSPACE") == str(workspace.workspace)

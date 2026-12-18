@@ -429,12 +429,22 @@ def test_gemini_4_named_levels_including_xhigh_reach_selected_tests(
     result = _run_selection(
         tmp_path,
         "--llm-provider=gemini",
-        "--llm-model=gemini-4-carbon",
+        "--llm-model=gemini-4-neon",
         "--llm-reasoning-effort=XHIGH",
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert (tmp_path / "model_name.ran").read_text() == "'gemini-4-carbon'"
+    assert (tmp_path / "model_name.ran").read_text() == "'gemini-4-neon'"
     assert (tmp_path / "reasoning_effort.ran").read_text() == "'xhigh'"
+
+    carbon = _run_selection(
+        tmp_path,
+        "--llm-provider=gemini",
+        "--llm-model=gemini-4-carbon",
+        "--llm-reasoning-effort=HIGH",
+    )
+    assert carbon.returncode == 0, carbon.stdout + carbon.stderr
+    assert (tmp_path / "model_name.ran").read_text() == "'gemini-4-carbon'"
+    assert (tmp_path / "reasoning_effort.ran").read_text() == "'high'"
 
 
 def test_gemini_information_only_allows_blank_model_env_but_rejects_blank_cli_model(
@@ -469,9 +479,14 @@ def test_gemini_information_only_allows_blank_model_env_but_rejects_blank_cli_mo
         ([], {}),
         (["--llm-model=../traversal"], {}),
         (["--llm-model=gemini-2.5-pro", "--llm-reasoning-effort=xhigh"], {}),
+        (["--llm-model=gemini-4-neon", "--llm-reasoning-effort=minimal"], {}),
+        (["--llm-model=gemini-4-carbon", "--llm-reasoning-effort=xhigh"], {}),
         (["--llm-model=gemini-4-carbon", "--llm-reasoning-effort=none"], {}),
         (["--llm-model=gemini-4-carbon", "--llm-reasoning-effort=2048"], {}),
         (["--llm-model=gemini-2.5-pro", "--llm-reasoning-effort=-2"], {}),
+        (["--llm-model=gemini-3.6-flash", "--llm-temperature=0.4"], {}),
+        (["--llm-model=gemini-3.8-flash", "--llm-temperature=0.0"], {}),
+        (["--llm-model=gemini-4-neon", "--llm-temperature=0.2"], {}),
         ([], {"TRADINGDEV_GEMINI_MODEL": ""}),
         (
             ["--llm-model=gemini-2.5-pro"],

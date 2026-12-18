@@ -31,11 +31,14 @@ from tests.e2e.llm_client import (
     tool_payload,
 )
 from tests.llm_plugin import (
+    GEMINI_4_CARBON_REASONING_EFFORTS,
     GEMINI_4_REASONING_EFFORTS,
     GEMINI_REASONING_EFFORTS,
+    gemini_supports_temperature,
     normalize_gemini_model,
     validate_gemini_model_reasoning_effort,
     validate_gemini_reasoning_effort,
+    validate_gemini_temperature,
 )
 
 if TYPE_CHECKING:
@@ -45,16 +48,19 @@ if TYPE_CHECKING:
     from tests.integration.mcp_harness import MCPClient
 
 __all__ = [
+    "GEMINI_4_CARBON_REASONING_EFFORTS",
     "GEMINI_4_REASONING_EFFORTS",
     "GEMINI_API_BASE_URL",
     "GEMINI_REASONING_EFFORTS",
     "gemini_json_schema",
     "gemini_service_url",
+    "gemini_supports_temperature",
     "gemini_thinking_config",
     "normalize_gemini_model",
     "run_gemini_model",
     "validate_gemini_model_reasoning_effort",
     "validate_gemini_reasoning_effort",
+    "validate_gemini_temperature",
 ]
 
 _GEMINI_25_BUDGETS = {
@@ -259,6 +265,23 @@ def _gemini_usage_summary(payload: dict[str, Any]) -> str:
     return " " + " ".join(fields) if fields else ""
 
 
+def _gemini_model_version_summary(requested_model: str, payload: dict[str, Any]) -> str:
+    raw_version = payload.get("modelVersion")
+    if not isinstance(raw_version, str) or not raw_version.strip():
+        return f" requested_model={requested_model} model_version=unverified"
+    served = raw_version.strip().removeprefix("models/")
+    same_model = (
+        re.fullmatch(
+            re.escape(requested_model.lower())
+            + r"(?:-(?:\d+|latest|preview(?:-[a-z0-9._-]+)?|exp(?:-[a-z0-9._-]+)?))?",
+            served.lower(),
+        )
+        is not None
+    )
+    suffix = "" if same_model else " (substituted)"
+    return f" requested_model={requested_model} model_version={served}{suffix}"
+
+
 def _redact_secret(text: str, secret: str) -> str:
     return text.replace(secret, "[REDACTED]") if secret else text
 
@@ -412,6 +435,7 @@ async def run_gemini_model(
     service_url = gemini_service_url(base_url)
     endpoint = f"{service_url}/models/{model_id}:generateContent"
     trust_env = service_url.startswith("https://")
+    checked_temperature = validate_gemini_temperature(model_id, temperature)
     thinking_config = gemini_thinking_config(model_id, reasoning_effort)
 
     calls: list[ToolCall] = []
@@ -450,8 +474,8 @@ async def run_gemini_model(
             _progress(f"model={model_id} sampling seed={_MODEL_SAMPLING_SEED}")
 
             generation_config: dict[str, Any] = {"seed": _MODEL_SAMPLING_SEED}
-            if temperature is not None:
-                generation_config["temperature"] = temperature
+            if checked_temperature is not None:
+                generation_config["temperature"] = checked_temperature
             if thinking_config is not None:
                 generation_config["thinkingConfig"] = thinking_config
 
@@ -538,33 +562,33 @@ async def run_gemini_model(
                 raw_parts = content.get("parts")
                 parts = [] if raw_parts is None else raw_parts
                 assert isinstance(parts, list), content
+                assert all(isinstance(part, dict) for part in parts), content
 
                 requested = [
-                    part["functionCall"]
-                    for part in parts
-                    if isinstance(part, dict) and "functionCall" in part
+                    part["functionCall"] for part in parts if "functionCall" in part
                 ]
                 reasoning_chars = sum(
                     len(part["text"])
                     for part in parts
-                    if isinstance(part, dict)
-                    and part.get("thought") is True
-                    and isinstance(part.get("text"), str)
+                    if part.get("thought") is True and isinstance(part.get("text"), str)
                 )
                 _progress(
                     f"{stage}: response received in {elapsed:.2f}s"
+                    f"{_gemini_model_version_summary(model_id, payload)}"
                     f"{_gemini_usage_summary(payload)} "
                     f"reasoning_chars={reasoning_chars} tool_calls={len(requested)}"
                 )
 
                 if not requested:
                     assert finish_reason == "STOP", candidate
-                    visible_reply = "".join(
-                        part["text"]
-                        for part in parts
-                        if isinstance(part, dict)
-                        and part.get("thought") is not True
-                        and isinstance(part.get("text"), str)
+                    visible_reply = _redact_secret(
+                        "".join(
+                            part["text"]
+                            for part in parts
+                            if part.get("thought") is not True
+                            and isinstance(part.get("text"), str)
+                        ),
+                        resolved_key,
                     )
                     _progress(
                         f"{stage}: finished; "
@@ -572,6 +596,10 @@ async def run_gemini_model(
                     )
                     contents.append(deepcopy(content))
                     if user_reply is None:
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError(
+                                "Gemini model scenario deadline exceeded"
+                            )
                         return calls
                     from tests.e2e.conversation import ModelTurn
 
@@ -579,6 +607,10 @@ async def run_gemini_model(
                         ModelTurn(turn_number, visible_reply, calls[turn_start:])
                     )
                     if reply is None:
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError(
+                                "Gemini model scenario deadline exceeded"
+                            )
                         return calls
                     assert reply.strip(), "Test user reply must not be empty"
                     assert turn_number < max_turns, (
