@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
+
+import httpx
 import pytest
 
 from tests.e2e.conversation import ModelTurn
 from tests.e2e.llm_client import ToolCall
 from tests.e2e.test_llm_research_delivery import (
     _assert_two_versions_were_compared,
+    _download_signed_report,
     _negates_section,
+    _SignedUrlLogFilter,
 )
 
 FIRST = "first-manifest"
@@ -433,6 +439,7 @@ def test_accepts_full_version_that_excludes_an_unrequired_section() -> None:
         "第一份包含總覽與設定；另一份沒有總覽或設定。",
         "第一份包含總覽與設定；另一份只有設定與研究。",
         "第一份包含總覽與設定；另一份只有設定與績效分析。",
+        "第一份包含總覽、設定與研究；另一份只有設定。",
         "第一份包含總覽與設定；另一份不只設定。",
         "第一份包含總覽與設定；另一份不僅設定。",
         "第一份包含總覽與設定；另一份不僅僅設定。",
@@ -569,6 +576,61 @@ def test_accepts_explicit_comparisons_across_scripts_and_clauses(text: str) -> N
         second_manifest_id=SECOND,
         manifest_hashes=MANIFEST_HASHES,
     )
+
+
+def test_accepts_a_one_section_count_without_treating_one_as_a_version() -> None:
+    _assert_two_versions_were_compared(
+        _turn(
+            "One has overview and settings; the other has one section: settings.",
+            manifest_ids=(FIRST, SECOND),
+        ),
+        first_manifest_id=FIRST,
+        second_manifest_id=SECOND,
+        manifest_hashes=MANIFEST_HASHES,
+    )
+
+
+def test_signed_download_logging_filter_hides_the_signed_url(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    signed = "https://example.invalid/report?token=SECRET&expires=1"
+    requested: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        return httpx.Response(200, content=b"ok")
+
+    transport = httpx.MockTransport(respond)
+    real_client = httpx.AsyncClient
+
+    def client() -> httpx.AsyncClient:
+        return real_client(transport=transport)
+
+    monkeypatch.setattr(
+        "tests.e2e.test_llm_research_delivery.httpx.AsyncClient", client
+    )
+
+    async def check() -> None:
+        async with real_client(transport=transport) as direct:
+            with caplog.at_level(logging.INFO, logger="httpx"):
+                await direct.get(signed)
+        with caplog.at_level(logging.INFO, logger="httpx"):
+            response = await _download_signed_report(signed)
+        assert response.status_code == 200
+
+    asyncio.run(check())
+    messages = [record.getMessage() for record in caplog.records]
+    assert sum(signed in message for message in messages) == 1
+    assert requested == [signed, signed]
+    assert not any(
+        getattr(item, "_url", None) == signed
+        for item in logging.getLogger("httpx").filters
+    )
+    record = logging.LogRecord(
+        "httpx", logging.INFO, __file__, 1, "%s %s", ("only-one",), None
+    )
+    assert _SignedUrlLogFilter(signed).filter(record) is True
 
 
 def test_accepts_a_failed_read_followed_by_a_verified_recovery() -> None:

@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -45,6 +47,7 @@ from tradingdev.domain.presentation.reports import REPORT_RECIPES
 pytestmark = pytest.mark.live_llm
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from collections.abc import Set as AbstractSet
 
     from tests.e2e.conversation import ModelTurn
@@ -110,9 +113,41 @@ _VERSION_REFERENCE_PATTERNS = (
     re.compile(r"\bother version\b"),
     re.compile(r"\b(?:first|second)\s+version\b"),
     re.compile(r"\bversion\s+[a-z0-9]+\b"),
-    re.compile(r"\bone\b"),
+    re.compile(r"\bone\b(?!\s*(?:個|个)?\s*(?:章節|章节|sections?)\b)"),
     re.compile(r"\boption\s+[a-z0-9]+\b"),
 )
+
+
+class _SignedUrlLogFilter(logging.Filter):
+    """Drop log records that would expose a signed download URL."""
+
+    def __init__(self, url: str) -> None:
+        super().__init__()
+        self._url = url
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            return self._url not in record.getMessage()
+        except Exception:
+            return True
+
+
+@contextmanager
+def _suppress_signed_url_logging(url: str) -> Iterator[None]:
+    """Keep one signed request URL out of HTTP client logs."""
+    logger = logging.getLogger("httpx")
+    signed_filter = _SignedUrlLogFilter(url)
+    logger.addFilter(signed_filter)
+    try:
+        yield
+    finally:
+        logger.removeFilter(signed_filter)
+
+
+async def _download_signed_report(url: str) -> httpx.Response:
+    async with httpx.AsyncClient() as reader:
+        with _suppress_signed_url_logging(url):
+            return await reader.get(url)
 
 
 def _compact_section_text(text: str) -> str:
@@ -245,7 +280,7 @@ def _complete_verified_read(
         if offset == 0 or (pending is not None and offset == pending):
             pending = next_offset
             completed = pending is None
-        else:
+        elif not completed:
             pending = None
             completed = False
     return completed
@@ -327,6 +362,7 @@ def _assert_two_versions_were_compared(
             and has_settings
             and not _negates_section(compact, overview_aliases, all_aliases=all_aliases)
             and not _negates_section(compact, settings_aliases, all_aliases=all_aliases)
+            and not _claims_additional_sections(clause, compact, all_aliases)
         )
         limited_exclusion = (
             has_overview
@@ -719,8 +755,7 @@ def test_natural_request_recovers_saved_report_version(
                     turn.text,
                     "The visible link did not match the issued download",
                 )
-                async with httpx.AsyncClient() as reader:
-                    response = await reader.get(result["download_url"])
+                response = await _download_signed_report(result["download_url"])
                 assert response.status_code == 200
                 assert hashlib.sha256(response.content).hexdigest() == second["sha256"]
                 return None

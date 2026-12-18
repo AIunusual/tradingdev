@@ -797,6 +797,54 @@ def test_delivered_http_links_ignore_script_and_style_bodies(tag: str) -> None:
     assert delivered_http_links(text) == []
 
 
+def test_delivered_http_links_ignore_declarations_inside_css_strings() -> None:
+    hidden = (
+        f'<a href="{_DOWNLOAD_URL}" '
+        "style=\"display:none; --note:'; display:block;';\">下載</a>"
+    )
+    hidden_block = (
+        f'<div><a href="{_DOWNLOAD_URL}" '
+        "style=\"display:none; --note:'; display:block;';\">下載</a></div>"
+    )
+    visible = f'<a href="{_DOWNLOAD_URL}" style="display:none; display:block;">下載</a>'
+
+    assert delivered_http_links(hidden) == []
+    assert delivered_http_links(hidden_block) == []
+    assert delivered_http_links(visible) == [_DOWNLOAD_URL]
+
+
+@pytest.mark.parametrize("prefix", ["", "前文 "])
+def test_delivered_http_links_discard_anchor_when_its_html_scope_closes(
+    prefix: str,
+) -> None:
+    text = (
+        f'{prefix}<template><a href="{_DOWNLOAD_URL}">下載</template>\n\n'
+        f"{_DOWNLOAD_URL}"
+    )
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
+def test_delivered_http_links_discard_block_anchor_when_its_html_scope_closes() -> None:
+    text = (
+        f'<div><template><a href="{_DOWNLOAD_URL}">下載</template></div>\n\n'
+        f"{_DOWNLOAD_URL}"
+    )
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+
+
+def test_delivered_http_links_count_an_image_inside_a_markdown_link_label() -> None:
+    image = (
+        "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+    )
+    text = f"[![Download]({image})]({_DOWNLOAD_URL})"
+    hidden = f"<span hidden>[![Download]({image})]({_DOWNLOAD_URL})</span>"
+
+    assert delivered_http_links(text) == [_DOWNLOAD_URL]
+    assert delivered_http_links(hidden) == []
+
+
 def test_delivered_http_links_ignore_image_alt_text() -> None:
     alt = "https://example.invalid/image-alt"
     image = (
@@ -1141,6 +1189,29 @@ def test_manifest_guard_accepts_a_second_complete_verified_read() -> None:
         [
             _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 0, None, expected=_FIRST_HASH),
             _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 0, 1, expected=_FIRST_HASH),
+            _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 1, None, expected=_FIRST_HASH),
+            _manifest_page(
+                _SECOND_MANIFEST, _SECOND_HASH, 0, None, expected=_SECOND_HASH
+            ),
+        ]
+    )
+
+    _assert_two_versions_were_compared(
+        turn,
+        first_manifest_id=_FIRST_MANIFEST,
+        second_manifest_id=_SECOND_MANIFEST,
+        manifest_hashes={
+            _FIRST_MANIFEST: _FIRST_HASH,
+            _SECOND_MANIFEST: _SECOND_HASH,
+        },
+    )
+
+
+def test_manifest_guard_accepts_a_terminal_page_retry() -> None:
+    turn = _comparison_turn(
+        [
+            _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 0, 1, expected=_FIRST_HASH),
+            _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 1, None, expected=_FIRST_HASH),
             _manifest_page(_FIRST_MANIFEST, _FIRST_HASH, 1, None, expected=_FIRST_HASH),
             _manifest_page(
                 _SECOND_MANIFEST, _SECOND_HASH, 0, None, expected=_SECOND_HASH

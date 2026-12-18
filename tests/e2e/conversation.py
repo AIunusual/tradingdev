@@ -96,6 +96,7 @@ class _AnchorCandidate:
     has_href: bool = False
     visible: bool = False
     emitted: bool = False
+    scope_depth: int = 0
 
 
 def _http_href(value: str | None) -> str | None:
@@ -239,10 +240,38 @@ def _strip_css_comments(style: str) -> str:
     return "".join(parts)
 
 
+def _split_css_declarations(style: str) -> list[str]:
+    """Split CSS declarations only at semicolons outside quoted strings."""
+    declarations: list[str] = []
+    start = 0
+    index = 0
+    quote: str | None = None
+    while index < len(style):
+        char = style[index]
+        if quote is not None:
+            if char == "\\" and index + 1 < len(style):
+                index += 2
+                continue
+            if char == quote:
+                quote = None
+            index += 1
+            continue
+        if char in {'"', "'"}:
+            quote = char
+            index += 1
+            continue
+        if char == ";":
+            declarations.append(style[start:index])
+            start = index + 1
+        index += 1
+    declarations.append(style[start:])
+    return declarations
+
+
 def _style_hides(style: str) -> bool:
     """Resolve inline display/visibility declarations with CSS precedence."""
     effective: dict[str, tuple[str, bool]] = {}
-    for declaration in _strip_css_comments(style).split(";"):
+    for declaration in _split_css_declarations(_strip_css_comments(style)):
         name, separator, value = declaration.partition(":")
         if not separator:
             continue
@@ -317,10 +346,27 @@ class _HTMLVisibility(HTMLParser):
         for index in range(len(self.elements) - 1, -1, -1):
             if self.elements[index][0] == lowered:
                 del self.elements[index:]
+                self.anchors[:] = [
+                    anchor for anchor in self.anchors if anchor.scope_depth <= index
+                ]
                 return
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.handle_starttag(tag, attrs)
+
+    def _record_anchor(self, attrs: list[tuple[str, str | None]]) -> None:
+        raw_href = next(
+            (value for name, value in attrs if name.lower() == "href"),
+            None,
+        )
+        href = None if self.hidden else _http_href(raw_href)
+        self.anchors.append(
+            _AnchorCandidate(
+                href,
+                has_href=raw_href is not None,
+                scope_depth=len(self.elements),
+            )
+        )
 
 
 class _AnchorHrefs(_HTMLVisibility):
@@ -351,20 +397,8 @@ class _AnchorHrefs(_HTMLVisibility):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         super().handle_starttag(tag, attrs)
-        if tag.lower() != "a":
-            return
-        raw_href = next(
-            (value for name, value in attrs if name.lower() == "href"),
-            None,
-        )
-        href = None if self.hidden else _http_href(raw_href)
-        self.anchors.append(_AnchorCandidate(href, has_href=raw_href is not None))
-
-    def handle_endtag(self, tag: str) -> None:
-        super().handle_endtag(tag)
-        if tag.lower() != "a" or not self.anchors:
-            return
-        self.anchors.pop()
+        if tag.lower() == "a":
+            self._record_anchor(attrs)
 
 
 class _VisibleBlockHTML(_HTMLVisibility):
@@ -377,14 +411,8 @@ class _VisibleBlockHTML(_HTMLVisibility):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         super().handle_starttag(tag, attrs)
         self.tokens.append(("separator", _html_separator(tag)))
-        if tag.lower() != "a":
-            return
-        raw_href = next(
-            (value for name, value in attrs if name.lower() == "href"),
-            None,
-        )
-        href = None if self.hidden else _http_href(raw_href)
-        self.anchors.append(_AnchorCandidate(href, has_href=raw_href is not None))
+        if tag.lower() == "a":
+            self._record_anchor(attrs)
 
     def handle_data(self, data: str) -> None:
         if self.hidden:
@@ -401,8 +429,6 @@ class _VisibleBlockHTML(_HTMLVisibility):
 
     def handle_endtag(self, tag: str) -> None:
         super().handle_endtag(tag)
-        if tag.lower() == "a" and self.anchors:
-            self.anchors.pop()
         self.tokens.append(("separator", _html_separator(tag)))
 
 
@@ -498,6 +524,9 @@ def delivered_http_links(text: str) -> list[str]:
                     for href in new_hrefs:
                         add(href)
                     parts.append(separator)
+                elif child.type == "image":
+                    if markdown_link_depth and not visibility.hidden:
+                        markdown_visible[-1] = True
                 elif child.type in {"text", "code_inline"}:
                     if not visibility.hidden:
                         if markdown_link_depth:
