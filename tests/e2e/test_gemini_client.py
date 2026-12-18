@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+import traceback
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
@@ -260,6 +261,16 @@ def test_gemini_schema_sanitizer_breaks_recursive_refs_and_keeps_property_names(
             {"thinkingLevel": "HIGH", "includeThoughts": True},
         ),
         (
+            "gemini-3.8-flash",
+            "low",
+            {"thinkingLevel": "LOW", "includeThoughts": True},
+        ),
+        (
+            "gemini-3.8-flash",
+            "high",
+            {"thinkingLevel": "HIGH", "includeThoughts": True},
+        ),
+        (
             "gemini-3.5-flash-lite",
             "minimal",
             {"thinkingLevel": "MINIMAL", "includeThoughts": True},
@@ -356,6 +367,45 @@ def test_gemini_25_pro_rejects_disabled_or_out_of_range_thinking_budgets(
         )
 
     with pytest.raises(ValueError, match="128"):
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "Check strategies",
+                model=model,
+                api_key="fixture-key",
+                reasoning_effort=effort,
+                timeout_seconds=5,
+                transport=httpx.MockTransport(fail_if_called),
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("model", "effort"),
+    [
+        ("gemini-3.8-flash", "minimal"),
+        ("gemini-3.8-flash", "none"),
+        ("gemini-3.8-flash", "xhigh"),
+        ("gemini-3.8-flash", "0"),
+        ("gemini-3.8-flash", "2048"),
+        ("models/gemini-3.8-flash-001", "minimal"),
+    ],
+)
+def test_gemini_38_flash_rejects_minimal_and_unsupported_efforts(
+    model: str,
+    effort: str,
+) -> None:
+    with pytest.raises(ValueError, match="low, medium, high"):
+        gemini_thinking_config(model, effort)
+
+    client, _ = _mock_client()
+
+    def fail_if_called(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(
+            "No HTTP request must be sent for invalid Gemini 3.8 Flash effort"
+        )
+
+    with pytest.raises(ValueError, match="low, medium, high"):
         asyncio.run(
             run_gemini_model(
                 client,
@@ -722,6 +772,29 @@ def test_gemini_http_error_redacts_api_key() -> None:
     assert secret not in str(failure.value)
     assert "secret-ai-studio" not in str(failure.value)
     assert "[REDACTED]" in str(failure.value)
+
+    def respond_redirect(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            302,
+            headers={"Location": f"https://redirect.example/callback?key={secret}"},
+            request=request,
+        )
+
+    with pytest.raises(httpx.HTTPStatusError) as redirect_failure:
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "Check strategies",
+                model="gemini-3.5-flash-lite",
+                api_key=secret,
+                timeout_seconds=5,
+                transport=httpx.MockTransport(respond_redirect),
+            )
+        )
+    assert redirect_failure.value.__cause__ is None
+    formatted_trace = "".join(traceback.format_exception(redirect_failure.value))
+    assert secret not in formatted_trace
+    assert "[REDACTED]" in formatted_trace
 
 
 @pytest.mark.parametrize(
@@ -1521,6 +1594,57 @@ def test_gemini_429_structured_per_minute_quota_overrides_incidental_daily_messa
     assert fallback_requests == 1
     assert sleeps == []
 
+    # Inconclusive QuotaFailure (no positive quotaValue or no interval) still honors
+    # message-based `limit: 0`.
+    for inconclusive_violation in (
+        {"quotaMetric": "generativelanguage.googleapis.com/generate_content_requests"},
+        {"quotaId": "GenerateContentInputTokensPerModelPerMinute-FreeTier"},
+    ):
+        sleeps.clear()
+        inconclusive_requests = 0
+
+        def respond_inconclusive(
+            request: httpx.Request, violation: dict[str, Any] = inconclusive_violation
+        ) -> httpx.Response:
+            nonlocal inconclusive_requests
+            inconclusive_requests += 1
+            return httpx.Response(
+                429,
+                json={
+                    "error": {
+                        "code": 429,
+                        "message": "Quota exceeded, limit: 0; please retry in 2s",
+                        "details": [
+                            {
+                                "@type": (
+                                    "type.googleapis.com/google.rpc.QuotaFailure"
+                                ),
+                                "violations": [violation],
+                            },
+                            {
+                                "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                                "retryDelay": "2s",
+                            },
+                        ],
+                    }
+                },
+                request=request,
+            )
+
+        with pytest.raises(httpx.HTTPStatusError):
+            asyncio.run(
+                run_gemini_model(
+                    client,
+                    "Check",
+                    model="gemini-3.5-flash-lite",
+                    api_key="test-key",
+                    timeout_seconds=60,
+                    transport=httpx.MockTransport(respond_inconclusive),
+                )
+            )
+        assert inconclusive_requests == 1
+        assert sleeps == []
+
 
 def test_gemini_429_skips_retry_when_delay_exceeds_remaining_timeout_or_max_retries(
     monkeypatch: pytest.MonkeyPatch,
@@ -2103,6 +2227,173 @@ def test_gemini_enforces_deadline_on_transport_close_and_between_batched_tool_ca
     failure_text = str(batch_failure.value)
     assert "after 1 MCP calls" in failure_text
     assert "recent tool results: list_strategies:" in failure_text
+
+
+def test_gemini_redacts_escaped_secrets_and_tool_call_diagnostics(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.e2e import gemini_client
+
+    escaped_secret = "secret\\key'with\"escapes"
+    client, _ = _mock_client()
+    for bad_payload in (
+        {"candidates": [{"content": {"role": f"user-{escaped_secret}", "parts": []}}]},
+        {
+            "candidates": [
+                {
+                    "content": {"role": "model", "parts": [{"text": "truncated"}]},
+                    "finishReason": f"BLOCKED-{escaped_secret}",
+                }
+            ]
+        },
+        {
+            "candidates": [
+                {
+                    "content": {
+                        "role": "model",
+                        "parts": [
+                            {
+                                "functionCall": {
+                                    "name": f"tool-{escaped_secret}",
+                                    "args": {},
+                                }
+                            }
+                        ],
+                    },
+                    "finishReason": "STOP",
+                }
+            ]
+        },
+    ):
+        with pytest.raises(AssertionError) as escaped_failure:
+            asyncio.run(
+                run_gemini_model(
+                    client,
+                    "Check",
+                    model="gemini-3.5-flash-lite",
+                    api_key=escaped_secret,
+                    timeout_seconds=5,
+                    transport=httpx.MockTransport(
+                        lambda req, body=bad_payload: httpx.Response(
+                            200, json=body, request=req
+                        )
+                    ),
+                )
+            )
+        diag_text = str(escaped_failure.value)
+        assert escaped_secret not in diag_text
+        assert repr(escaped_secret)[1:-1] not in diag_text
+        assert "[REDACTED]" in diag_text
+
+    nested_diag = gemini_client._sanitize_diagnostic(
+        {"nested": [f"prefix-{escaped_secret}", {"k": escaped_secret}]},
+        escaped_secret,
+    )
+    assert escaped_secret not in nested_diag
+    assert repr(escaped_secret)[1:-1] not in nested_diag
+    assert "[REDACTED]" in nested_diag
+
+    # Allowed tool call echoing secret: MCP and replay history stay intact, while
+    # returned/recorded ToolCall diagnostics and progress output are redacted.
+    secret = "secret-tool-arg-token-789"
+    save_tool = Tool(
+        name="save_note",
+        description="Save note.",
+        input_schema={"type": "object", "properties": {"note": {"type": "string"}}},
+    )
+    tool_client, call_tool = _mock_client(extra_tools=[save_tool])
+    call_tool.return_value = CallToolResult(
+        content=[TextContent(type="text", text=f'{{"saved": "res-{secret}"}}')],
+        structured_content={"saved": f"res-{secret}"},
+    )
+    observed_requests: list[dict[str, Any]] = []
+    callback_calls: list[ToolCall] = []
+    turns: list[ModelTurn] = []
+
+    def respond_tool(request: httpx.Request) -> httpx.Response:
+        observed_requests.append(json.loads(request.content))
+        if len(observed_requests) == 1:
+            return _gemini_response(
+                [
+                    {
+                        "functionCall": {
+                            "id": "call-save",
+                            "name": "save_note",
+                            "args": {"note": f"arg-{secret}"},
+                        },
+                        "thoughtSignature": "sig-keep-arg",
+                    }
+                ]
+            )
+        return _gemini_response([{"text": "done"}])
+
+    async def observe_turn(turn: ModelTurn) -> str | None:
+        turns.append(turn)
+        return None
+
+    calls = asyncio.run(
+        run_gemini_model(
+            tool_client,
+            "Save",
+            model="gemini-3.5-flash-lite",
+            api_key=secret,
+            timeout_seconds=10,
+            tool_names=["save_note"],
+            transport=httpx.MockTransport(respond_tool),
+            on_tool_call=callback_calls.append,
+            user_reply=observe_turn,
+        )
+    )
+    call_tool.assert_awaited_once_with("save_note", {"note": f"arg-{secret}"})
+    assert observed_requests[1]["contents"][1]["parts"][0] == {
+        "functionCall": {
+            "id": "call-save",
+            "name": "save_note",
+            "args": {"note": f"arg-{secret}"},
+        },
+        "thoughtSignature": "sig-keep-arg",
+    }
+    assert observed_requests[1]["contents"][2]["parts"][0]["functionResponse"][
+        "response"
+    ]["structuredContent"] == {"saved": f"res-{secret}"}
+    assert calls[0].arguments == {"note": "arg-[REDACTED]"}
+    assert calls[0].result == {"saved": "res-[REDACTED]"}
+    assert callback_calls[0].arguments == {"note": "arg-[REDACTED]"}
+    assert turns[0].calls[0].arguments == {"note": "arg-[REDACTED]"}
+    assert secret not in capsys.readouterr().out
+
+    # Per-attempt deadline enforcement across 429 retry sleep.
+    retry_requests = 0
+
+    async def slow_retry_sleep(_delay: float) -> None:
+        time.sleep(0.05)
+
+    monkeypatch.setattr("tests.e2e.gemini_client.asyncio.sleep", slow_retry_sleep)
+
+    def respond_429(request: httpx.Request) -> httpx.Response:
+        nonlocal retry_requests
+        retry_requests += 1
+        return httpx.Response(
+            429,
+            headers={"Retry-After": "0"},
+            json={"error": {"code": 429, "message": "Rate limited"}},
+            request=request,
+        )
+
+    retry_client, _ = _mock_client()
+    with pytest.raises(AssertionError, match="Gemini model exceeded"):
+        asyncio.run(
+            run_gemini_model(
+                retry_client,
+                "Check",
+                model="gemini-3.5-flash-lite",
+                api_key="test-key",
+                timeout_seconds=0.03,
+                transport=httpx.MockTransport(respond_429),
+            )
+        )
+    assert retry_requests == 1
 
 
 @pytest.mark.integration

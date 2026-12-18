@@ -35,6 +35,7 @@ from tests.llm_plugin import (
     GEMINI_4_CARBON_REASONING_EFFORTS,
     GEMINI_4_REASONING_EFFORTS,
     GEMINI_25_PRO_REASONING_EFFORTS,
+    GEMINI_38_FLASH_REASONING_EFFORTS,
     GEMINI_REASONING_EFFORTS,
     gemini_supports_temperature,
     normalize_gemini_model,
@@ -53,6 +54,7 @@ __all__ = [
     "GEMINI_4_CARBON_REASONING_EFFORTS",
     "GEMINI_4_REASONING_EFFORTS",
     "GEMINI_25_PRO_REASONING_EFFORTS",
+    "GEMINI_38_FLASH_REASONING_EFFORTS",
     "GEMINI_API_BASE_URL",
     "GEMINI_REASONING_EFFORTS",
     "gemini_json_schema",
@@ -301,8 +303,26 @@ def _redact_secret(text: str, secret: str) -> str:
     return text.replace(secret, "[REDACTED]") if secret else text
 
 
+def _redact_value(value: Any, secret: str) -> Any:
+    if not secret:
+        return value
+    if isinstance(value, str):
+        return _redact_secret(value, secret)
+    if isinstance(value, list):
+        return [_redact_value(item, secret) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_redact_value(item, secret) for item in value)
+    if isinstance(value, dict):
+        return {
+            _redact_value(key, secret): _redact_value(item, secret)
+            for key, item in value.items()
+        }
+    return value
+
+
 def _sanitize_diagnostic(value: object, secret: str, limit: int = 160) -> str:
-    return _short_text(_redact_secret(repr(value), secret), limit)
+    redacted = _redact_value(value, secret)
+    return _short_text(_redact_secret(repr(redacted), secret), limit)
 
 
 def _parse_duration_seconds(raw: object) -> float | None:
@@ -340,7 +360,8 @@ def _is_non_retryable_quota(payload: dict[str, Any]) -> bool:
     if not isinstance(error, dict):
         return False
     details = error.get("details")
-    has_structured_violation = False
+    saw_retryable_interval = False
+    saw_positive_limit = False
     if isinstance(details, list):
         for item in details:
             if not isinstance(item, dict):
@@ -354,40 +375,64 @@ def _is_non_retryable_quota(payload: dict[str, Any]) -> bool:
             for violation in violations:
                 if not isinstance(violation, dict):
                     continue
-                if not any(
-                    key in violation
-                    for key in ("quotaId", "quotaMetric", "description", "quotaValue")
-                ):
-                    continue
-                has_structured_violation = True
                 quota_id = violation.get("quotaId")
+                quota_metric = violation.get("quotaMetric")
+                description = violation.get("description")
+                quota_value = violation.get("quotaValue")
                 if isinstance(quota_id, str) and (
                     "perday" in quota_id.lower() or "per_day" in quota_id.lower()
                 ):
                     return True
-                quota_metric = violation.get("quotaMetric")
                 if isinstance(quota_metric, str) and (
                     "perday" in quota_metric.lower()
                     or "per_day" in quota_metric.lower()
                 ):
                     return True
-                description = violation.get("description")
                 if isinstance(description, str) and (
                     "per day" in description.lower()
                     or _ZERO_LIMIT_RE.search(description) is not None
                 ):
                     return True
-                quota_value = violation.get("quotaValue")
                 if (not isinstance(quota_value, bool) and quota_value == 0) or (
                     isinstance(quota_value, str) and quota_value.strip() == "0"
                 ):
                     return True
-    if has_structured_violation:
-        return False
+                for text in (quota_id, quota_metric):
+                    if isinstance(text, str) and any(
+                        token in text.lower()
+                        for token in (
+                            "perminute",
+                            "per_minute",
+                            "persecond",
+                            "per_second",
+                        )
+                    ):
+                        saw_retryable_interval = True
+                if isinstance(description, str) and any(
+                    token in description.lower()
+                    for token in ("per minute", "per second")
+                ):
+                    saw_retryable_interval = True
+                if (
+                    isinstance(quota_value, (int, float))
+                    and not isinstance(quota_value, bool)
+                    and math.isfinite(float(quota_value))
+                    and float(quota_value) > 0
+                ):
+                    saw_positive_limit = True
+                elif isinstance(quota_value, str) and quota_value.strip():
+                    try:
+                        parsed_value = float(quota_value.strip())
+                    except ValueError:
+                        parsed_value = 0.0
+                    if math.isfinite(parsed_value) and parsed_value > 0:
+                        saw_positive_limit = True
     message = error.get("message")
-    return isinstance(message, str) and (
-        "per day" in message.lower() or _ZERO_LIMIT_RE.search(message) is not None
-    )
+    if not isinstance(message, str):
+        return False
+    if not saw_positive_limit and _ZERO_LIMIT_RE.search(message) is not None:
+        return True
+    return not saw_retryable_interval and "per day" in message.lower()
 
 
 def _rate_limit_retry_delay(response: httpx.Response, attempt: int) -> float | None:
@@ -531,18 +576,31 @@ async def run_gemini_model(
                     request["tools"] = [{"functionDeclarations": declarations}]
                     request["toolConfig"] = {"functionCallingConfig": {"mode": "AUTO"}}
                 _progress(f"{stage}: request started after {len(calls)} MCP calls")
-                outbound = http.build_request(
+                body_bytes = http.build_request(
                     "POST",
                     endpoint,
                     headers={"x-goog-api-key": resolved_key},
                     json=request,
-                )
-                _progress(f"{stage}: {request_sizes.observe(outbound.content)}")
+                ).content
+                _progress(f"{stage}: {request_sizes.observe(body_bytes)}")
                 attempt = 0
                 while True:
                     stage = f"model round {round_number}"
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("Gemini model scenario deadline exceeded")
+                    attempt_request = http.build_request(
+                        "POST",
+                        endpoint,
+                        headers={
+                            "x-goog-api-key": resolved_key,
+                            "content-type": "application/json",
+                        },
+                        content=body_bytes,
+                        timeout=remaining,
+                    )
                     started = time.monotonic()
-                    response = await http.send(outbound)
+                    response = await http.send(attempt_request)
                     elapsed = time.monotonic() - started
                     skip_note = ""
                     if response.status_code == 429:
@@ -554,6 +612,7 @@ async def run_gemini_model(
                         )
                         remaining = deadline - time.monotonic()
                         if delay is not None and delay < remaining:
+                            await response.aclose()
                             attempt = next_attempt
                             _progress(
                                 f"model round {round_number}: HTTP 429 rate-limited; "
@@ -585,7 +644,7 @@ async def run_gemini_model(
                             f"response body: {detail}",
                             request=exc.request,
                             response=exc.response,
-                        ) from exc
+                        ) from None
                     break
 
                 payload = response.json()
@@ -731,7 +790,11 @@ async def run_gemini_model(
                     started = time.monotonic()
                     result = await client.session.call_tool(name, arguments)
                     wire_payload = result.model_dump(mode="json", by_alias=True)
-                    call = ToolCall(name, arguments, tool_payload(wire_payload))
+                    call = ToolCall(
+                        name,
+                        _redact_value(arguments, resolved_key),
+                        _redact_value(tool_payload(wire_payload), resolved_key),
+                    )
                     calls.append(call)
                     summary = _redact_secret(
                         f"{_tool_summary(call)}; mcp_error={result.is_error}",

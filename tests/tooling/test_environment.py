@@ -518,6 +518,9 @@ def test_gemini_api_probe_checks_key_and_endpoint_without_network_or_leak(
         "https://:@generativelanguage.googleapis.com/v1beta",
         "https://user:pass@generativelanguage.googleapis.com/v1beta",
         "https://generativelanguage.googleapis.com/v1beta ",
+        "https://generativelanguage.googleapis.com/v1beta\x1b",
+        "https://generativelanguage.googleapis.com/v1beta\x7f",
+        "https://generativelanguage.googleapis.com/v1beta\x00",
         "",
     ):
         with pytest.raises(

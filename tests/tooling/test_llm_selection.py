@@ -463,10 +463,10 @@ def test_gemini_information_only_allows_blank_model_env_but_rejects_blank_cli_mo
             tmp_path,
             "--llm-provider=gemini",
             "--collect-only",
-            "-q",
             overrides={"TRADINGDEV_GEMINI_MODEL": blank_env},
         )
         assert listed.returncode == 0, listed.stdout + listed.stderr
+        assert "test_selection.py::test_model" in listed.stdout
         assert not (tmp_path / "offline.ran").exists()
         assert not (tmp_path / "model.ran").exists()
 
@@ -482,27 +482,85 @@ def test_gemini_information_only_allows_blank_model_env_but_rejects_blank_cli_mo
 
 
 @pytest.mark.parametrize(
-    ("options", "overrides"),
+    ("options", "overrides", "diagnostic"),
     [
-        ([], {}),
-        (["--llm-model=../traversal"], {}),
-        (["--llm-model=gemini-2.5-pro", "--llm-reasoning-effort=xhigh"], {}),
-        (["--llm-model=gemini-2.5-pro", "--llm-reasoning-effort=none"], {}),
-        (["--llm-model=gemini-2.5-pro", "--llm-reasoning-effort=0"], {}),
-        (["--llm-model=gemini-2.5-pro", "--llm-reasoning-effort=127"], {}),
-        (["--llm-model=gemini-2.5-pro", "--llm-reasoning-effort=32769"], {}),
-        (["--llm-model=gemini-4-neon", "--llm-reasoning-effort=minimal"], {}),
-        (["--llm-model=gemini-4-carbon", "--llm-reasoning-effort=xhigh"], {}),
-        (["--llm-model=gemini-4-carbon", "--llm-reasoning-effort=none"], {}),
-        (["--llm-model=gemini-4-carbon", "--llm-reasoning-effort=2048"], {}),
-        (["--llm-model=gemini-2.5-pro", "--llm-reasoning-effort=-2"], {}),
-        (["--llm-model=gemini-3.6-flash", "--llm-temperature=0.4"], {}),
-        (["--llm-model=gemini-3.8-flash", "--llm-temperature=0.0"], {}),
-        (["--llm-model=gemini-4-neon", "--llm-temperature=0.2"], {}),
-        ([], {"TRADINGDEV_GEMINI_MODEL": ""}),
+        ([], {}, "Gemini LLM tests require --llm-model"),
+        (["--llm-model=../traversal"], {}, "valid model identifier"),
+        (
+            ["--llm-model=gemini-2.5-pro", "--llm-reasoning-effort=xhigh"],
+            {},
+            "Gemini 2.5 Pro",
+        ),
+        (
+            ["--llm-model=gemini-2.5-pro", "--llm-reasoning-effort=none"],
+            {},
+            "Gemini 2.5 Pro",
+        ),
+        (
+            ["--llm-model=gemini-2.5-pro", "--llm-reasoning-effort=0"],
+            {},
+            "Gemini 2.5 Pro",
+        ),
+        (
+            ["--llm-model=gemini-2.5-pro", "--llm-reasoning-effort=127"],
+            {},
+            "Gemini 2.5 Pro",
+        ),
+        (
+            ["--llm-model=gemini-2.5-pro", "--llm-reasoning-effort=32769"],
+            {},
+            "Gemini 2.5 Pro",
+        ),
+        (
+            ["--llm-model=gemini-3.8-flash", "--llm-reasoning-effort=minimal"],
+            {},
+            "gemini-3.8-flash",
+        ),
+        (
+            ["--llm-model=gemini-4-neon", "--llm-reasoning-effort=minimal"],
+            {},
+            "Gemini 4",
+        ),
+        (
+            ["--llm-model=gemini-4-carbon", "--llm-reasoning-effort=xhigh"],
+            {},
+            "Gemini 4",
+        ),
+        (
+            ["--llm-model=gemini-4-carbon", "--llm-reasoning-effort=none"],
+            {},
+            "Gemini 4",
+        ),
+        (
+            ["--llm-model=gemini-4-carbon", "--llm-reasoning-effort=2048"],
+            {},
+            "Gemini 4",
+        ),
+        (
+            ["--llm-model=gemini-2.5-pro", "--llm-reasoning-effort=-2"],
+            {},
+            "--llm-reasoning-effort",
+        ),
+        (
+            ["--llm-model=gemini-3.6-flash", "--llm-temperature=0.4"],
+            {},
+            "ignores custom temperature",
+        ),
+        (
+            ["--llm-model=gemini-3.8-flash", "--llm-temperature=0.0"],
+            {},
+            "ignores custom temperature",
+        ),
+        (
+            ["--llm-model=gemini-4-neon", "--llm-temperature=0.2"],
+            {},
+            "ignores custom temperature",
+        ),
+        ([], {"TRADINGDEV_GEMINI_MODEL": ""}, "Gemini LLM tests require --llm-model"),
         (
             ["--llm-model=gemini-2.5-pro"],
             {"TRADINGDEV_GEMINI_REASONING_EFFORT": ""},
+            "--llm-reasoning-effort",
         ),
         (
             [
@@ -510,6 +568,7 @@ def test_gemini_information_only_allows_blank_model_env_but_rejects_blank_cli_mo
                 "--gemini-base-url=http://generativelanguage.googleapis.com/v1beta",
             ],
             {},
+            "--gemini-base-url",
         ),
         (
             [
@@ -517,6 +576,7 @@ def test_gemini_information_only_allows_blank_model_env_but_rejects_blank_cli_mo
                 "--gemini-base-url=https://generativelanguage.googleapis.com/v1beta?key=leak",
             ],
             {},
+            "--gemini-base-url",
         ),
         (
             [
@@ -524,6 +584,7 @@ def test_gemini_information_only_allows_blank_model_env_but_rejects_blank_cli_mo
                 "--gemini-base-url=https://generativelanguage.googleapis.com/v1beta?",
             ],
             {},
+            "--gemini-base-url",
         ),
         (
             [
@@ -531,15 +592,26 @@ def test_gemini_information_only_allows_blank_model_env_but_rejects_blank_cli_mo
                 "--gemini-base-url=https://@generativelanguage.googleapis.com/v1beta",
             ],
             {},
+            "--gemini-base-url",
+        ),
+        (
+            [
+                "--llm-model=gemini-3.8-flash",
+                "--gemini-base-url=https://generativelanguage.googleapis.com/v1beta\x1b",
+            ],
+            {},
+            "--gemini-base-url",
         ),
     ],
 )
 def test_invalid_gemini_settings_fail_before_tests(
-    tmp_path: Path, options: list[str], overrides: dict[str, str]
+    tmp_path: Path, options: list[str], overrides: dict[str, str], diagnostic: str
 ) -> None:
     result = _run_selection(
         tmp_path, "--llm-provider=gemini", *options, overrides=overrides
     )
     assert result.returncode == pytest.ExitCode.USAGE_ERROR
+    assert diagnostic in result.stderr
+    assert "unrecognized arguments" not in result.stderr
     assert not (tmp_path / "offline.ran").exists()
     assert not (tmp_path / "model.ran").exists()

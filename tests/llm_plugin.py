@@ -23,6 +23,7 @@ DEFAULT_CODEX_REASONING_EFFORT = "high"
 CODEX_REASONING_EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
 GEMINI_25_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high")
 GEMINI_25_PRO_REASONING_EFFORTS = ("minimal", "low", "medium", "high")
+GEMINI_38_FLASH_REASONING_EFFORTS = ("low", "medium", "high")
 GEMINI_4_CARBON_REASONING_EFFORTS = ("low", "medium", "high")
 GEMINI_4_REASONING_EFFORTS = ("low", "medium", "high", "xhigh")
 GEMINI_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
@@ -31,6 +32,11 @@ _GEMINI_VERSION_PATTERN = re.compile(
     r"^gemini-(\d+)(?:\.(\d+))?(?:[.-]|$)", re.IGNORECASE
 )
 _GEMINI_25_PRO_PATTERN = re.compile(r"^gemini-2\.5-pro(?:[.-]|$)", re.IGNORECASE)
+_GEMINI_38_FLASH_PATTERN = re.compile(
+    r"^gemini-3\.8-flash(?:-(?:\d+(?:-\d+)*|latest|preview(?:-[a-z0-9._-]+)?|"
+    r"exp(?:-[a-z0-9._-]+)?))?$",
+    re.IGNORECASE,
+)
 _GEMINI_4_MODEL_PATTERN = re.compile(r"^gemini-4(?:[.-]|$)", re.IGNORECASE)
 _GEMINI_4_CARBON_PATTERN = re.compile(
     r"^gemini-4(?:[.-][0-9]+)?-carbon(?:[.-]|$)", re.IGNORECASE
@@ -100,6 +106,14 @@ def validate_gemini_model_reasoning_effort(model_id: str, reasoning_effort: str)
             + ", ".join(GEMINI_25_PRO_REASONING_EFFORTS)
             + ", or an integer thinking token budget (-1 or 128 to 32768)"
         )
+    if _GEMINI_38_FLASH_PATTERN.match(normalized) is not None:
+        if validated not in GEMINI_38_FLASH_REASONING_EFFORTS:
+            raise ValueError(
+                f"Gemini model {normalized!r} does not accept reasoning effort "
+                f"{reasoning_effort.strip()!r}; --llm-reasoning-effort must be one of "
+                + ", ".join(GEMINI_38_FLASH_REASONING_EFFORTS)
+            )
+        return validated
     if normalized.lower().startswith("gemini-2.5") and validated == "xhigh":
         raise ValueError(
             f"Gemini 2.5 model {normalized!r} --llm-reasoning-effort must be one of "

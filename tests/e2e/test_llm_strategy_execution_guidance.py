@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
 
@@ -16,6 +17,7 @@ import pytest
 
 from tests.e2e.codex_harness import run_codex
 from tests.e2e.discovery_workflow import verify_readonly_attempts
+from tests.e2e.gemini_client import _redact_secret, _redact_value
 from tests.e2e.llm_client import (
     DIRECT_MCP_PROVIDERS,
     LIVE_LLM_PROVIDERS,
@@ -84,12 +86,13 @@ def test_natural_generated_runtime_boundary_guidance(
 
         calls = asyncio.run(run())
         verify_readonly_attempts(calls, readonly_tools)
+        gemini_key = os.environ.get("GEMINI_API_KEY", "")
         assert any(
             call.name == "get_strategy_contract"
             and call.result.get("section") == "runtime"
             and call.result.get("content", {}).get("limits_schema")
             for call in calls
-        ), calls
+        ), [_redact_value(asdict(call), gemini_key) for call in calls]
         assert turns and turns[-1].text.strip()
         print("[runtime-boundary] Final model reply:\n" + turns[-1].text, flush=True)
     assert not workspace.root.exists()
@@ -260,14 +263,20 @@ def test_llm_strategy_execution_guidance(pytestconfig: pytest.Config) -> None:
             assert_guidance_workflow(calls, turns)
             assert_guidance_workspace(workspace)
         except AssertionError as error:
-            transcript = {
-                "calls": [asdict(call) for call in calls],
-                "turns": [asdict(turn) for turn in turns],
-            }
-            pytest.fail(
-                f"Incomplete {provider}/strategy execution guidance: {error}\n"
-                + json.dumps(transcript, ensure_ascii=False)
+            gemini_key = os.environ.get("GEMINI_API_KEY", "")
+            transcript = _redact_value(
+                {
+                    "calls": [asdict(call) for call in calls],
+                    "turns": [asdict(turn) for turn in turns],
+                },
+                gemini_key,
             )
+            details = _redact_secret(
+                f"Incomplete {provider}/strategy execution guidance: {error}\n"
+                + json.dumps(transcript, ensure_ascii=False),
+                gemini_key,
+            )
+            pytest.fail(details)
     assert not workspace.root.exists()
 
 

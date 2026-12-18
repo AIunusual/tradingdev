@@ -158,7 +158,7 @@ def gemini_service_url(base_url: str) -> str:
     )
     if (
         not base_url
-        or any(ch.isspace() for ch in base_url)
+        or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in base_url)
         or "?" in base_url
         or "#" in base_url
     ):
