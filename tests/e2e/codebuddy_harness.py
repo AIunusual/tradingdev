@@ -126,17 +126,36 @@ def _short_result(value: Any) -> str:
     return _short(status)
 
 
-async def _settle_stdin_close(waiter: asyncio.Task[None] | None) -> None:
-    """Retrieve a shielded stdin close waiter without cancelling its future."""
+async def _settle_stdin_close(
+    waiter: asyncio.Task[None] | None,
+    writer: asyncio.StreamWriter | None = None,
+) -> bool:
+    """Retrieve a shielded stdin close waiter without cancelling its future.
+
+    Returns whether the waiter completed within the bounded teardown wait. If
+    it is still pending, force the local pipe closed through its transport
+    without cancelling the shared close future so a later pipe close cannot
+    produce stray loop errors, and report the shutdown as unverified.
+    """
     if waiter is None:
-        return
+        return True
+    settled = waiter.done()
     try:
-        if not waiter.done():
-            await asyncio.wait({waiter}, timeout=_STDIN_CLOSE_SECONDS)
+        if not settled:
+            done, _ = await asyncio.wait({waiter}, timeout=_STDIN_CLOSE_SECONDS)
+            settled = waiter in done
+        if not settled:
+            transport = getattr(writer, "transport", None)
+            if transport is not None:
+                with suppress(Exception):
+                    transport.abort()
+                with suppress(Exception):
+                    await asyncio.wait({waiter}, timeout=_STDIN_CLOSE_SECONDS)
     finally:
         if waiter.done():
             with suppress(asyncio.CancelledError, Exception):
                 waiter.result()
+    return settled
 
 
 async def _settle_reader_after_interrupt(reader: asyncio.Future[Any]) -> None:
@@ -645,7 +664,9 @@ async def run_codebuddy(
             finally:
                 try:
                     try:
-                        await _settle_stdin_close(stdin_close_waiter)
+                        stdin_settled = await _settle_stdin_close(
+                            stdin_close_waiter, process.stdin
+                        )
                     except BaseException as error:
                         detail = "CodeBuddy stdin close settlement was interrupted"
                         marker = ProcessCleanupError(detail)
@@ -658,6 +679,22 @@ async def run_codebuddy(
                             _attach_retention_marker(conversation_error, marker, detail)
                         await _settle_reader_after_interrupt(reader)
                         raise error
+                    if not stdin_settled:
+                        detail = (
+                            "CodeBuddy stdin close remained unverified during teardown"
+                        )
+                        marker = ProcessCleanupError(detail)
+                        marker.retain(root, "CodeBuddy test workspace")
+                        primary = (
+                            conversation_error
+                            if conversation_error is not None
+                            else cleanup_error
+                        )
+                        if primary is not None:
+                            _attach_retention_marker(primary, marker, detail)
+                        else:
+                            conversation_error = marker
+                            raise marker
                     if leader_exit_code is None:
                         try:
                             exit_code = await _wait_for_leader_exit(

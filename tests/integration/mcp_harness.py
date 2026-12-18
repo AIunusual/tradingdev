@@ -371,7 +371,8 @@ def temporary_mcp_workspace() -> Generator[MCPWorkspace]:
         try:
             stop_workers()
         except Exception as cleanup_failure:
-            error.add_note(f"Worker cleanup attempt failed: {cleanup_failure}")
+            detail = str(cleanup_failure).replace(f"; retained {directory}", "")
+            error.add_note(f"Worker cleanup attempt failed: {detail}")
         else:
             cleaned = True
         raise
