@@ -51,6 +51,7 @@ class DockerRuntime:
         self.control_root = control_root
         self.executable = executable
         self._environment = dict(os.environ)
+        self._environment.pop("GEMINI_API_KEY", None)
         selected = endpoint or self._local_endpoint()
         parsed = urlsplit(selected)
         if (

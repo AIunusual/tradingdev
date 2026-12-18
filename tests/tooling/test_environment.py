@@ -214,7 +214,9 @@ def test_runtime_probe_uses_product_policy_without_starting_containers(
     binary = tmp_path / "docker"
     commands = tmp_path / "commands.jsonl"
     binary.write_text(
-        f"#!{sys.executable}\nimport json, sys\nfrom pathlib import Path\n"
+        f"#!{sys.executable}\nimport json, os, sys\nfrom pathlib import Path\n"
+        "assert 'GEMINI_API_KEY' not in os.environ, "
+        "'host docker probe received GEMINI_API_KEY'\n"
         f"with Path({str(commands)!r}).open('a') as log:\n"
         "    log.write(json.dumps(sys.argv[1:]) + '\\n')\n"
         f"failure = {failure!r}\n"
@@ -232,6 +234,7 @@ def test_runtime_probe_uses_product_policy_without_starting_containers(
     )
     binary.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("GEMINI_API_KEY", "secret-host-probe-key")
     monkeypatch.setenv("DOCKER_HOST", "unix:///fixture.sock")
     monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
     monkeypatch.setenv("TRADINGDEV_STRATEGY_IMAGE", "fixture:custom")

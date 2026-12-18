@@ -80,6 +80,91 @@ def test_endpoint_is_frozen_and_remote_transports_are_rejected(
     assert len(calls) == 1
 
 
+def test_docker_runtime_excludes_gemini_api_key_from_host_docker_commands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "secret-gemini-runtime-key")
+    monkeypatch.setenv("DOCKER_CONTEXT", "desktop-linux")
+    run_envs: list[tuple[list[str], dict[str, str]]] = []
+    popen_envs: list[dict[str, str]] = []
+    owned = False
+    original_popen = subprocess.Popen
+
+    def fake_run(
+        arguments: list[str], **kwargs: Any
+    ) -> subprocess.CompletedProcess[str]:
+        nonlocal owned
+        run_envs.append((list(arguments), dict(kwargs["env"])))
+        if arguments[1:3] == ["context", "inspect"]:
+            return subprocess.CompletedProcess(
+                arguments, 0, "unix:///desktop.sock\n", ""
+            )
+        if arguments[3:] == ["info", "--format", "{{json .}}"]:
+            return subprocess.CompletedProcess(
+                arguments,
+                0,
+                json.dumps(
+                    {
+                        "ID": "test-daemon",
+                        "OSType": "linux",
+                        "CgroupVersion": "2",
+                        "MemoryLimit": True,
+                        "CpuCfsQuota": True,
+                        "PidsLimit": True,
+                    }
+                ),
+                "",
+            )
+        if arguments[3:5] == ["image", "inspect"]:
+            return subprocess.CompletedProcess(arguments, 0, _SPEC.image_id, "")
+        if arguments[3] == "create":
+            owned = True
+            return subprocess.CompletedProcess(arguments, 0, _CONTAINER, "")
+        if arguments[3] == "ps":
+            return subprocess.CompletedProcess(
+                arguments, 0, _CONTAINER if owned else "", ""
+            )
+        if arguments[3] == "rm":
+            owned = False
+            return subprocess.CompletedProcess(arguments, 0, _CONTAINER, "")
+        raise AssertionError(arguments)
+
+    def fake_popen(_command: list[str], **kwargs: Any) -> subprocess.Popen[bytes]:
+        popen_envs.append(dict(kwargs["env"]))
+        return original_popen(
+            [
+                sys.executable,
+                "-u",
+                "-c",
+                "import sys\nfor line in sys.stdin: print(line.strip())",
+            ],
+            **kwargs,
+        )
+
+    monkeypatch.setattr(
+        "tradingdev.adapters.execution.container_runtime.subprocess.run", fake_run
+    )
+    monkeypatch.setattr(
+        "tradingdev.adapters.execution.container_runtime.subprocess.Popen", fake_popen
+    )
+
+    runtime = DockerRuntime(tmp_path)
+    spec = runtime.resolve(image="mutable-tag")
+    with runtime.open(spec, ("worker",)) as worker:
+        assert worker.exchange(b"ping") == b"ping"
+
+    assert any(args[1:3] == ["context", "inspect"] for args, _ in run_envs)
+    assert any(args[3:4] == ["create"] for args, _ in run_envs)
+    assert len(popen_envs) == 1
+    for args, env in run_envs:
+        assert "GEMINI_API_KEY" not in env, args
+        assert "PATH" in env
+    assert "GEMINI_API_KEY" not in popen_envs[0]
+    assert popen_envs[0].get("DOCKER_HOST") == "unix:///desktop.sock"
+    assert not owned
+    assert not list(tmp_path.iterdir())
+
+
 def test_explicit_context_takes_precedence_over_environment_host(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
