@@ -404,14 +404,22 @@ def test_gemini_settings_do_not_inherit_codex_env_and_accept_overrides(
     assert (tmp_path / "temperature.ran").read_text() == "0.4"
 
 
-@pytest.mark.parametrize("budget", ["0", "-1", "2048"])
+@pytest.mark.parametrize(
+    ("model", "budget"),
+    [
+        ("gemini-2.5-flash", "0"),
+        ("gemini-2.5-pro", "-1"),
+        ("gemini-2.5-pro", "128"),
+        ("gemini-2.5-pro", "32768"),
+    ],
+)
 def test_gemini_cli_overrides_env_and_accepts_integer_thinking_budgets(
-    tmp_path: Path, budget: str
+    tmp_path: Path, model: str, budget: str
 ) -> None:
     result = _run_selection(
         tmp_path,
         "--llm-provider=gemini",
-        "--llm-model=gemini-2.5-pro",
+        f"--llm-model={model}",
         f"--llm-reasoning-effort={budget}",
         overrides={
             "TRADINGDEV_GEMINI_MODEL": "gemini-2.5-flash",
@@ -419,7 +427,7 @@ def test_gemini_cli_overrides_env_and_accepts_integer_thinking_budgets(
         },
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert (tmp_path / "model_name.ran").read_text() == "'gemini-2.5-pro'"
+    assert (tmp_path / "model_name.ran").read_text() == repr(model)
     assert (tmp_path / "reasoning_effort.ran").read_text() == repr(budget)
 
 
@@ -479,6 +487,10 @@ def test_gemini_information_only_allows_blank_model_env_but_rejects_blank_cli_mo
         ([], {}),
         (["--llm-model=../traversal"], {}),
         (["--llm-model=gemini-2.5-pro", "--llm-reasoning-effort=xhigh"], {}),
+        (["--llm-model=gemini-2.5-pro", "--llm-reasoning-effort=none"], {}),
+        (["--llm-model=gemini-2.5-pro", "--llm-reasoning-effort=0"], {}),
+        (["--llm-model=gemini-2.5-pro", "--llm-reasoning-effort=127"], {}),
+        (["--llm-model=gemini-2.5-pro", "--llm-reasoning-effort=32769"], {}),
         (["--llm-model=gemini-4-neon", "--llm-reasoning-effort=minimal"], {}),
         (["--llm-model=gemini-4-carbon", "--llm-reasoning-effort=xhigh"], {}),
         (["--llm-model=gemini-4-carbon", "--llm-reasoning-effort=none"], {}),

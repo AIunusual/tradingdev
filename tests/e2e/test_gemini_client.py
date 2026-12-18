@@ -245,7 +245,10 @@ def test_gemini_schema_sanitizer_breaks_recursive_refs_and_keeps_property_names(
     ("model_id", "effort", "expected"),
     [
         ("gemini-2.5-pro", None, None),
-        ("gemini-2.5-pro", "none", {"thinkingBudget": 0, "includeThoughts": False}),
+        ("gemini-2.5-flash", "none", {"thinkingBudget": 0, "includeThoughts": False}),
+        ("gemini-2.5-pro", "minimal", {"thinkingBudget": 512, "includeThoughts": True}),
+        ("gemini-2.5-pro", "128", {"thinkingBudget": 128, "includeThoughts": True}),
+        ("gemini-2.5-pro", "32768", {"thinkingBudget": 32768, "includeThoughts": True}),
         (
             "gemini-2.5-flash",
             "high",
@@ -313,6 +316,46 @@ def test_gemini_4_rejects_unsupported_efforts_before_first_request(
         raise AssertionError("No HTTP request must be sent for invalid Gemini 4 effort")
 
     with pytest.raises(ValueError, match=expected_levels):
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "Check strategies",
+                model=model,
+                api_key="fixture-key",
+                reasoning_effort=effort,
+                timeout_seconds=5,
+                transport=httpx.MockTransport(fail_if_called),
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("model", "effort"),
+    [
+        ("gemini-2.5-pro", "none"),
+        ("gemini-2.5-pro", "0"),
+        ("gemini-2.5-pro", "1"),
+        ("gemini-2.5-pro", "127"),
+        ("gemini-2.5-pro", "32769"),
+        ("gemini-2.5-pro", "xhigh"),
+        ("models/gemini-2.5-pro-preview-05-06", "0"),
+    ],
+)
+def test_gemini_25_pro_rejects_disabled_or_out_of_range_thinking_budgets(
+    model: str,
+    effort: str,
+) -> None:
+    with pytest.raises(ValueError, match="128"):
+        gemini_thinking_config(model, effort)
+
+    client, _ = _mock_client()
+
+    def fail_if_called(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(
+            "No HTTP request must be sent for invalid Gemini 2.5 Pro effort"
+        )
+
+    with pytest.raises(ValueError, match="128"):
         asyncio.run(
             run_gemini_model(
                 client,
@@ -1373,6 +1416,112 @@ def test_gemini_429_non_retryable_quota_fails_immediately_with_redaction(
     assert "[REDACTED]" in str(failure.value)
 
 
+def test_gemini_429_structured_per_minute_quota_overrides_incidental_daily_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _ = _mock_client()
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr("tests.e2e.gemini_client.asyncio.sleep", fake_sleep)
+
+    requests = 0
+
+    def respond_structured_per_minute(request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        requests += 1
+        if requests == 1:
+            return httpx.Response(
+                429,
+                json={
+                    "error": {
+                        "code": 429,
+                        "message": (
+                            "Quota exceeded (see per day and per minute limits); "
+                            "please retry in 2s"
+                        ),
+                        "details": [
+                            {
+                                "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                                "violations": [
+                                    {
+                                        "quotaId": (
+                                            "GenerateContentInputTokens"
+                                            "PerModelPerMinute-FreeTier"
+                                        ),
+                                        "description": (
+                                            "Input tokens per minute exceeded"
+                                        ),
+                                        "quotaValue": "250000",
+                                    }
+                                ],
+                            },
+                            {
+                                "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                                "retryDelay": "2s",
+                            },
+                        ],
+                    }
+                },
+                request=request,
+            )
+        return _gemini_response([{"text": "recovered"}])
+
+    calls = asyncio.run(
+        run_gemini_model(
+            client,
+            "Check",
+            model="gemini-3.5-flash-lite",
+            api_key="test-key",
+            timeout_seconds=60,
+            transport=httpx.MockTransport(respond_structured_per_minute),
+        )
+    )
+    assert calls == []
+    assert requests == 2
+    assert sleeps == [pytest.approx(2.5)]
+
+    # Malformed QuotaFailure without identifying fields falls back to message.
+    sleeps.clear()
+    fallback_requests = 0
+
+    def respond_malformed_details(request: httpx.Request) -> httpx.Response:
+        nonlocal fallback_requests
+        fallback_requests += 1
+        return httpx.Response(
+            429,
+            json={
+                "error": {
+                    "code": 429,
+                    "message": "Requests per day exceeded",
+                    "details": [
+                        {
+                            "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                            "violations": [{}],
+                        }
+                    ],
+                }
+            },
+            request=request,
+        )
+
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "Check",
+                model="gemini-3.5-flash-lite",
+                api_key="test-key",
+                timeout_seconds=60,
+                transport=httpx.MockTransport(respond_malformed_details),
+            )
+        )
+    assert fallback_requests == 1
+    assert sleeps == []
+
+
 def test_gemini_429_skips_retry_when_delay_exceeds_remaining_timeout_or_max_retries(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1547,7 +1696,9 @@ def test_gemini_disables_env_proxies_for_loopback_http_and_keeps_https_proxy_sup
 
     cases = [
         ("https://generativelanguage.googleapis.com/v1beta", True),
+        ("HTTPS://generativelanguage.googleapis.com/v1beta", True),
         ("http://127.0.0.1:8080/v1beta", False),
+        ("HTTP://127.0.0.1:8080/v1beta", False),
         ("http://localhost:8080/v1beta", False),
         ("http://[::1]:8080/v1beta", False),
     ]
@@ -1752,6 +1903,206 @@ def test_gemini_does_not_return_success_when_final_callback_crosses_deadline() -
                 user_reply=slow_final_callback,
             )
         )
+
+
+def test_gemini_redacts_api_key_from_model_version_and_validation_assertions(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    client, _ = _mock_client()
+    secret = "secret-provider-diag-key-456"
+
+    asyncio.run(
+        run_gemini_model(
+            client,
+            "Check",
+            model="gemini-3.5-flash-lite",
+            api_key=secret,
+            timeout_seconds=5,
+            transport=httpx.MockTransport(
+                lambda _req: _gemini_response(
+                    [{"text": "ok"}],
+                    model_version=f"gemini-3.5-flash-lite-{secret}",
+                )
+            ),
+        )
+    )
+    out = capsys.readouterr().out
+    assert secret not in out
+    assert "[REDACTED]" in out
+    assert "(substituted)" in out
+
+    asyncio.run(
+        run_gemini_model(
+            client,
+            "Check",
+            model="gemini-2.5-pro",
+            api_key=secret,
+            timeout_seconds=5,
+            transport=httpx.MockTransport(
+                lambda _req: _gemini_response(
+                    [{"text": "ok"}],
+                    model_version="gemini-2.5-pro-05-06",
+                )
+            ),
+        )
+    )
+    assert "(substituted)" not in capsys.readouterr().out
+
+    malformed_payloads: list[dict[str, Any]] = [
+        {"candidates": [], "error": secret},
+        {"candidates": [{"content": f"bad-{secret}"}]},
+        {"candidates": [{"content": {"role": f"user-{secret}", "parts": []}}]},
+        {"candidates": [{"content": {"role": "model", "parts": f"bad-{secret}"}}]},
+        {
+            "candidates": [
+                {
+                    "content": {"role": "model", "parts": [{"text": "truncated"}]},
+                    "finishReason": f"BLOCKED-{secret}",
+                }
+            ]
+        },
+        {
+            "candidates": [
+                {
+                    "content": {
+                        "role": "model",
+                        "parts": [
+                            {"functionCall": {"name": f"tool-{secret}", "args": {}}}
+                        ],
+                    },
+                    "finishReason": "STOP",
+                }
+            ]
+        },
+        {
+            "candidates": [
+                {
+                    "content": {
+                        "role": "model",
+                        "parts": [
+                            {
+                                "functionCall": {
+                                    "id": f"dup-{secret}",
+                                    "name": "list_strategies",
+                                    "args": {},
+                                }
+                            },
+                            {
+                                "functionCall": {
+                                    "id": f"dup-{secret}",
+                                    "name": "list_strategies",
+                                    "args": {},
+                                }
+                            },
+                        ],
+                    },
+                    "finishReason": "STOP",
+                }
+            ]
+        },
+        {
+            "candidates": [
+                {
+                    "content": {
+                        "role": "model",
+                        "parts": [
+                            {
+                                "functionCall": {
+                                    "name": "list_strategies",
+                                    "args": f"args-{secret}",
+                                }
+                            }
+                        ],
+                    },
+                    "finishReason": "STOP",
+                }
+            ]
+        },
+    ]
+
+    for malformed in malformed_payloads:
+        with pytest.raises(AssertionError) as failure:
+            asyncio.run(
+                run_gemini_model(
+                    client,
+                    "Check",
+                    model="gemini-3.5-flash-lite",
+                    api_key=secret,
+                    timeout_seconds=5,
+                    transport=httpx.MockTransport(
+                        lambda req, body=malformed: httpx.Response(
+                            200, json=body, request=req
+                        )
+                    ),
+                )
+            )
+        assert secret not in str(failure.value)
+
+
+def test_gemini_enforces_deadline_on_transport_close_and_between_batched_tool_calls(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    class SlowCloseTransport(httpx.MockTransport):
+        async def aclose(self) -> None:
+            time.sleep(0.05)
+
+    client, _ = _mock_client()
+    with pytest.raises(AssertionError, match="Gemini model exceeded"):
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "check",
+                model="gemini-3.5-flash-lite",
+                api_key="test-key",
+                timeout_seconds=0.02,
+                transport=SlowCloseTransport(
+                    lambda _req: _gemini_response([{"text": "finished"}])
+                ),
+            )
+        )
+
+    batch_client, call_tool = _mock_client()
+
+    def slow_first_callback(_call: ToolCall) -> None:
+        time.sleep(0.05)
+
+    with pytest.raises(AssertionError) as batch_failure:
+        asyncio.run(
+            run_gemini_model(
+                batch_client,
+                "check",
+                model="gemini-3.5-flash-lite",
+                api_key="test-key",
+                timeout_seconds=0.02,
+                transport=httpx.MockTransport(
+                    lambda _req: _gemini_response(
+                        [
+                            {
+                                "functionCall": {
+                                    "id": "call-1",
+                                    "name": "list_strategies",
+                                    "args": {},
+                                }
+                            },
+                            {
+                                "functionCall": {
+                                    "id": "call-2",
+                                    "name": "list_strategies",
+                                    "args": {},
+                                }
+                            },
+                        ]
+                    )
+                ),
+                on_tool_call=slow_first_callback,
+            )
+        )
+    assert call_tool.await_count == 1
+    out = capsys.readouterr().out
+    assert out.count("MCP tool list_strategies (model round 1): started") == 1
+    failure_text = str(batch_failure.value)
+    assert "after 1 MCP calls" in failure_text
+    assert "recent tool results: list_strategies:" in failure_text
 
 
 @pytest.mark.integration

@@ -22,6 +22,7 @@ DEFAULT_CODEX_MODEL = "gpt-6.1-sol"
 DEFAULT_CODEX_REASONING_EFFORT = "high"
 CODEX_REASONING_EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
 GEMINI_25_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high")
+GEMINI_25_PRO_REASONING_EFFORTS = ("minimal", "low", "medium", "high")
 GEMINI_4_CARBON_REASONING_EFFORTS = ("low", "medium", "high")
 GEMINI_4_REASONING_EFFORTS = ("low", "medium", "high", "xhigh")
 GEMINI_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
@@ -29,6 +30,7 @@ _GEMINI_MODEL_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _GEMINI_VERSION_PATTERN = re.compile(
     r"^gemini-(\d+)(?:\.(\d+))?(?:[.-]|$)", re.IGNORECASE
 )
+_GEMINI_25_PRO_PATTERN = re.compile(r"^gemini-2\.5-pro(?:[.-]|$)", re.IGNORECASE)
 _GEMINI_4_MODEL_PATTERN = re.compile(r"^gemini-4(?:[.-]|$)", re.IGNORECASE)
 _GEMINI_4_CARBON_PATTERN = re.compile(
     r"^gemini-4(?:[.-][0-9]+)?-carbon(?:[.-]|$)", re.IGNORECASE
@@ -85,6 +87,19 @@ def validate_gemini_model_reasoning_effort(model_id: str, reasoning_effort: str)
                 + ", ".join(supported)
             )
         return validated
+    if _GEMINI_25_PRO_PATTERN.match(normalized) is not None:
+        if validated in GEMINI_25_PRO_REASONING_EFFORTS:
+            return validated
+        if re.fullmatch(r"-?\d+", validated):
+            budget = int(validated)
+            if budget == -1 or 128 <= budget <= 32768:
+                return validated
+        raise ValueError(
+            f"Gemini 2.5 Pro model {normalized!r} does not accept reasoning effort "
+            f"{reasoning_effort.strip()!r}; --llm-reasoning-effort must be one of "
+            + ", ".join(GEMINI_25_PRO_REASONING_EFFORTS)
+            + ", or an integer thinking token budget (-1 or 128 to 32768)"
+        )
     if normalized.lower().startswith("gemini-2.5") and validated == "xhigh":
         raise ValueError(
             f"Gemini 2.5 model {normalized!r} --llm-reasoning-effort must be one of "
