@@ -104,13 +104,18 @@ def _assert_stopped(root: Path) -> None:
 
 
 def _emergency_cleanup(root: Path) -> None:
+    killed: list[psutil.Process] = []
     for name in ("leader.pid", "child.pid"):
         marker = root / name
         if marker.exists():
-            with suppress(psutil.NoSuchProcess):
+            with suppress(psutil.NoSuchProcess, ValueError):
                 process = psutil.Process(int(marker.read_text()))
                 if _CHILD in process.cmdline():
                     process.kill()
+                    killed.append(process)
+    for process in killed:
+        with suppress(psutil.NoSuchProcess, psutil.TimeoutExpired):
+            process.wait(timeout=5)
 
 
 @pytest.mark.parametrize("captured", [False, True])
@@ -378,7 +383,8 @@ def test_bounded_capture_cleanup_failure_preserves_timeout(
     command = [
         sys.executable,
         "-c",
-        "import subprocess, sys, time\nfrom pathlib import Path\n"
+        "import os, subprocess, sys, time\nfrom pathlib import Path\n"
+        f"Path({str(tmp_path / 'leader.pid')!r}).write_text(str(os.getpid()))\n"
         "child = subprocess.Popen([sys.executable, '-c', "
         "'import time; time.sleep(30)', sys.argv[1]], start_new_session=True)\n"
         f"Path({str(tmp_path / 'child.pid')!r}).write_text(str(child.pid))\n"
@@ -406,18 +412,235 @@ def test_bounded_capture_cleanup_failure_preserves_timeout(
         assert workspace.resolve() in error.value.retained_workspaces
         assert workspace.exists()
     finally:
-        _emergency_cleanup(tmp_path)
-        stack.close()
+        try:
+            _emergency_cleanup(tmp_path)
+            _assert_stopped(tmp_path)
+        finally:
+            stack.close()
 
 
 def test_bounded_capture_reader_ignores_closed_stream() -> None:
     capture = process_guard._BoundedCapture(1024)
 
     class ClosedStream:
+        closed = True
+
         def fileno(self) -> int:
             raise ValueError("closed")
 
     capture._drain(ClosedStream(), bytearray())
+    assert capture._reader_error is None
+
+
+def test_bounded_capture_reads_high_numbered_descriptor() -> None:
+    read_fd, write_fd = os.pipe()
+    high_fd = 1100
+    os.dup2(read_fd, high_fd)
+    os.close(read_fd)
+
+    class HighStream:
+        closed = False
+
+        def fileno(self) -> int:
+            return high_fd
+
+        def read(self, size: int) -> bytes:
+            return os.read(high_fd, size)
+
+        def close(self) -> None:
+            return
+
+    capture = process_guard._BoundedCapture(1024)
+    stream = HighStream()
+    os.write(write_fd, b"OK\n")
+    os.close(write_fd)
+    capture._streams.append(stream)
+    thread = threading.Thread(
+        target=capture._drain, args=(stream, capture._stdout), daemon=True
+    )
+    try:
+        thread.start()
+        thread.join(2)
+        assert not thread.is_alive()
+        assert capture.text() == ("OK\n", "")
+        capture.finish()
+    finally:
+        with suppress(OSError):
+            os.close(high_fd)
+        thread.join(1)
+
+
+def test_bounded_capture_propagates_reader_error() -> None:
+    read_fd, write_fd = os.pipe()
+
+    class FailingStream:
+        closed = False
+
+        def fileno(self) -> int:
+            return read_fd
+
+        def read(self, size: int) -> bytes:
+            del size
+            raise OSError("read failed")
+
+        def close(self) -> None:
+            return
+
+    capture = process_guard._BoundedCapture(1024)
+    stream = FailingStream()
+    os.write(write_fd, b"x")
+    capture._streams.append(stream)
+    thread = threading.Thread(
+        target=capture._drain, args=(stream, capture._stdout), daemon=True
+    )
+    try:
+        thread.start()
+        thread.join(2)
+        assert not thread.is_alive()
+        with pytest.raises(ProcessCleanupError, match="reader failed") as error:
+            capture.finish()
+        assert isinstance(error.value.__cause__, OSError)
+    finally:
+        with suppress(OSError):
+            os.close(write_fd)
+        with suppress(OSError):
+            os.close(read_fd)
+        thread.join(1)
+
+
+def test_bounded_capture_keeps_first_reader_error() -> None:
+    capture = process_guard._BoundedCapture(1024)
+    first = OSError("first")
+    capture._record_reader_error(first)
+    capture._record_reader_error(OSError("second"))
+
+    assert capture._reader_error is first
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_bounded_capture_handles_select_errors(
+    monkeypatch: MonkeyPatch, closed: bool
+) -> None:
+    class FailingSelector:
+        def register(self, stream: object, events: int) -> None:
+            del stream, events
+
+        def select(self, timeout: float) -> list[object]:
+            del timeout
+            raise OSError("select failed")
+
+        def close(self) -> None:
+            return
+
+    class Stream:
+        def __init__(self) -> None:
+            self.closed = closed
+
+        def close(self) -> None:
+            return
+
+    monkeypatch.setattr(
+        "tooling.process_guard.selectors.DefaultSelector", FailingSelector
+    )
+    capture = process_guard._BoundedCapture(1024)
+    stream = Stream()
+    capture._streams.append(stream)
+    capture._drain(stream, capture._stdout)
+    if closed:
+        assert capture._reader_error is None
+    else:
+        with pytest.raises(ProcessCleanupError, match="select failed"):
+            capture.finish()
+
+
+def test_bounded_capture_ignores_read_errors_after_close() -> None:
+    read_fd, write_fd = os.pipe()
+
+    class ClosedFailingStream:
+        closed = True
+
+        def fileno(self) -> int:
+            return read_fd
+
+        def read(self, size: int) -> bytes:
+            del size
+            raise OSError("read after close")
+
+        def close(self) -> None:
+            return
+
+    capture = process_guard._BoundedCapture(1024)
+    stream = ClosedFailingStream()
+    os.write(write_fd, b"x")
+    capture._streams.append(stream)
+    thread = threading.Thread(
+        target=capture._drain, args=(stream, capture._stdout), daemon=True
+    )
+    try:
+        thread.start()
+        thread.join(2)
+        assert not thread.is_alive()
+        assert capture._reader_error is None
+        capture.finish()
+    finally:
+        with suppress(OSError):
+            os.close(write_fd)
+        with suppress(OSError):
+            os.close(read_fd)
+        thread.join(1)
+
+
+def test_bounded_capture_records_register_and_unexpected_errors() -> None:
+    class BadDescriptor:
+        closed = False
+
+        def fileno(self) -> int:
+            raise OSError("bad descriptor")
+
+        def close(self) -> None:
+            return
+
+    capture = process_guard._BoundedCapture(1024)
+    stream = BadDescriptor()
+    capture._streams.append(stream)
+    capture._drain(stream, capture._stdout)
+    with pytest.raises(ProcessCleanupError, match="bad descriptor"):
+        capture.finish()
+
+    read_fd, write_fd = os.pipe()
+
+    class RuntimeFailure:
+        closed = False
+
+        def fileno(self) -> int:
+            return read_fd
+
+        def read(self, size: int) -> bytes:
+            del size
+            raise RuntimeError("unexpected read failure")
+
+        def close(self) -> None:
+            return
+
+    capture = process_guard._BoundedCapture(1024)
+    runtime_stream = RuntimeFailure()
+    os.write(write_fd, b"x")
+    capture._streams.append(runtime_stream)
+    thread = threading.Thread(
+        target=capture._drain, args=(runtime_stream, capture._stdout), daemon=True
+    )
+    try:
+        thread.start()
+        thread.join(2)
+        assert not thread.is_alive()
+        with pytest.raises(ProcessCleanupError, match="unexpected read failure"):
+            capture.finish()
+    finally:
+        with suppress(OSError):
+            os.close(write_fd)
+        with suppress(OSError):
+            os.close(read_fd)
+        thread.join(1)
 
 
 def test_bounded_capture_finish_stops_reader_without_pipe_close(

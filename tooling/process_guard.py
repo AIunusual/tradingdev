@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-import select
+import selectors
 import shutil
 import signal
 import subprocess
@@ -85,6 +85,7 @@ class _BoundedCapture:
         self._stderr = bytearray()
         self._lock = threading.Lock()
         self._stop = threading.Event()
+        self._reader_error: BaseException | None = None
         self._streams: list[Any] = []
         self._threads: list[threading.Thread] = []
 
@@ -101,13 +102,37 @@ class _BoundedCapture:
             thread.start()
             self._threads.append(thread)
 
+    def _record_reader_error(self, error: BaseException) -> None:
+        with self._lock:
+            if self._reader_error is None:
+                self._reader_error = error
+
     def _drain(self, stream: Any, target: bytearray) -> None:
+        selector = selectors.DefaultSelector()
         try:
+            try:
+                selector.register(stream, selectors.EVENT_READ)
+            except (OSError, ValueError) as error:
+                if not getattr(stream, "closed", False):
+                    self._record_reader_error(error)
+                return
             while not self._stop.is_set():
-                ready, _, _ = select.select([stream], [], [], _CAPTURE_READ_SECONDS)
+                try:
+                    ready = selector.select(_CAPTURE_READ_SECONDS)
+                except (OSError, ValueError) as error:
+                    if self._stop.is_set() or getattr(stream, "closed", False):
+                        return
+                    self._record_reader_error(error)
+                    return
                 if not ready:
                     continue
-                chunk = stream.read(65536)
+                try:
+                    chunk = stream.read(65536)
+                except (OSError, ValueError) as error:
+                    if self._stop.is_set() or getattr(stream, "closed", False):
+                        return
+                    self._record_reader_error(error)
+                    return
                 if not chunk:
                     return
                 with self._lock:
@@ -116,8 +141,10 @@ class _BoundedCapture:
                         target.extend(chunk[:remaining])
                     if len(chunk) > remaining:
                         self.exceeded = True
-        except OSError, ValueError:
-            return
+        except Exception as error:
+            self._record_reader_error(error)
+        finally:
+            selector.close()
 
     def finish(self) -> None:
         deadline = time.monotonic() + _CAPTURE_JOIN_SECONDS
@@ -137,6 +164,10 @@ class _BoundedCapture:
         for stream in self._streams:
             with suppress(Exception):
                 stream.close()
+        if self._reader_error is not None:
+            raise ProcessCleanupError(
+                f"Captured output reader failed: {self._reader_error}"
+            ) from self._reader_error
 
     def text(self) -> tuple[str, str]:
         return (
