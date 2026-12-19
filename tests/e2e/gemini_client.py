@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import math
 import os
 import re
+import threading
 import time
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -48,7 +51,7 @@ from tests.llm_plugin import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from tests.e2e.conversation import UserReply
     from tests.integration.mcp_harness import MCPClient
@@ -96,6 +99,7 @@ _EXPLICIT_DAILY_QUOTA_RE = re.compile(
     r"(?<!\bnot\s)(?<!n't\s)(?:\b(?:per[\s_-]day|daily)\b|(?:perday|per_day)\b)"
     r"(?:\s+(?:free|tier|input|output|content|generate|request|requests|"
     r"token|tokens|quota|limit|limits)){0,4}"
+    r"(?:\s+(?:is|was|are|were|has\s+been|have\s+been))?"
     r"\s+(?:exceeded|exhausted|reached)\b"
     r"|(?<!\bnot\s)(?<!n't\s)\b(?:exceeded|exhausted|reached)\s+(?:the\s+|your\s+)?"
     r"(?:(?:free|tier|input|output|requests?|tokens?)\s+){0,3}"
@@ -105,6 +109,60 @@ _EXPLICIT_DAILY_QUOTA_RE = re.compile(
     r"(?:requests?|tokens?)\s+per[\s_-]day\b",
     re.IGNORECASE,
 )
+_EXPLICIT_RETRYABLE_INTERVAL_RE = re.compile(
+    r"(?<!\bnot\s)(?<!n't\s)\bper[\s_-](?:minute|second)\b"
+    r"(?:\s+(?:free|tier|input|output|content|generate|request|requests|"
+    r"token|tokens|quota|limit|limits)){0,4}"
+    r"(?:\s+(?:is|was|are|were|has\s+been|have\s+been))?"
+    r"\s+(?:exceeded|exhausted|reached)\b"
+    r"|(?<!\bnot\s)(?<!n't\s)\b(?:exceeded|exhausted|reached)\s+(?:the\s+|your\s+)?"
+    r"(?:(?:free|tier|input|output|requests?|tokens?)\s+){0,3}"
+    r"per[\s_-](?:minute|second)\b",
+    re.IGNORECASE,
+)
+_CLAUSE_METADATA_RE = re.compile(
+    r"\b(?:model|region|location|description|project|zone|version|service|tier)"
+    r"\s*:\s*[^\s,;]+",
+    re.IGNORECASE,
+)
+_CLAUSE_ANCHOR_RE = re.compile(
+    r"\b(?:for|metrics?|quota(?:[\s_-]?(?:id|metric))?s?\s*:|quota[\s_-](?:id|metric))",
+    re.IGNORECASE,
+)
+_CLAUSE_LABEL_RE = re.compile(
+    r"(?<![A-Za-z0-9_./:-])(?:quota(?:[\s_-]?(?:id|metric))?s?|metrics?)"
+    r"(?:\s*:\s*|\s+)",
+    re.IGNORECASE,
+)
+_CLAUSE_QUOTA_SPLIT_RE = re.compile(r"\s*(?:,|&)\s*|\s+(?:and|or)\s+", re.IGNORECASE)
+_CLAUSE_QUOTA_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "exceeded",
+        "exhausted",
+        "for",
+        "free",
+        "in",
+        "limit",
+        "limits",
+        "metric",
+        "metrics",
+        "of",
+        "on",
+        "or",
+        "please",
+        "quota",
+        "quota_id",
+        "quota_metric",
+        "quotas",
+        "reached",
+        "retry",
+        "the",
+        "tier",
+    }
+)
 _QUOTA_TOKEN_RE = re.compile(r"[A-Za-z0-9_./-]+")
 _STRIPPED_SCHEMA_KEYS = frozenset(
     {"$defs", "$schema", "discriminator", "propertyNames"}
@@ -113,6 +171,87 @@ _STRIPPED_SCHEMA_KEYS = frozenset(
 
 def _progress(message: str) -> None:
     print(f"[gemini-llm] {message}", flush=True)
+
+
+class _DropHttpDependencyLogFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        name = record.name
+        return (
+            name != "httpx"
+            and name != "httpcore"
+            and not name.startswith(("httpx.", "httpcore."))
+        )
+
+
+_HTTP_LOG_SUPPRESS_LOCK = threading.Lock()
+_http_log_suppress_depth = 0
+_http_log_filter: _DropHttpDependencyLogFilter | None = None
+_saved_http_logger_disabled: dict[logging.Logger, bool] = {}
+_saved_http_filter_targets: list[logging.Filterer] = []
+
+
+def _restore_http_dependency_logs_locked() -> None:
+    for logger, was_disabled in _saved_http_logger_disabled.items():
+        logger.disabled = was_disabled
+    _saved_http_logger_disabled.clear()
+    if _http_log_filter is not None:
+        for target in _saved_http_filter_targets:
+            target.removeFilter(_http_log_filter)
+    _saved_http_filter_targets.clear()
+
+
+@contextmanager
+def _suppress_http_dependency_logs() -> Iterator[None]:
+    """Suppress raw httpx/httpcore logs (INFO/DEBUG) safely across concurrency."""
+    global _http_log_suppress_depth, _http_log_filter
+    with _HTTP_LOG_SUPPRESS_LOCK:
+        if _http_log_suppress_depth == 0:
+            log_filter = _DropHttpDependencyLogFilter()
+            _http_log_filter = log_filter
+            try:
+                root_logger = logging.getLogger()
+                for target in (root_logger, *root_logger.handlers):
+                    target.addFilter(log_filter)
+                    _saved_http_filter_targets.append(target)
+                logger_names = ["httpx", "httpcore"]
+                for name in list(logging.root.manager.loggerDict):
+                    if name.startswith(("httpx.", "httpcore.")):
+                        logger_names.append(name)
+                for name in logger_names:
+                    logger = logging.getLogger(name)
+                    _saved_http_logger_disabled[logger] = logger.disabled
+                    logger.disabled = True
+            except Exception:
+                _restore_http_dependency_logs_locked()
+                _http_log_filter = None
+                raise
+        _http_log_suppress_depth += 1
+    try:
+        yield
+    finally:
+        with _HTTP_LOG_SUPPRESS_LOCK:
+            _http_log_suppress_depth -= 1
+            if _http_log_suppress_depth == 0:
+                _restore_http_dependency_logs_locked()
+                _http_log_filter = None
+
+
+def _clause_named_quotas(scope: str) -> set[str]:
+    normalized = _CLAUSE_METADATA_RE.sub(",", re.sub(r"[\"'()]+", " ", scope))
+    anchor = _CLAUSE_ANCHOR_RE.search(normalized)
+    if anchor is None:
+        return set()
+    tail = _CLAUSE_LABEL_RE.sub(",", normalized[anchor.start() :])
+    named: set[str] = set()
+    for chunk in _CLAUSE_QUOTA_SPLIT_RE.split(tail):
+        cleaned = chunk.strip().strip(",:").lower()
+        if not cleaned:
+            continue
+        words = cleaned.split()
+        if all(word in _CLAUSE_QUOTA_STOPWORDS for word in words):
+            continue
+        named.update(word for word in words if word not in _CLAUSE_QUOTA_STOPWORDS)
+    return named
 
 
 def gemini_thinking_config(
@@ -545,12 +684,14 @@ def _is_non_retryable_quota(payload: dict[str, Any]) -> bool:
                 desc_has_per_day = (
                     isinstance(description, str) and "per day" in description.lower()
                 )
-                desc_is_retryable_interval = (
-                    isinstance(description, str)
-                    and not desc_has_per_day
-                    and any(
-                        token in description.lower()
-                        for token in ("per minute", "per second")
+                desc_is_retryable_interval = isinstance(description, str) and (
+                    _EXPLICIT_RETRYABLE_INTERVAL_RE.search(description) is not None
+                    or (
+                        not desc_has_per_day
+                        and any(
+                            token in description.lower()
+                            for token in ("per minute", "per second")
+                        )
                     )
                 )
                 violation_is_retryable_interval = (
@@ -595,7 +736,8 @@ def _is_non_retryable_quota(payload: dict[str, Any]) -> bool:
         matched_non_positive = _matches_quota_clause(
             scope, clause_tokens, non_positive_matcher
         )
-        if not matched_positive or matched_non_positive:
+        has_unlisted_quota = bool(_clause_named_quotas(scope) - confirmed_positive_ids)
+        if not matched_positive or matched_non_positive or has_unlisted_quota:
             return True
     if _EXPLICIT_DAILY_QUOTA_RE.search(message) is not None:
         return True
@@ -808,7 +950,8 @@ async def run_gemini_model(
                         )
                         started = time.monotonic()
                         try:
-                            response = await http.send(attempt_request)
+                            with _suppress_http_dependency_logs():
+                                response = await http.send(attempt_request)
                         except httpx.TimeoutException:
                             raise
                         except httpx.HTTPError as exc:
@@ -830,7 +973,8 @@ async def run_gemini_model(
                             )
                             remaining = deadline - time.monotonic()
                             if delay is not None and delay < remaining:
-                                await response.aclose()
+                                with _suppress_http_dependency_logs():
+                                    await response.aclose()
                                 attempt = next_attempt
                                 _progress(
                                     f"model round {round_number}: "
@@ -1087,7 +1231,8 @@ async def run_gemini_model(
             cleanup_deadline = time.monotonic() + _CLIENT_CLEANUP_TIMEOUT_SECONDS
             try:
                 async with asyncio.timeout(_CLIENT_CLEANUP_TIMEOUT_SECONDS):
-                    await http.aclose()
+                    with _suppress_http_dependency_logs():
+                        await http.aclose()
             except TimeoutError:
                 cleanup_timed_out = True
                 _progress("HTTP client cleanup timed out")

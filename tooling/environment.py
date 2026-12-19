@@ -129,10 +129,16 @@ def require_codex() -> str:
         with process_workspace(
             prefix="tradingdev-codex-environment-", label="Codex login probe"
         ) as root:
+            env = {
+                key: value
+                for key, value in os.environ.items()
+                if key != "GEMINI_API_KEY"
+            }
+            env["XDG_CACHE_HOME"] = str(root / "cache")
             result = run_captured(
                 [binary, "login", "status"],
                 cwd=root,
-                env={**os.environ, "XDG_CACHE_HOME": str(root / "cache")},
+                env=env,
                 timeout=15,
             )
     except (OSError, subprocess.SubprocessError) as error:

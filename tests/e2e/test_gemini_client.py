@@ -2140,6 +2140,67 @@ def test_gemini_429_structured_per_minute_quota_overrides_incidental_daily_messa
                 ],
             }
         },
+        # Unlisted second quota after colon metadata is still caught
+        {
+            "error": {
+                "code": 429,
+                "message": (
+                    "Quota exceeded for metric: m1, model: gemini-3.5-flash-lite, "
+                    "m2, limit: 0; please retry in 2s"
+                ),
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaId": "InputTokensPerMinute",
+                                "quotaMetric": "m1",
+                                "quotaValue": "250000",
+                            }
+                        ],
+                    }
+                ],
+            }
+        },
+        # Unlisted second quota grouped with positive m1 in the same limit: 0 clause
+        {
+            "error": {
+                "code": 429,
+                "message": (
+                    "Quota exceeded for metric m1 and m2, limit: 0; please retry in 2s"
+                ),
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaId": "InputTokensPerMinute",
+                                "quotaMetric": "m1",
+                                "quotaValue": "250000",
+                            }
+                        ],
+                    }
+                ],
+            }
+        },
+        {
+            "error": {
+                "code": 429,
+                "message": "Quota exceeded for m1 and m2, limit: 0; please retry in 2s",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaId": "InputTokensPerMinute",
+                                "quotaMetric": "m1",
+                                "quotaValue": "250000",
+                            }
+                        ],
+                    }
+                ],
+            }
+        },
         {
             "error": {
                 "code": 429,
@@ -2257,6 +2318,49 @@ def test_gemini_429_structured_per_minute_quota_overrides_incidental_daily_messa
                             {
                                 "quotaId": "InputTokensPerMinute",
                                 "quotaMetric": "custom:quota",
+                                "quotaValue": "250000",
+                            }
+                        ],
+                    }
+                ],
+            }
+        },
+        # Metadata key/value ("model: ...") after metric does not trigger unlisted quota
+        {
+            "error": {
+                "code": 429,
+                "message": (
+                    "Quota exceeded for metric: m1, model: gemini-3.5-flash-lite, "
+                    "limit: 0; please retry in 2s"
+                ),
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaId": "InputTokensPerMinute",
+                                "quotaMetric": "m1",
+                                "quotaValue": "250000",
+                            }
+                        ],
+                    }
+                ],
+            }
+        },
+        {
+            "error": {
+                "code": 429,
+                "message": (
+                    "Quota exceeded for free tier, metric: m1, and "
+                    "model: gemini-3.5-flash-lite, limit: 0; please retry in 2s"
+                ),
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaId": "InputTokensPerMinute",
+                                "quotaMetric": "m1",
                                 "quotaValue": "250000",
                             }
                         ],
@@ -4043,6 +4147,7 @@ def test_gemini_normalizes_rejected_mcp_attempts_and_preserves_wire_error() -> N
     [
         "Requests per day exceeded; please retry in 2s",
         "Daily quota exhausted; please retry in 2s",
+        "Daily quota has been exhausted; please retry in 2s",
         "Exceeded daily quota; please retry in 2s",
         "You reached your per-day token limit; please retry in 2s",
         "Daily free tier quota exceeded; please retry in 2s",
@@ -4118,6 +4223,10 @@ def test_gemini_429_explicit_daily_quota_stops_even_with_per_minute_detail(
         ),
         (
             "You haven't reached your daily limit; "
+            "per minute quota exceeded; please retry in 2s"
+        ),
+        (
+            "Daily quota has not been exhausted; "
             "per minute quota exceeded; please retry in 2s"
         ),
         (
@@ -4353,56 +4462,62 @@ def test_gemini_429_violation_description_distinguishes_incidental_daily_wording
 
     monkeypatch.setattr("tests.e2e.gemini_client.asyncio.sleep", fake_sleep)
 
-    requests = 0
+    for quota_id in ("InputTokensPerMinute", "GenericQuota"):
+        requests = 0
+        sleeps.clear()
 
-    def respond_incidental_desc(request: httpx.Request) -> httpx.Response:
-        nonlocal requests
-        requests += 1
-        if requests == 1:
-            return httpx.Response(
-                429,
-                json={
-                    "error": {
-                        "code": 429,
-                        "message": "Quota exceeded; please retry in 2s",
-                        "details": [
-                            {
-                                "@type": "type.googleapis.com/google.rpc.QuotaFailure",
-                                "violations": [
-                                    {
-                                        "quotaId": "InputTokensPerMinute",
-                                        "description": (
-                                            "Input tokens per minute exceeded; "
-                                            "see docs for per day limits"
-                                        ),
-                                        "quotaValue": "250000",
-                                    }
-                                ],
-                            },
-                            {
-                                "@type": "type.googleapis.com/google.rpc.RetryInfo",
-                                "retryDelay": "2s",
-                            },
-                        ],
-                    }
-                },
-                request=request,
+        def respond_incidental_desc(
+            request: httpx.Request, qid: str = quota_id
+        ) -> httpx.Response:
+            nonlocal requests
+            requests += 1
+            if requests == 1:
+                return httpx.Response(
+                    429,
+                    json={
+                        "error": {
+                            "code": 429,
+                            "message": "Quota exceeded; please retry in 2s",
+                            "details": [
+                                {
+                                    "@type": (
+                                        "type.googleapis.com/google.rpc.QuotaFailure"
+                                    ),
+                                    "violations": [
+                                        {
+                                            "quotaId": qid,
+                                            "description": (
+                                                "Input tokens per minute exceeded; "
+                                                "see docs for per day limits"
+                                            ),
+                                            "quotaValue": "250000",
+                                        }
+                                    ],
+                                },
+                                {
+                                    "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                                    "retryDelay": "2s",
+                                },
+                            ],
+                        }
+                    },
+                    request=request,
+                )
+            return _gemini_response([{"text": "recovered"}])
+
+        calls = asyncio.run(
+            run_gemini_model(
+                client,
+                "Check",
+                model="gemini-3.5-flash-lite",
+                api_key="test-key",
+                timeout_seconds=60,
+                transport=httpx.MockTransport(respond_incidental_desc),
             )
-        return _gemini_response([{"text": "recovered"}])
-
-    calls = asyncio.run(
-        run_gemini_model(
-            client,
-            "Check",
-            model="gemini-3.5-flash-lite",
-            api_key="test-key",
-            timeout_seconds=60,
-            transport=httpx.MockTransport(respond_incidental_desc),
         )
-    )
-    assert calls == []
-    assert requests == 2
-    assert sleeps == [pytest.approx(2.5)]
+        assert calls == []
+        assert requests == 2
+        assert sleeps == [pytest.approx(2.5)]
 
     for violation in (
         {
@@ -4637,3 +4752,204 @@ def test_discovery_extractors_skip_rejected_attempts_and_keep_boundary_checks() 
         ["short.yaml", "empty.yaml"],
     )
     assert dvol_obs == {"short.yaml": {"rows": 2}}
+
+
+def test_gemini_suppresses_httpx_and_httpcore_logs_and_restores_state(
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import logging
+
+    secret = "secret-http-meta-log-4321"
+    captured_direct: list[str] = []
+
+    class DirectCaptureHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            captured_direct.append(record.getMessage())
+
+    direct_handler = DirectCaptureHandler()
+    httpx_logger = logging.getLogger("httpx")
+    httpcore_logger = logging.getLogger("httpcore")
+    http11_logger = logging.getLogger("httpcore.http11")
+    non_http_logger = logging.getLogger("tradingdev.test_non_http")
+    saved_levels = {
+        logger: logger.level
+        for logger in (httpx_logger, httpcore_logger, http11_logger, non_http_logger)
+    }
+    saved_disabled = {
+        logger: logger.disabled
+        for logger in (httpx_logger, httpcore_logger, http11_logger, non_http_logger)
+    }
+    root_logger = logging.getLogger()
+    saved_root_filters = list(root_logger.filters)
+    http11_logger.addHandler(direct_handler)
+    try:
+        for logger in saved_levels:
+            logger.setLevel(logging.DEBUG)
+            logger.disabled = False
+
+        class LoggingTransport(httpx.AsyncBaseTransport):
+            def __init__(self, *, fail: bool) -> None:
+                self._fail = fail
+
+            async def handle_async_request(
+                self, request: httpx.Request
+            ) -> httpx.Response:
+                httpx_logger.info("HTTP Request: %s", secret)
+                httpcore_logger.debug("send_request_headers %s", secret)
+                http11_logger.debug("receive_response_headers %s", secret)
+                logging.getLogger("httpcore.lazy_test").debug("lazy %s", secret)
+                non_http_logger.info("non-http-visible")
+                if self._fail:
+                    raise httpx.ConnectError(f"boom {secret}", request=request)
+                return _gemini_response([{"text": "ok"}])
+
+            async def aclose(self) -> None:
+                http11_logger.debug("aclose %s", secret)
+
+        client, _ = _mock_client()
+        with caplog.at_level(logging.DEBUG):
+            calls = asyncio.run(
+                run_gemini_model(
+                    client,
+                    "Check",
+                    model="gemini-3.5-flash-lite",
+                    api_key=secret,
+                    timeout_seconds=5.0,
+                    transport=LoggingTransport(fail=False),
+                )
+            )
+            assert calls == []
+            assert "non-http-visible" in caplog.text
+            assert secret not in caplog.text
+            assert captured_direct == []
+            assert "model round 1: response received" in capsys.readouterr().out
+
+            with pytest.raises(httpx.RequestError):
+                asyncio.run(
+                    run_gemini_model(
+                        client,
+                        "Check",
+                        model="gemini-3.5-flash-lite",
+                        api_key=secret,
+                        timeout_seconds=5.0,
+                        transport=LoggingTransport(fail=True),
+                    )
+                )
+            assert secret not in caplog.text
+            assert captured_direct == []
+
+            for logger in saved_disabled:
+                assert logger.disabled is False
+            assert list(root_logger.filters) == saved_root_filters
+
+            # After exit, dependency logging works again as originally configured.
+            http11_logger.debug("post-run-record")
+            assert "post-run-record" in captured_direct
+            assert list(caplog.handler.filters) == []
+
+            # Concurrent calls keep suppression active until the last call finishes,
+            # preserve pre-disabled loggers, and suppress 429 response.aclose() logs.
+            pre_disabled = logging.getLogger("httpcore.pre_disabled")
+            pre_disabled.disabled = True
+            captured_direct.clear()
+            caplog.clear()
+            try:
+                await_results = asyncio.run(
+                    _run_concurrent_gemini(client, secret, http11_logger)
+                )
+                assert await_results == [[], []]
+                assert http11_logger.disabled is False
+                assert pre_disabled.disabled is True
+                assert captured_direct == []
+                assert secret not in caplog.text
+            finally:
+                pre_disabled.disabled = False
+
+            # 429 retry response.aclose() logs must also be suppressed.
+            captured_direct.clear()
+            caplog.clear()
+            retry_step = 0
+
+            class Closing429Stream(httpx.AsyncByteStream):
+                async def __aiter__(self) -> Any:
+                    yield b'{"error":{"code":429,"message":"Please retry in 0ms"}}'
+
+                async def aclose(self) -> None:
+                    http11_logger.debug("429-aclose %s", secret)
+
+            class Retry429Transport(httpx.AsyncBaseTransport):
+                async def handle_async_request(
+                    self, request: httpx.Request
+                ) -> httpx.Response:
+                    nonlocal retry_step
+                    retry_step += 1
+                    if retry_step == 1:
+                        return httpx.Response(
+                            429,
+                            headers={"content-type": "application/json"},
+                            stream=Closing429Stream(),
+                            request=request,
+                        )
+                    return _gemini_response([{"text": "ok"}])
+
+            asyncio.run(
+                run_gemini_model(
+                    client,
+                    "Check",
+                    model="gemini-3.5-flash-lite",
+                    api_key=secret,
+                    timeout_seconds=5.0,
+                    transport=Retry429Transport(),
+                )
+            )
+            assert retry_step == 2
+            assert captured_direct == []
+            assert secret not in caplog.text
+    finally:
+        http11_logger.removeHandler(direct_handler)
+        for logger, level in saved_levels.items():
+            logger.setLevel(level)
+        for logger, was_disabled in saved_disabled.items():
+            logger.disabled = was_disabled
+
+
+async def _run_concurrent_gemini(
+    client: MCPClient, secret: str, http11_logger: Any
+) -> list[list[ToolCall]]:
+    entered_both = asyncio.Event()
+    in_flight = 0
+
+    class ConcurrentLoggingTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            nonlocal in_flight
+            in_flight += 1
+            if in_flight == 2:
+                entered_both.set()
+            await entered_both.wait()
+            http11_logger.debug("concurrent %s", secret)
+            return _gemini_response([{"text": "ok"}])
+
+        async def aclose(self) -> None:
+            http11_logger.debug("concurrent-close %s", secret)
+
+    transport = ConcurrentLoggingTransport()
+    first, second = await asyncio.gather(
+        run_gemini_model(
+            client,
+            "One",
+            model="gemini-3.5-flash-lite",
+            api_key=secret,
+            timeout_seconds=5.0,
+            transport=transport,
+        ),
+        run_gemini_model(
+            client,
+            "Two",
+            model="gemini-3.5-flash-lite",
+            api_key=secret,
+            timeout_seconds=5.0,
+            transport=transport,
+        ),
+    )
+    return [first, second]

@@ -415,12 +415,14 @@ def test_codex_probe_only_reads_login_and_cleans_its_workspace(
         f"#!{sys.executable}\nimport json, os, sys\nfrom pathlib import Path\n"
         f"Path({str(record)!r}).write_text(json.dumps(\n"
         "    {'args': sys.argv[1:], 'cwd': str(Path.cwd()),\n"
-        "     'cache': os.environ['XDG_CACHE_HOME']}))\n"
+        "     'cache': os.environ['XDG_CACHE_HOME'],\n"
+        "     'has_gemini_key': 'GEMINI_API_KEY' in os.environ}))\n"
         "print('credential-like diagnostic must not be forwarded')\n"
         f"raise SystemExit({exit_code})\n"
     )
     binary.chmod(0o755)
     monkeypatch.setenv("TRADINGDEV_CODEX_BIN", str(binary))
+    monkeypatch.setenv("GEMINI_API_KEY", "secret-gemini-must-not-reach-codex-probe")
     if exit_code:
         with pytest.raises(
             environment.EnvironmentCheckError, match="not logged in"
@@ -431,6 +433,7 @@ def test_codex_probe_only_reads_login_and_cleans_its_workspace(
         assert environment.require_codex() == str(binary)
     observed = json.loads(record.read_text())
     assert observed["args"] == ["login", "status"]
+    assert observed["has_gemini_key"] is False
     assert not Path(observed["cwd"]).exists()
     assert not Path(observed["cache"]).exists()
 
