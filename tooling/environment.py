@@ -168,6 +168,12 @@ def gemini_service_url(base_url: str) -> str:
         _ = parsed.port
     except ValueError as error:
         raise EnvironmentCheckError(diagnostic) from error
+    import httpx
+
+    try:
+        httpx.URL(base_url)
+    except httpx.InvalidURL as error:
+        raise EnvironmentCheckError(diagnostic) from error
     loopback = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
     scheme_valid = parsed.scheme == "https" or (parsed.scheme == "http" and loopback)
     if (

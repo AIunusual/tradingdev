@@ -454,6 +454,26 @@ def test_gemini_4_named_levels_including_xhigh_reach_selected_tests(
     assert (tmp_path / "model_name.ran").read_text() == "'gemini-4-carbon'"
     assert (tmp_path / "reasoning_effort.ran").read_text() == "'high'"
 
+    pro31 = _run_selection(
+        tmp_path,
+        "--llm-provider=gemini",
+        "--llm-model=gemini-3.1-pro-preview",
+        "--llm-reasoning-effort=HIGH",
+    )
+    assert pro31.returncode == 0, pro31.stdout + pro31.stderr
+    assert (tmp_path / "model_name.ran").read_text() == "'gemini-3.1-pro-preview'"
+    assert (tmp_path / "reasoning_effort.ran").read_text() == "'high'"
+
+    flash31 = _run_selection(
+        tmp_path,
+        "--llm-provider=gemini",
+        "--llm-model=gemini-3.1-flash-lite",
+        "--llm-reasoning-effort=MINIMAL",
+    )
+    assert flash31.returncode == 0, flash31.stdout + flash31.stderr
+    assert (tmp_path / "model_name.ran").read_text() == "'gemini-3.1-flash-lite'"
+    assert (tmp_path / "reasoning_effort.ran").read_text() == "'minimal'"
+
 
 def test_gemini_information_only_allows_blank_model_env_but_rejects_blank_cli_model(
     tmp_path: Path,
@@ -520,6 +540,11 @@ def test_gemini_information_only_allows_blank_model_env_but_rejects_blank_cli_mo
             ["--llm-model=gemini-2.5-pro", "--llm-reasoning-effort=32769"],
             {},
             "Gemini 2.5 Pro",
+        ),
+        (
+            ["--llm-model=gemini-3.1-pro-preview", "--llm-reasoning-effort=minimal"],
+            {},
+            "low, medium, high",
         ),
         (
             ["--llm-model=gemini-3.8-flash", "--llm-reasoning-effort=minimal"],
@@ -622,6 +647,14 @@ def test_gemini_information_only_allows_blank_model_env_but_rejects_blank_cli_mo
             {},
             "--gemini-base-url",
         ),
+        (
+            [
+                "--llm-model=gemini-3.8-flash",
+                "--gemini-base-url=https://☃.example/v1beta",
+            ],
+            {},
+            "--gemini-base-url",
+        ),
     ],
 )
 def test_invalid_gemini_settings_fail_before_tests(
@@ -633,5 +666,32 @@ def test_invalid_gemini_settings_fail_before_tests(
     assert result.returncode == pytest.ExitCode.USAGE_ERROR
     assert diagnostic in result.stderr
     assert "unrecognized arguments" not in result.stderr
+    assert not (tmp_path / "offline.ran").exists()
+    assert not (tmp_path / "model.ran").exists()
+
+
+@pytest.mark.parametrize("source", ["arguments", "environment"])
+@pytest.mark.parametrize("flag", ["-l", "--showlocals", "-vl"])
+@pytest.mark.parametrize("mode_args", [[], ["--collect-only"]])
+def test_gemini_direct_pytest_rejects_showlocals_before_tests(
+    tmp_path: Path, source: str, flag: str, mode_args: list[str]
+) -> None:
+    options = [flag]
+    overrides: dict[str, str] = {}
+    if source == "environment":
+        overrides["PYTEST_ADDOPTS"] = flag
+        options = []
+    result = _run_selection(
+        tmp_path,
+        "--llm-provider=gemini",
+        "--llm-model=gemini-3.8-flash",
+        *mode_args,
+        *options,
+        overrides=overrides,
+    )
+    assert result.returncode == pytest.ExitCode.USAGE_ERROR, (
+        result.stdout + result.stderr
+    )
+    assert "showlocals" in result.stderr
     assert not (tmp_path / "offline.ran").exists()
     assert not (tmp_path / "model.ran").exists()

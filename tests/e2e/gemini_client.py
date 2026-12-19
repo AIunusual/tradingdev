@@ -35,6 +35,7 @@ from tests.llm_plugin import (
     GEMINI_4_CARBON_REASONING_EFFORTS,
     GEMINI_4_REASONING_EFFORTS,
     GEMINI_25_PRO_REASONING_EFFORTS,
+    GEMINI_31_PRO_REASONING_EFFORTS,
     GEMINI_38_FLASH_REASONING_EFFORTS,
     GEMINI_REASONING_EFFORTS,
     gemini_supports_temperature,
@@ -54,6 +55,7 @@ __all__ = [
     "GEMINI_4_CARBON_REASONING_EFFORTS",
     "GEMINI_4_REASONING_EFFORTS",
     "GEMINI_25_PRO_REASONING_EFFORTS",
+    "GEMINI_31_PRO_REASONING_EFFORTS",
     "GEMINI_38_FLASH_REASONING_EFFORTS",
     "GEMINI_API_BASE_URL",
     "GEMINI_REASONING_EFFORTS",
@@ -80,12 +82,14 @@ _MAX_RATE_LIMIT_RETRIES = 6
 _RATE_LIMIT_BASE_DELAY_SECONDS = 5.0
 _RATE_LIMIT_MAX_FALLBACK_SECONDS = 60.0
 _RATE_LIMIT_CUSHION_SECONDS = 0.5
+_CLIENT_CLEANUP_TIMEOUT_SECONDS = 5.0
 _RETRY_DELAY_RE = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*(ms|s)\s*$", re.IGNORECASE)
 _MESSAGE_RETRY_RE = re.compile(
     r"please retry in\s+([0-9]+(?:\.[0-9]+)?)\s*(ms|s)\b", re.IGNORECASE
 )
 _ZERO_LIMIT_RE = re.compile(r"\blimit:\s*0(?![.\d])", re.IGNORECASE)
 _LIMIT_ENTRY_RE = re.compile(r"\blimit:\s*([0-9]+(?:\.[0-9]+)?)", re.IGNORECASE)
+_QUOTA_TOKEN_RE = re.compile(r"[A-Za-z0-9_./-]+")
 _STRIPPED_SCHEMA_KEYS = frozenset(
     {"$defs", "$schema", "discriminator", "propertyNames"}
 )
@@ -425,25 +429,49 @@ def _parse_retry_after_header(value: str | None) -> float | None:
     return max(0.0, (parsed - datetime.now(UTC)).total_seconds())
 
 
-def _contains_quota_identifier(text: str, identifier: str) -> bool:
-    return (
-        re.search(
-            rf"(?<![A-Za-z0-9_./-]){re.escape(identifier)}(?![A-Za-z0-9_./-])",
-            text,
-        )
-        is not None
+def _compile_quota_matcher(
+    identifiers: set[str],
+) -> tuple[set[str], re.Pattern[str] | None]:
+    token_ids = {
+        ident for ident in identifiers if _QUOTA_TOKEN_RE.fullmatch(ident) is not None
+    }
+    other_ids = identifiers - token_ids
+    if not other_ids:
+        return token_ids, None
+    alternatives = "|".join(
+        re.escape(ident) for ident in sorted(other_ids, key=len, reverse=True)
+    )
+    pattern = re.compile(rf"(?<![A-Za-z0-9_./-])(?:{alternatives})(?![A-Za-z0-9_./-])")
+    return token_ids, pattern
+
+
+def _matches_quota_clause(
+    scope: str,
+    clause_tokens: set[str],
+    matcher: tuple[set[str], re.Pattern[str] | None],
+) -> bool:
+    token_ids, pattern = matcher
+    return not clause_tokens.isdisjoint(token_ids) or (
+        pattern is not None and pattern.search(scope) is not None
     )
 
 
-def _parse_quota_value(raw_value: object) -> float | None:
+def _parse_quota_value(raw_value: object) -> int | float | None:
     if isinstance(raw_value, bool):
         return None
-    if isinstance(raw_value, (int, float)):
-        number = float(raw_value)
-        return number if math.isfinite(number) else None
+    if isinstance(raw_value, int):
+        return raw_value
+    if isinstance(raw_value, float):
+        return raw_value if math.isfinite(raw_value) else None
     if isinstance(raw_value, str) and raw_value.strip():
+        stripped = raw_value.strip()
+        if re.fullmatch(r"[+-]?[0-9]+", stripped):
+            try:
+                return int(stripped)
+            except ValueError:
+                return None
         try:
-            number = float(raw_value.strip())
+            number = float(stripped)
         except ValueError:
             return None
         return number if math.isfinite(number) else None
@@ -522,6 +550,8 @@ def _is_non_retryable_quota(payload: dict[str, Any]) -> bool:
     if not isinstance(message, str):
         return False
     confirmed_positive_ids = positive_identifiers - non_positive_identifiers
+    positive_matcher = _compile_quota_matcher(confirmed_positive_ids)
+    non_positive_matcher = _compile_quota_matcher(non_positive_identifiers)
     prev_end = 0
     for match in _LIMIT_ENTRY_RE.finditer(message):
         entry_prefix = message[prev_end : match.start()]
@@ -529,12 +559,10 @@ def _is_non_retryable_quota(payload: dict[str, Any]) -> bool:
         if float(match.group(1)) != 0.0:
             continue
         scope = re.split(r"[\r\n;]+", entry_prefix)[-1].lower()
-        matched_positive = any(
-            _contains_quota_identifier(scope, ident) for ident in confirmed_positive_ids
-        )
-        matched_non_positive = any(
-            _contains_quota_identifier(scope, ident)
-            for ident in non_positive_identifiers
+        clause_tokens = set(_QUOTA_TOKEN_RE.findall(scope))
+        matched_positive = _matches_quota_clause(scope, clause_tokens, positive_matcher)
+        matched_non_positive = _matches_quota_clause(
+            scope, clause_tokens, non_positive_matcher
         )
         if not matched_positive or matched_non_positive:
             return True
@@ -628,328 +656,372 @@ async def run_gemini_model(
     request_sizes = RequestSizes()
     turn_number = 1
     turn_start = 0
+    cleanup_timed_out = False
     contents: list[dict[str, Any]] = [
         {"role": "user", "parts": [{"text": prompt}]},
     ]
     try:
         deadline = time.monotonic() + timeout_seconds
-        async with (
-            asyncio.timeout(timeout_seconds),
-            httpx.AsyncClient(
-                timeout=timeout_seconds, transport=transport, trust_env=trust_env
-            ) as http,
-        ):
-            _progress(f"{stage}: started")
-            allowed_filter = (
-                set(LIFECYCLE_TOOLS) if tool_names is None else set(tool_names)
-            )
-            declarations: list[dict[str, Any]] = [
-                {
-                    "name": tool.name,
-                    "description": tool.description or "",
-                    "parametersJsonSchema": gemini_json_schema(tool.input_schema),
-                }
-                for tool in (await client.session.list_tools()).tools
-                if tool.name in allowed_filter
-            ]
-            allowed = {item["name"] for item in declarations}
-            _progress(f"{stage}: {len(allowed)} tools available")
-            _progress(f"model={model_id} sampling seed={_MODEL_SAMPLING_SEED}")
-
-            generation_config: dict[str, Any] = {"seed": _MODEL_SAMPLING_SEED}
-            if checked_temperature is not None:
-                generation_config["temperature"] = checked_temperature
-            if thinking_config is not None:
-                generation_config["thinkingConfig"] = thinking_config
-
-            while True:
-                round_number += 1
-                stage = f"model round {round_number}"
-                if time.monotonic() >= deadline:
-                    raise TimeoutError("Gemini model scenario deadline exceeded")
-                request: dict[str, Any] = {
-                    "systemInstruction": {
-                        "parts": [{"text": client.instructions}],
-                    },
-                    "contents": contents,
-                    "generationConfig": generation_config,
-                }
-                if declarations:
-                    request["tools"] = [{"functionDeclarations": declarations}]
-                    request["toolConfig"] = {"functionCallingConfig": {"mode": "AUTO"}}
-                _progress(f"{stage}: request started after {len(calls)} MCP calls")
-                body_bytes = http.build_request(
-                    "POST",
-                    endpoint,
-                    json=request,
-                ).content
-                _progress(f"{stage}: {request_sizes.observe(body_bytes)}")
-                attempt = 0
-                while True:
-                    stage = f"model round {round_number}"
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise TimeoutError("Gemini model scenario deadline exceeded")
-                    attempt_request = _build_gemini_request(
-                        http,
-                        endpoint,
-                        resolved_key,
-                        body_bytes,
-                        timeout=remaining,
-                    )
-                    started = time.monotonic()
-                    response = await http.send(attempt_request)
-                    elapsed = time.monotonic() - started
-                    skip_note = ""
-                    if response.status_code == 429:
-                        next_attempt = attempt + 1
-                        delay = (
-                            _rate_limit_retry_delay(response, next_attempt)
-                            if attempt < _MAX_RATE_LIMIT_RETRIES
-                            else None
-                        )
-                        remaining = deadline - time.monotonic()
-                        if delay is not None and delay < remaining:
-                            await response.aclose()
-                            attempt = next_attempt
-                            _progress(
-                                f"model round {round_number}: HTTP 429 rate-limited; "
-                                f"waiting {delay:.1f}s before retry "
-                                f"{attempt}/{_MAX_RATE_LIMIT_RETRIES}"
-                            )
-                            stage = (
-                                f"model round {round_number} "
-                                f"(rate-limit backoff "
-                                f"{attempt}/{_MAX_RATE_LIMIT_RETRIES})"
-                            )
-                            await asyncio.sleep(delay)
-                            continue
-                        elif delay is not None:
-                            rem = max(0.0, remaining)
-                            skip_note = (
-                                f"; rate-limit retry skipped "
-                                f"(need {delay:.1f}s, {rem:.1f}s remaining)"
-                            )
-                    try:
-                        response.raise_for_status()
-                    except httpx.HTTPStatusError as exc:
-                        detail = _error_body_summary(response, resolved_key)
-                        raise httpx.HTTPStatusError(
-                            f"{_redact_secret(str(exc), resolved_key)}\n"
-                            f"{stage} failed after {elapsed:.2f}s{skip_note}; "
-                            f"response body: {detail}",
-                            request=exc.request,
-                            response=exc.response,
-                        ) from None
-                    break
-
-                payload = response.json()
-                if not isinstance(payload, dict):
-                    raise AssertionError(
-                        "Gemini response must be a JSON object, "
-                        f"got {type(payload).__name__}"
-                    )
-                candidates = payload.get("candidates")
-                if not isinstance(candidates, list) or not candidates:
-                    raise AssertionError(
-                        "Gemini response missing non-empty candidates list"
-                    )
-                candidate = candidates[0]
-                if not isinstance(candidate, dict):
-                    raise AssertionError(
-                        "Gemini candidate must be an object, "
-                        f"got {type(candidate).__name__}"
-                    )
-                finish_reason = candidate.get("finishReason")
-                content = candidate.get("content")
-                if not isinstance(content, dict):
-                    raise AssertionError(
-                        "Gemini candidate content must be an object, "
-                        f"got {type(content).__name__}"
-                    )
-                role = content.get("role")
-                if role != "model":
-                    raise AssertionError(
-                        "Gemini candidate role must be 'model', "
-                        f"got {_sanitize_diagnostic(role, resolved_key)}"
-                    )
-                raw_parts = content.get("parts")
-                parts = [] if raw_parts is None else raw_parts
-                if not isinstance(parts, list):
-                    raise AssertionError(
-                        "Gemini content parts must be a list, "
-                        f"got {type(parts).__name__}"
-                    )
-                if not all(isinstance(part, dict) for part in parts):
-                    raise AssertionError(
-                        "Gemini content parts must contain only JSON objects"
-                    )
-
-                requested = [
-                    part["functionCall"] for part in parts if "functionCall" in part
-                ]
-                reasoning_chars = sum(
-                    len(part["text"])
-                    for part in parts
-                    if part.get("thought") is True and isinstance(part.get("text"), str)
+        http = httpx.AsyncClient(
+            timeout=timeout_seconds, transport=transport, trust_env=trust_env
+        )
+        try:
+            async with asyncio.timeout(timeout_seconds):
+                _progress(f"{stage}: started")
+                allowed_filter = (
+                    set(LIFECYCLE_TOOLS) if tool_names is None else set(tool_names)
                 )
-                version_summary = _gemini_model_version_summary(
-                    model_id, payload, secret=resolved_key
-                )
-                _progress(
-                    f"{stage}: response received in {elapsed:.2f}s"
-                    f"{version_summary}"
-                    f"{_gemini_usage_summary(payload)} "
-                    f"reasoning_chars={reasoning_chars} tool_calls={len(requested)}"
-                )
-
-                if not requested:
-                    reason_diag = _sanitize_diagnostic(finish_reason, resolved_key)
-                    if finish_reason != "STOP":
-                        raise AssertionError(
-                            "Gemini text response stopped unexpectedly: "
-                            f"finishReason={reason_diag}"
-                        )
-                    visible_reply = _redact_secret(
-                        "".join(
-                            part["text"]
-                            for part in parts
-                            if part.get("thought") is not True
-                            and isinstance(part.get("text"), str)
-                        ),
-                        resolved_key,
-                    )
-                    _progress(
-                        f"{stage}: finished; "
-                        f"final text: {_short_text(visible_reply) or '(empty)'}"
-                    )
-                    contents.append(deepcopy(content))
-                    if user_reply is None:
-                        break
-                    from tests.e2e.conversation import ModelTurn
-
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError("Gemini model scenario deadline exceeded")
-                    reply = await user_reply(
-                        ModelTurn(turn_number, visible_reply, calls[turn_start:])
-                    )
-                    if reply is None:
-                        break
-                    if not reply.strip():
-                        raise AssertionError("Test user reply must not be empty")
-                    if turn_number >= max_turns:
-                        raise AssertionError(
-                            f"Model exceeded {max_turns} conversation turns"
-                        )
-                    contents.append({"role": "user", "parts": [{"text": reply}]})
-                    turn_number += 1
-                    turn_start = len(calls)
-                    continue
-
-                if finish_reason is not None and finish_reason != "STOP":
-                    diag = _sanitize_diagnostic(finish_reason, resolved_key)
-                    raise AssertionError(
-                        "Gemini tool-call response stopped unexpectedly: "
-                        f"finishReason={diag}"
-                    )
-                if len(calls) + len(requested) > max_tool_calls:
-                    raise AssertionError(
-                        f"Model exceeded {max_tool_calls} MCP tool calls"
-                    )
-                # Validate batch envelope invariants (allowlist, unique IDs, dict args)
-                # before dispatch; argument schema checks stay in StrictMCPServer so the
-                # model receives real MCP isError responses and can repair calls.
-                parsed: list[tuple[str | None, str, dict[str, Any]]] = []
-                seen_ids: set[str] = set()
-                for function_call in requested:
-                    if not isinstance(function_call, dict):
-                        raise AssertionError(
-                            "Gemini functionCall must be an object, "
-                            f"got {type(function_call).__name__}"
-                        )
-                    name = function_call.get("name")
-                    if not isinstance(name, str) or name not in allowed:
-                        raise AssertionError(
-                            "Disallowed or invalid Gemini tool call: "
-                            f"{_sanitize_diagnostic(name, resolved_key)}"
-                        )
-                    raw_id = function_call.get("id")
-                    call_id: str | None = None
-                    if raw_id is not None:
-                        if (
-                            not isinstance(raw_id, str)
-                            or not raw_id
-                            or raw_id in seen_ids
-                        ):
-                            raise AssertionError(
-                                "Invalid or duplicate Gemini tool call id: "
-                                f"{_sanitize_diagnostic(raw_id, resolved_key)}"
-                            )
-                        seen_ids.add(raw_id)
-                        call_id = raw_id
-                    raw_args = function_call.get("args")
-                    arguments = {} if raw_args is None else raw_args
-                    if not isinstance(arguments, dict):
-                        raise AssertionError(
-                            f"Gemini tool {name} arguments must be an object, "
-                            f"got {type(arguments).__name__}"
-                        )
-                    parsed.append((call_id, name, arguments))
-
-                contents.append(deepcopy(content))
-                response_parts: list[dict[str, Any]] = []
-                for call_id, name, arguments in parsed:
-                    stage = f"MCP tool {name} (model round {round_number})"
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError("Gemini model scenario deadline exceeded")
-                    _progress(f"{stage}: started")
-                    started = time.monotonic()
-                    result = await client.session.call_tool(name, arguments)
-                    wire_payload = result.model_dump(mode="json", by_alias=True)
-                    call = ToolCall(
-                        name,
-                        _redact_value(arguments, resolved_key),
-                        _redact_value(tool_payload(wire_payload), resolved_key),
-                    )
-                    calls.append(call)
-                    summary = _redact_secret(
-                        f"{_tool_summary(call)}; mcp_error={result.is_error}",
-                        resolved_key,
-                    )
-                    recent_results.append(summary)
-                    _progress(
-                        f"{stage}: finished in {time.monotonic() - started:.2f}s; "
-                        f"{summary}"
-                    )
-                    if on_tool_call is not None:
-                        on_tool_call(deepcopy(call))
-                    compacted = compact_tool_result(wire_payload)
-                    serialized = json.dumps(compacted, ensure_ascii=False)
-                    size = text_size(serialized)
-                    _progress(
-                        f"{stage}: result_chars={size['characters']} "
-                        f"result_utf8_bytes={size['utf8_bytes']}"
-                    )
-                    function_response: dict[str, Any] = {
-                        "name": name,
-                        "response": compacted,
+                declarations: list[dict[str, Any]] = [
+                    {
+                        "name": tool.name,
+                        "description": tool.description or "",
+                        "parametersJsonSchema": gemini_json_schema(tool.input_schema),
                     }
-                    if call_id is not None:
-                        function_response["id"] = call_id
-                    response_parts.append({"functionResponse": function_response})
+                    for tool in (await client.session.list_tools()).tools
+                    if tool.name in allowed_filter
+                ]
+                allowed = {item["name"] for item in declarations}
+                _progress(f"{stage}: {len(allowed)} tools available")
+                _progress(f"model={model_id} sampling seed={_MODEL_SAMPLING_SEED}")
 
-                contents.append({"role": "user", "parts": response_parts})
-                # Avoid a tight polling loop while a real backtest worker starts.
-                if parsed and all(name == "get_job_status" for _, name, _ in parsed):
-                    stage = "backtest polling pause"
-                    await asyncio.sleep(0.5)
+                generation_config: dict[str, Any] = {"seed": _MODEL_SAMPLING_SEED}
+                if checked_temperature is not None:
+                    generation_config["temperature"] = checked_temperature
+                if thinking_config is not None:
+                    generation_config["thinkingConfig"] = thinking_config
+
+                while True:
+                    round_number += 1
+                    stage = f"model round {round_number}"
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Gemini model scenario deadline exceeded")
+                    request: dict[str, Any] = {
+                        "systemInstruction": {
+                            "parts": [{"text": client.instructions}],
+                        },
+                        "contents": contents,
+                        "generationConfig": generation_config,
+                    }
+                    if declarations:
+                        request["tools"] = [{"functionDeclarations": declarations}]
+                        request["toolConfig"] = {
+                            "functionCallingConfig": {"mode": "AUTO"}
+                        }
+                    _progress(f"{stage}: request started after {len(calls)} MCP calls")
+                    body_bytes = http.build_request(
+                        "POST",
+                        endpoint,
+                        json=request,
+                    ).content
+                    _progress(f"{stage}: {request_sizes.observe(body_bytes)}")
+                    attempt = 0
+                    while True:
+                        stage = f"model round {round_number}"
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError(
+                                "Gemini model scenario deadline exceeded"
+                            )
+                        attempt_request = _build_gemini_request(
+                            http,
+                            endpoint,
+                            resolved_key,
+                            body_bytes,
+                            timeout=remaining,
+                        )
+                        started = time.monotonic()
+                        try:
+                            response = await http.send(attempt_request)
+                        except httpx.TimeoutException:
+                            raise
+                        except httpx.HTTPError as exc:
+                            elapsed = time.monotonic() - started
+                            raise httpx.RequestError(
+                                f"Gemini request failed ({type(exc).__name__}) during "
+                                f"{stage} after {elapsed:.2f}s; "
+                                "provider transport details omitted",
+                                request=attempt_request,
+                            ) from None
+                        elapsed = time.monotonic() - started
+                        skip_note = ""
+                        if response.status_code == 429:
+                            next_attempt = attempt + 1
+                            delay = (
+                                _rate_limit_retry_delay(response, next_attempt)
+                                if attempt < _MAX_RATE_LIMIT_RETRIES
+                                else None
+                            )
+                            remaining = deadline - time.monotonic()
+                            if delay is not None and delay < remaining:
+                                await response.aclose()
+                                attempt = next_attempt
+                                _progress(
+                                    f"model round {round_number}: "
+                                    f"HTTP 429 rate-limited; "
+                                    f"waiting {delay:.1f}s before retry "
+                                    f"{attempt}/{_MAX_RATE_LIMIT_RETRIES}"
+                                )
+                                stage = (
+                                    f"model round {round_number} "
+                                    f"(rate-limit backoff "
+                                    f"{attempt}/{_MAX_RATE_LIMIT_RETRIES})"
+                                )
+                                await asyncio.sleep(delay)
+                                continue
+                            elif delay is not None:
+                                rem = max(0.0, remaining)
+                                skip_note = (
+                                    f"; rate-limit retry skipped "
+                                    f"(need {delay:.1f}s, {rem:.1f}s remaining)"
+                                )
+                        try:
+                            response.raise_for_status()
+                        except httpx.HTTPStatusError as exc:
+                            detail = _error_body_summary(response, resolved_key)
+                            raise httpx.HTTPStatusError(
+                                f"{_redact_secret(str(exc), resolved_key)}\n"
+                                f"{stage} failed after {elapsed:.2f}s{skip_note}; "
+                                f"response body: {detail}",
+                                request=exc.request,
+                                response=exc.response,
+                            ) from None
+                        break
+
+                    payload = response.json()
+                    if not isinstance(payload, dict):
+                        raise AssertionError(
+                            "Gemini response must be a JSON object, "
+                            f"got {type(payload).__name__}"
+                        )
+                    candidates = payload.get("candidates")
+                    if not isinstance(candidates, list) or not candidates:
+                        raise AssertionError(
+                            "Gemini response missing non-empty candidates list"
+                        )
+                    candidate = candidates[0]
+                    if not isinstance(candidate, dict):
+                        raise AssertionError(
+                            "Gemini candidate must be an object, "
+                            f"got {type(candidate).__name__}"
+                        )
+                    finish_reason = candidate.get("finishReason")
+                    content = candidate.get("content")
+                    if not isinstance(content, dict):
+                        raise AssertionError(
+                            "Gemini candidate content must be an object, "
+                            f"got {type(content).__name__}"
+                        )
+                    role = content.get("role")
+                    if role != "model":
+                        raise AssertionError(
+                            "Gemini candidate role must be 'model', "
+                            f"got {_sanitize_diagnostic(role, resolved_key)}"
+                        )
+                    raw_parts = content.get("parts")
+                    parts = [] if raw_parts is None else raw_parts
+                    if not isinstance(parts, list):
+                        raise AssertionError(
+                            "Gemini content parts must be a list, "
+                            f"got {type(parts).__name__}"
+                        )
+                    if not all(isinstance(part, dict) for part in parts):
+                        raise AssertionError(
+                            "Gemini content parts must contain only JSON objects"
+                        )
+
+                    requested = [
+                        part["functionCall"] for part in parts if "functionCall" in part
+                    ]
+                    reasoning_chars = sum(
+                        len(part["text"])
+                        for part in parts
+                        if part.get("thought") is True
+                        and isinstance(part.get("text"), str)
+                    )
+                    version_summary = _gemini_model_version_summary(
+                        model_id, payload, secret=resolved_key
+                    )
+                    _progress(
+                        f"{stage}: response received in {elapsed:.2f}s"
+                        f"{version_summary}"
+                        f"{_gemini_usage_summary(payload)} "
+                        f"reasoning_chars={reasoning_chars} tool_calls={len(requested)}"
+                    )
+
+                    if not requested:
+                        reason_diag = _sanitize_diagnostic(finish_reason, resolved_key)
+                        if finish_reason != "STOP":
+                            raise AssertionError(
+                                "Gemini text response stopped unexpectedly: "
+                                f"finishReason={reason_diag}"
+                            )
+                        visible_reply = _redact_secret(
+                            "".join(
+                                part["text"]
+                                for part in parts
+                                if part.get("thought") is not True
+                                and isinstance(part.get("text"), str)
+                            ),
+                            resolved_key,
+                        )
+                        _progress(
+                            f"{stage}: finished; "
+                            f"final text: {_short_text(visible_reply) or '(empty)'}"
+                        )
+                        contents.append(deepcopy(content))
+                        if user_reply is None:
+                            break
+                        from tests.e2e.conversation import ModelTurn
+
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError(
+                                "Gemini model scenario deadline exceeded"
+                            )
+                        reply = await user_reply(
+                            ModelTurn(turn_number, visible_reply, calls[turn_start:])
+                        )
+                        if reply is None:
+                            break
+                        if not reply.strip():
+                            raise AssertionError("Test user reply must not be empty")
+                        if turn_number >= max_turns:
+                            raise AssertionError(
+                                f"Model exceeded {max_turns} conversation turns"
+                            )
+                        contents.append({"role": "user", "parts": [{"text": reply}]})
+                        turn_number += 1
+                        turn_start = len(calls)
+                        continue
+
+                    if finish_reason is not None and finish_reason != "STOP":
+                        diag = _sanitize_diagnostic(finish_reason, resolved_key)
+                        raise AssertionError(
+                            "Gemini tool-call response stopped unexpectedly: "
+                            f"finishReason={diag}"
+                        )
+                    if len(calls) + len(requested) > max_tool_calls:
+                        raise AssertionError(
+                            f"Model exceeded {max_tool_calls} MCP tool calls"
+                        )
+                    # Validate batch envelope invariants (allowlist, unique IDs,
+                    # object args) before dispatch; argument schema checks stay in
+                    # StrictMCPServer so the model receives real MCP isError responses
+                    # and can repair calls.
+                    parsed: list[tuple[str | None, str, dict[str, Any]]] = []
+                    seen_ids: set[str] = set()
+                    for function_call in requested:
+                        if not isinstance(function_call, dict):
+                            raise AssertionError(
+                                "Gemini functionCall must be an object, "
+                                f"got {type(function_call).__name__}"
+                            )
+                        name = function_call.get("name")
+                        if not isinstance(name, str) or name not in allowed:
+                            raise AssertionError(
+                                "Disallowed or invalid Gemini tool call: "
+                                f"{_sanitize_diagnostic(name, resolved_key)}"
+                            )
+                        raw_id = function_call.get("id")
+                        call_id: str | None = None
+                        if raw_id is not None:
+                            if (
+                                not isinstance(raw_id, str)
+                                or not raw_id
+                                or raw_id in seen_ids
+                            ):
+                                raise AssertionError(
+                                    "Invalid or duplicate Gemini tool call id: "
+                                    f"{_sanitize_diagnostic(raw_id, resolved_key)}"
+                                )
+                            seen_ids.add(raw_id)
+                            call_id = raw_id
+                        raw_args = function_call.get("args")
+                        arguments = {} if raw_args is None else raw_args
+                        if not isinstance(arguments, dict):
+                            raise AssertionError(
+                                f"Gemini tool {name} arguments must be an object, "
+                                f"got {type(arguments).__name__}"
+                            )
+                        parsed.append((call_id, name, arguments))
+
+                    contents.append(deepcopy(content))
+                    response_parts: list[dict[str, Any]] = []
+                    for call_id, name, arguments in parsed:
+                        stage = f"MCP tool {name} (model round {round_number})"
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError(
+                                "Gemini model scenario deadline exceeded"
+                            )
+                        _progress(f"{stage}: started")
+                        started = time.monotonic()
+                        result = await client.session.call_tool(name, arguments)
+                        wire_payload = result.model_dump(mode="json", by_alias=True)
+                        call = ToolCall(
+                            name,
+                            _redact_value(arguments, resolved_key),
+                            _redact_value(tool_payload(wire_payload), resolved_key),
+                        )
+                        calls.append(call)
+                        summary = _redact_secret(
+                            f"{_tool_summary(call)}; mcp_error={result.is_error}",
+                            resolved_key,
+                        )
+                        recent_results.append(summary)
+                        _progress(
+                            f"{stage}: finished in {time.monotonic() - started:.2f}s; "
+                            f"{summary}"
+                        )
+                        if on_tool_call is not None:
+                            on_tool_call(deepcopy(call))
+                        compacted = compact_tool_result(wire_payload)
+                        serialized = json.dumps(compacted, ensure_ascii=False)
+                        size = text_size(serialized)
+                        _progress(
+                            f"{stage}: result_chars={size['characters']} "
+                            f"result_utf8_bytes={size['utf8_bytes']}"
+                        )
+                        function_response: dict[str, Any] = {
+                            "name": name,
+                            "response": compacted,
+                        }
+                        if call_id is not None:
+                            function_response["id"] = call_id
+                        response_parts.append({"functionResponse": function_response})
+
+                    contents.append({"role": "user", "parts": response_parts})
+                    # Avoid a tight polling loop while a real backtest worker starts.
+                    if parsed and all(
+                        name == "get_job_status" for _, name, _ in parsed
+                    ):
+                        stage = "backtest polling pause"
+                        await asyncio.sleep(0.5)
+        finally:
+            try:
+                async with asyncio.timeout(_CLIENT_CLEANUP_TIMEOUT_SECONDS):
+                    await http.aclose()
+            except TimeoutError:
+                cleanup_timed_out = True
+                _progress("HTTP client cleanup timed out")
+        if cleanup_timed_out:
+            raise TimeoutError("Gemini HTTP client cleanup timed out")
         if time.monotonic() >= deadline:
             raise TimeoutError("Gemini model scenario deadline exceeded")
         return calls
     except (TimeoutError, httpx.TimeoutException) as exc:
         recent = " | ".join(recent_results[-3:]) or "none"
-        msg = (
-            f"Gemini model exceeded {timeout_seconds:g}s after {len(calls)} MCP calls; "
-            f"stage: {stage}; recent tool results: {recent}"
-        )
+        if cleanup_timed_out and str(exc) == "Gemini HTTP client cleanup timed out":
+            msg = (
+                "Gemini HTTP client cleanup timed out after "
+                f"{_CLIENT_CLEANUP_TIMEOUT_SECONDS:g}s and {len(calls)} MCP calls; "
+                f"stage: {stage}; recent tool results: {recent}"
+            )
+        else:
+            cleanup_note = (
+                "; HTTP client cleanup timed out" if cleanup_timed_out else ""
+            )
+            msg = (
+                f"Gemini model exceeded {timeout_seconds:g}s after {len(calls)} "
+                f"MCP calls; stage: {stage}; recent tool results: {recent}"
+                f"{cleanup_note}"
+            )
         raise AssertionError(msg) from exc

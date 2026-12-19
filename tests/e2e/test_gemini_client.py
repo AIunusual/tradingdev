@@ -413,6 +413,59 @@ def test_gemini_35_rejects_xhigh_before_first_request() -> None:
 @pytest.mark.parametrize(
     ("model", "effort"),
     [
+        ("gemini-3.1-pro-preview", "minimal"),
+        ("gemini-3.1-pro-preview", "none"),
+        ("gemini-3.1-pro-preview", "xhigh"),
+        ("gemini-3.1-pro-preview", "0"),
+        ("gemini-3.1-pro-preview", "2048"),
+        ("models/gemini-3.1-pro", "minimal"),
+    ],
+)
+def test_gemini_31_pro_rejects_minimal_and_unsupported_efforts(
+    model: str,
+    effort: str,
+) -> None:
+    with pytest.raises(ValueError, match="low, medium, high"):
+        gemini_thinking_config(model, effort)
+
+    client, _ = _mock_client()
+
+    def fail_if_called(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(
+            "No HTTP request must be sent for invalid Gemini 3.1 Pro effort"
+        )
+
+    with pytest.raises(ValueError, match="low, medium, high"):
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "Check strategies",
+                model=model,
+                api_key="fixture-key",
+                reasoning_effort=effort,
+                timeout_seconds=5,
+                transport=httpx.MockTransport(fail_if_called),
+            )
+        )
+
+
+def test_gemini_31_pro_and_flash_lite_supported_thinking_levels() -> None:
+    for level in ("low", "medium", "high"):
+        assert gemini_thinking_config("gemini-3.1-pro-preview", level) == {
+            "thinkingLevel": level.upper(),
+            "includeThoughts": True,
+        }
+    assert gemini_thinking_config("gemini-3.1-flash-lite", "minimal") == {
+        "thinkingLevel": "MINIMAL",
+        "includeThoughts": True,
+    }
+    with pytest.raises(ValueError, match="xhigh"):
+        gemini_thinking_config("gemini-3.1-flash-lite", "xhigh")
+
+
+@pytest.mark.parametrize(
+    ("model", "effort"),
+    [
         ("gemini-3.8-flash", "minimal"),
         ("gemini-3.8-flash", "none"),
         ("gemini-3.8-flash", "xhigh"),
@@ -2016,6 +2069,46 @@ def test_gemini_429_structured_per_minute_quota_overrides_incidental_daily_messa
                 ],
             }
         },
+        # Oversized negative integer must fail fast without float OverflowError
+        {
+            "error": {
+                "code": 429,
+                "message": "Quota exceeded; please retry in 2s",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaId": "InputTokensPerMinute",
+                                "quotaMetric": "m_huge_neg",
+                                "quotaValue": -(10**309),
+                            }
+                        ],
+                    }
+                ],
+            }
+        },
+        # Non-token identifier ("custom:quota") with unattributed limit: 0 clause
+        {
+            "error": {
+                "code": 429,
+                "message": (
+                    "Quota exceeded for other:quota, limit: 0; please retry in 2s"
+                ),
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaId": "InputTokensPerMinute",
+                                "quotaMetric": "custom:quota",
+                                "quotaValue": "250000",
+                            }
+                        ],
+                    }
+                ],
+            }
+        },
         # Description per day / zero limit in description
         {
             "error": {
@@ -2092,6 +2185,65 @@ def test_gemini_429_structured_per_minute_quota_overrides_incidental_daily_messa
                             {
                                 "quotaId": "InputTokensPerMinute",
                                 "quotaMetric": "m1",
+                                "quotaValue": "250000",
+                            }
+                        ],
+                    }
+                ],
+            }
+        },
+        # Oversized positive integer & string integer do not trigger float OverflowError
+        {
+            "error": {
+                "code": 429,
+                "message": "Quota exceeded; please retry in 2s",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaId": "InputTokensPerMinute",
+                                "quotaMetric": "m_huge",
+                                "quotaValue": 10**309,
+                            }
+                        ],
+                    }
+                ],
+            }
+        },
+        {
+            "error": {
+                "code": 429,
+                "message": "Quota exceeded; please retry in 2s",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaId": "InputTokensPerMinute",
+                                "quotaMetric": "m_huge_str",
+                                "quotaValue": "1" + "0" * 309,
+                            }
+                        ],
+                    }
+                ],
+            }
+        },
+        # Non-token identifier ("custom:quota") matches its own limit: 0 clause
+        {
+            "error": {
+                "code": 429,
+                "message": (
+                    "Quota exceeded for metric: custom:quota, limit: 0; "
+                    "please retry in 2s"
+                ),
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                        "violations": [
+                            {
+                                "quotaId": "InputTokensPerMinute",
+                                "quotaMetric": "custom:quota",
                                 "quotaValue": "250000",
                             }
                         ],
@@ -3073,8 +3225,12 @@ async def exercise():
                 ),
             )
         except AssertionError as exc:
-            assert expected_match in str(exc), str(exc)
-            assert client.session.call_tool.await_count == 0
+            if expected_match not in str(exc):
+                raise RuntimeError(
+                    f"unexpected AssertionError under -O: {exc}"
+                ) from None
+            if client.session.call_tool.await_count != 0:
+                raise RuntimeError("MCP call unexpectedly executed under -O")
         else:
             raise RuntimeError(f"expected AssertionError under -O for {expected_match}")
 
@@ -3094,9 +3250,11 @@ print("OK_UNDER_OPT")
 
 def test_gemini_bridge_hides_api_key_from_pytest_showlocals_output(
     tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from tests.e2e.gemini_client import _SecretKey
 
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k gemini_bridge_hides_api_key")
     secret = "secret-showlocals-key-987654"
     bad_secret = "bad key secret-invalid-showlocals-987"
     wrapped = _SecretKey(secret)
@@ -3140,6 +3298,10 @@ def test_fail() -> None:
     base_env = {
         **os.environ,
         "PYTHONPATH": str(Path(__file__).resolve().parents[2]),
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+        "PYTEST_ADDOPTS": "",
+        "PYTEST_PLUGINS": "",
+        "PYTHONDONTWRITEBYTECODE": "1",
     }
     result = subprocess.run(
         [
@@ -3214,6 +3376,38 @@ def test_gemini_edge_envelope_redaction_and_turn_limits(
             "gemini-3.5-flash-lite", {"modelVersion": "gemini-3.5-flash-lite"}
         )
         == " requested_model=gemini-3.5-flash-lite model_version=gemini-3.5-flash-lite"
+    )
+    # Complete _parse_quota_value coverage for bool, float, inf, and non-finite strings.
+    assert gemini_client._parse_quota_value(True) is None
+    assert gemini_client._parse_quota_value(12.5) == 12.5
+    assert gemini_client._parse_quota_value(float("inf")) is None
+    assert gemini_client._parse_quota_value("inf") is None
+    assert gemini_client._parse_quota_value("12.5") == 12.5
+    assert gemini_client._parse_quota_value(10**309) == 10**309
+    assert gemini_client._parse_quota_value(-(10**309)) == -(10**309)
+    # Integer strings beyond Python's int-to-str digit limit must return None.
+    assert gemini_client._parse_quota_value("1" + "0" * 4300) is None
+    assert (
+        gemini_client._is_non_retryable_quota(
+            {
+                "error": {
+                    "code": 429,
+                    "message": "Quota exceeded",
+                    "details": [
+                        {
+                            "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                            "violations": [
+                                {
+                                    "quotaId": "InputTokensPerMinute",
+                                    "quotaValue": "1" + "0" * 4300,
+                                }
+                            ],
+                        }
+                    ],
+                }
+            }
+        )
+        is False
     )
 
     no_desc_tool = Tool(name="get_job_status", description="", input_schema={})
@@ -3437,6 +3631,7 @@ def test_gemini_client_round_trips_against_real_http_mcp_server(
     assert calls[0].name == "list_strategies"
 
 
+@pytest.mark.integration
 def test_stdio_mcp_workspace_excludes_gemini_api_key_from_server_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3464,3 +3659,98 @@ def test_stdio_mcp_workspace_excludes_gemini_api_key_from_server_env(
     assert len(captured_envs) == 1
     assert "GEMINI_API_KEY" not in captured_envs[0]
     assert captured_envs[0].get("TRADINGDEV_WORKSPACE") == str(workspace.workspace)
+
+
+def test_gemini_sanitizes_send_time_transport_and_redirect_parse_errors() -> None:
+    client, _ = _mock_client()
+    secret = "secret-redirect-parse-999"
+
+    def bad_redirect(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            302,
+            headers={"Location": f"http://[::1:{secret}"},
+            request=request,
+        )
+
+    with pytest.raises(httpx.RequestError) as failure:
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "Check",
+                model="gemini-3.5-flash-lite",
+                api_key=secret,
+                timeout_seconds=5,
+                transport=httpx.MockTransport(bad_redirect),
+            )
+        )
+    assert failure.value.__cause__ is None
+    formatted = "".join(traceback.format_exception(failure.value))
+    assert "RemoteProtocolError" in formatted
+    assert "provider transport details omitted" in formatted
+    assert secret not in formatted
+
+    def timeout_transport(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    with pytest.raises(AssertionError, match="Gemini model exceeded"):
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "Check",
+                model="gemini-3.5-flash-lite",
+                api_key=secret,
+                timeout_seconds=5,
+                transport=httpx.MockTransport(timeout_transport),
+            )
+        )
+
+
+def test_gemini_bounds_stalled_transport_cleanup_after_timeout_and_success(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr("tests.e2e.gemini_client._CLIENT_CLEANUP_TIMEOUT_SECONDS", 0.05)
+
+    class HangingTransport(httpx.AsyncBaseTransport):
+        def __init__(self, *, mode: str) -> None:
+            self._mode = mode
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if self._mode == "hang_request":
+                await asyncio.sleep(60)
+            if self._mode == "http_error":
+                return httpx.Response(500, text="server error", request=request)
+            return _gemini_response([{"text": "finished"}])
+
+        async def aclose(self) -> None:
+            await asyncio.sleep(60)
+
+    client, _ = _mock_client()
+    for mode, expected_match in (
+        ("hang_request", "Gemini model exceeded.*cleanup timed out"),
+        ("success", "Gemini HTTP client cleanup timed out"),
+    ):
+        with pytest.raises(AssertionError, match=expected_match):
+            asyncio.run(
+                run_gemini_model(
+                    client,
+                    "Check",
+                    model="gemini-3.5-flash-lite",
+                    api_key="fixture-key",
+                    timeout_seconds=0.05 if mode == "hang_request" else 5.0,
+                    transport=HangingTransport(mode=mode),
+                )
+            )
+    capsys.readouterr()
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "Check",
+                model="gemini-3.5-flash-lite",
+                api_key="fixture-key",
+                timeout_seconds=5.0,
+                transport=HangingTransport(mode="http_error"),
+            )
+        )
+    assert "HTTP client cleanup timed out" in capsys.readouterr().out
