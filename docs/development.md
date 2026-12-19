@@ -583,7 +583,7 @@ GEMINI_API_KEY=... ./scripts/check-llm-gemini.sh --llm-model gemini-3.5-flash-li
 Codex 需要已登入的 CLI 與所選模型存取權；Local 需要已啟動且支援工具呼叫的本機
 服務，預設 `http://localhost:11434/v1`，以 `--llm-base-url` 指定其他 loopback 位址；
 Gemini 需要環境變數 `GEMINI_API_KEY` 與明確指定的 `--llm-model`（或 `TRADINGDEV_GEMINI_MODEL`），
-預設連線至 `https://generativelanguage.googleapis.com/v1beta`（可用 `--gemini-base-url` 覆寫為其他 HTTPS 端點或本機 loopback 測試端點）。
+預設連線至 `https://generativelanguage.googleapis.com/v1beta`（可用 `--gemini-base-url` 覆寫為其他 HTTPS 端點或本機 loopback 測試端點；本機 loopback `http://` 端點不傳送 `GEMINI_API_KEY`，傳送金鑰時須使用 HTTPS）。
 Google AI Pro 等帳號登入訂閱不提供此金鑰，須另於 Google AI Studio 建立；可用模型名稱依金鑰帳戶而定。
 回應 HTTP 429 時，若是每分鐘限流，依伺服器提示在同一情境期限內等待後重送同一回合，
 不重播已完成的 MCP 呼叫；每日或零配額、剩餘期限不足或重試次數用盡時直接失敗。
@@ -596,7 +596,7 @@ Gemini 測試會將提示詞與 MCP 工具回覆（含測試工作區的短效�
 維持循序執行及即時進度輸出；拒絕透過命令列或 `PYTEST_ADDOPTS` 啟用 xdist 平行或監看重跑，
 避免 worker 略過主程序的環境確認。離線套件的平行設定不套用到此入口。
 在選出實際要執行的情境後、建立測試工作區前共用環境確認：檢查策略容器前置條件，
-再確認 Codex CLI 登入狀態、Local 服務連線，或 Gemini API 金鑰與端點格式。help、列出情境／fixtures、
+再確認 Codex CLI 登入狀態、Local 服務連線，或 Gemini API 金鑰（HTTPS 時）與端點格式。help、列出情境／fixtures、
 `--setup-plan` 等純資訊模式與沒有選到情境時不檢查服務；`--setup-only` 會執行
 fixtures，仍須確認環境。Local 與 Gemini 前置確認不呼叫模型；它們不證明 API、
 所選模型、工具呼叫或上下文容量可用，這些能力仍由真實情境驗證。
@@ -643,7 +643,8 @@ Codex 產品流程的預設參考配置為 `gpt-6.1-sol` 與 `high`。解析順�
 回覆與報告評語；機械斷言通過不等於語意正確。使用者實際驗收的成果保存遵守
 [AGENTS.md](../AGENTS.md#測試與清理)。
 
-`--llm-timeout` 是每個情境的期限。長流程需要足夠上下文；已驗證的本地 Qwen 配置
+`--llm-timeout` 是每個情境的模型與工具執行期限；Gemini 另保留最多 5 秒的 HTTP client cleanup 緩衝，
+清理逾時仍會讓該情境失敗。長流程需要足夠上下文；已驗證的本地 Qwen 配置
 為 64K，但不代表所有模型的最低需求。容量不足須調整服務配置後重跑完整情境。
 Local 與 Gemini 可用 `--llm-temperature`、`--llm-reasoning-effort` 覆寫支援的採樣與思考設定；
 未指定時使用服務預設，不讀取 Codex 測試的專用環境變數（Gemini 另可用
@@ -651,7 +652,7 @@ Local 與 Gemini 可用 `--llm-temperature`、`--llm-reasoning-effort` 覆寫支
 [tests/llm_plugin.py](../tests/llm_plugin.py) 的 `GEMINI_REASONING_EFFORTS`／`validate_gemini_model_reasoning_effort`／`validate_gemini_temperature`
 與 [tests/e2e/gemini_client.py](../tests/e2e/gemini_client.py) 的 `gemini_thinking_config` 定義，
 依模型世代拒絕不支援的覆寫設定，並於回應紀錄請求與實際服務的 `modelVersion` 是否一致）。
-`--llm-temperature` 不適用於 Codex（以及忽略自訂溫度的 Gemini 3.6+／4+）。模型版本與設定不同，驗證結果不能直接互相替代。
+`--llm-temperature` 不適用於 Codex（以及忽略自訂溫度的 Gemini 3.5 Flash-Lite／3.6+／4+／Helium）。模型版本與設定不同，驗證結果不能直接互相替代。
 
 ### 量測模型上下文
 

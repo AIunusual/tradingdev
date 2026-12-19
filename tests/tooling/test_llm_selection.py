@@ -554,7 +554,8 @@ def test_gemini_information_only_allows_blank_model_env_but_rejects_blank_cli_mo
         (
             ["--llm-model=gemini-3.5-flash-lite", "--llm-reasoning-effort=xhigh"],
             {},
-            "xhigh is supported only on gemini-4-neon and gemini-4-hydrogen",
+            "xhigh is supported only on gemini-4-neon, gemini-4-hydrogen, "
+            "and gemini-helium",
         ),
         (
             [],
@@ -585,6 +586,21 @@ def test_gemini_information_only_allows_blank_model_env_but_rejects_blank_cli_mo
             ["--llm-model=gemini-2.5-pro", "--llm-reasoning-effort=-2"],
             {},
             "--llm-reasoning-effort",
+        ),
+        (
+            ["--llm-model=gemini-3.5-flash-lite", "--llm-temperature=0.4"],
+            {},
+            "ignores custom temperature",
+        ),
+        (
+            ["--llm-model=gemini-helium", "--llm-temperature=0.4"],
+            {},
+            "ignores custom temperature",
+        ),
+        (
+            ["--llm-model=gemini-helium", "--llm-reasoning-effort=none"],
+            {},
+            "Gemini Helium",
         ),
         (
             ["--llm-model=gemini-3.6-flash", "--llm-temperature=0.4"],
@@ -695,3 +711,81 @@ def test_gemini_direct_pytest_rejects_showlocals_before_tests(
     assert "showlocals" in result.stderr
     assert not (tmp_path / "offline.ran").exists()
     assert not (tmp_path / "model.ran").exists()
+
+
+@pytest.mark.parametrize("effort", ["minimal", "xhigh"])
+def test_gemini_helium_accepts_minimal_and_xhigh_reasoning_efforts(
+    tmp_path: Path, effort: str
+) -> None:
+    result = _run_selection(
+        tmp_path,
+        "--llm-provider=gemini",
+        "--llm-model=gemini-helium",
+        f"--llm-reasoning-effort={effort}",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "reasoning_effort.ran").read_text(encoding="utf-8") == repr(
+        effort
+    )
+
+
+@pytest.mark.parametrize("source", ["arguments", "environment"])
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["-n", "2"],
+        ["-n", "auto"],
+        ["--tx", "popen"],
+        ["-f"],
+        ["--looponfail"],
+    ],
+)
+@pytest.mark.parametrize("mode_args", [[], ["--collect-only"]])
+def test_gemini_direct_pytest_rejects_parallel_and_looponfail_before_tests(
+    tmp_path: Path, source: str, flags: list[str], mode_args: list[str]
+) -> None:
+    options = flags
+    overrides: dict[str, str] = {}
+    if source == "environment":
+        overrides["PYTEST_ADDOPTS"] = " ".join(flags)
+        options = []
+    result = _run_selection(
+        tmp_path,
+        "-p",
+        "xdist.plugin",
+        "-p",
+        "xdist.looponfail",
+        "--llm-provider=gemini",
+        "--llm-model=gemini-3.8-flash",
+        *mode_args,
+        *options,
+        overrides=overrides,
+    )
+    assert result.returncode == pytest.ExitCode.USAGE_ERROR, (
+        result.stdout + result.stderr
+    )
+    assert "serial execution" in result.stderr
+    assert not (tmp_path / "offline.ran").exists()
+    assert not (tmp_path / "model.ran").exists()
+
+
+@pytest.mark.parametrize("source", ["arguments", "environment"])
+def test_gemini_direct_pytest_allows_n_zero(tmp_path: Path, source: str) -> None:
+    options = ["-n", "0"]
+    overrides: dict[str, str] = {}
+    if source == "environment":
+        overrides["PYTEST_ADDOPTS"] = "-n 0"
+        options = []
+    result = _run_selection(
+        tmp_path,
+        "-p",
+        "xdist.plugin",
+        "-p",
+        "xdist.looponfail",
+        "--llm-provider=gemini",
+        "--llm-model=gemini-3.8-flash",
+        *options,
+        overrides=overrides,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "2 passed" in result.stdout

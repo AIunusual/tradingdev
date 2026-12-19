@@ -385,7 +385,9 @@ def test_gemini_25_pro_rejects_disabled_or_out_of_range_thinking_budgets(
 
 def test_gemini_35_rejects_xhigh_before_first_request() -> None:
     model = "gemini-3.5-flash-lite"
-    expected_msg = "xhigh is supported only on gemini-4-neon and gemini-4-hydrogen"
+    expected_msg = (
+        "xhigh is supported only on gemini-4-neon, gemini-4-hydrogen, and gemini-helium"
+    )
     with pytest.raises(ValueError, match=expected_msg):
         gemini_thinking_config(model, "xhigh")
 
@@ -509,10 +511,12 @@ def test_gemini_temperature_rejects_3_6_plus_and_allows_omitted_or_earlier() -> 
         raise AssertionError("No HTTP request must be sent for ignored temperature")
 
     for model, temp in (
+        ("gemini-3.5-flash-lite", 0.4),
         ("gemini-3.6-flash", 0.4),
         ("gemini-3.8-flash", 0.0),
         ("gemini-4-neon", 0.2),
         ("models/gemini-4-carbon", 1.0),
+        ("gemini-helium", 0.3),
     ):
         with pytest.raises(ValueError, match="ignores custom temperature"):
             asyncio.run(
@@ -534,9 +538,10 @@ def test_gemini_temperature_rejects_3_6_plus_and_allows_omitted_or_earlier() -> 
         return _gemini_response([{"text": "ok"}])
 
     allowed_cases: tuple[tuple[str, float | None, dict[str, Any]], ...] = (
+        ("gemini-3.5-flash-lite", None, {"seed": 42}),
         ("gemini-3.8-flash", None, {"seed": 42}),
         ("gemini-4-neon", None, {"seed": 42}),
-        ("gemini-3.5-flash-lite", 0.4, {"seed": 42, "temperature": 0.4}),
+        ("gemini-helium", None, {"seed": 42}),
         ("gemini-3-flash", 0.4, {"seed": 42, "temperature": 0.4}),
         ("gemini-2.5-flash", 0.4, {"seed": 42, "temperature": 0.4}),
     )
@@ -1303,7 +1308,7 @@ def test_gemini_client_receives_real_mcp_schema_errors_and_repairs_calls(
                     "llm_model": "gemini-3.5-flash-lite",
                     "llm_timeout": 30.0,
                     "llm_reasoning_effort": "low",
-                    "llm_temperature": 0.0,
+                    "llm_temperature": None,
                     "gemini_base_url": "https://generativelanguage.googleapis.com/v1beta",
                 }[name]
             )
@@ -2477,6 +2482,7 @@ def test_gemini_disables_env_proxies_for_loopback_http_and_keeps_https_proxy_sup
 
     monkeypatch.setattr("tests.e2e.gemini_client.httpx.AsyncClient", spy_client)
 
+    monkeypatch.setenv("GEMINI_API_KEY", "live-secret-must-not-be-sent")
     cases = [
         ("https://generativelanguage.googleapis.com/v1beta", True),
         ("HTTPS://generativelanguage.googleapis.com/v1beta", True),
@@ -2485,14 +2491,14 @@ def test_gemini_disables_env_proxies_for_loopback_http_and_keeps_https_proxy_sup
         ("http://localhost:8080/v1beta", False),
         ("http://[::1]:8080/v1beta", False),
     ]
-    for current_url, _ in cases:
+    for current_url, is_https in cases:
         asyncio.run(
             run_gemini_model(
                 client,
                 "check",
                 model="gemini-3.5-flash-lite",
                 base_url=current_url,
-                api_key="test-key",
+                api_key="test-key" if is_https else None,
                 timeout_seconds=5,
                 transport=httpx.MockTransport(
                     lambda _req: _gemini_response([{"text": "ok"}])
@@ -2500,6 +2506,21 @@ def test_gemini_disables_env_proxies_for_loopback_http_and_keeps_https_proxy_sup
             )
         )
     assert observed_trust_env == cases
+
+    with pytest.raises(AssertionError, match="plaintext loopback HTTP"):
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "check",
+                model="gemini-3.5-flash-lite",
+                base_url="http://127.0.0.1:8080/v1beta",
+                api_key="explicit-key",
+                timeout_seconds=5,
+                transport=httpx.MockTransport(
+                    lambda _req: _gemini_response([{"text": "should-not-send"}])
+                ),
+            )
+        )
 
     # End-to-end check with no custom transport and a dead HTTP_PROXY:
     # loopback HTTP must connect directly and never route x-goog-api-key via proxy.
@@ -2555,12 +2576,13 @@ def test_gemini_disables_env_proxies_for_loopback_http_and_keeps_https_proxy_sup
                 "check",
                 model="gemini-3.5-flash-lite",
                 base_url=f"http://127.0.0.1:{port}/v1beta",
-                api_key="loopback-secret-key",
+                api_key=None,
                 timeout_seconds=5,
             )
         assert calls == []
         assert len(received_headers) == 1
-        assert "x-goog-api-key: loopback-secret-key" in received_headers[0].lower()
+        assert "x-goog-api-key" not in received_headers[0].lower()
+        assert "live-secret-must-not-be-sent" not in received_headers[0]
 
     asyncio.run(exercise_loopback())
 
@@ -2874,7 +2896,7 @@ def test_gemini_enforces_deadline_on_transport_close_and_between_batched_tool_ca
             now += 15.0
 
     client, _ = _mock_client()
-    with pytest.raises(AssertionError, match="Gemini model exceeded"):
+    with pytest.raises(AssertionError, match="Gemini HTTP client cleanup timed out"):
         asyncio.run(
             run_gemini_model(
                 client,
@@ -3246,7 +3268,7 @@ asyncio.run(exercise())
 print("OK_UNDER_OPT")
 """
     opt_run = subprocess.run(
-        [sys.executable, "-O", "-c", script],
+        [sys.executable, "-B", "-O", "-c", script],
         capture_output=True,
         text=True,
         timeout=20,
@@ -3618,7 +3640,7 @@ def test_gemini_client_round_trips_against_real_http_mcp_server(
                 "llm_model": "gemini-3.5-flash-lite",
                 "llm_timeout": 30.0,
                 "llm_reasoning_effort": "low",
-                "llm_temperature": 0.0,
+                "llm_temperature": None,
                 "gemini_base_url": "https://generativelanguage.googleapis.com/v1beta",
             }[name]
         )
@@ -3703,9 +3725,9 @@ def test_gemini_sanitizes_send_time_transport_and_redirect_parse_errors() -> Non
     assert secret not in formatted
 
     def timeout_transport(request: httpx.Request) -> httpx.Response:
-        raise httpx.ReadTimeout("timed out", request=request)
+        raise httpx.ReadTimeout(f"timed out for {secret}", request=request)
 
-    with pytest.raises(AssertionError, match="Gemini model exceeded"):
+    with pytest.raises(AssertionError, match="Gemini model exceeded") as timeout_err:
         asyncio.run(
             run_gemini_model(
                 client,
@@ -3716,6 +3738,11 @@ def test_gemini_sanitizes_send_time_transport_and_redirect_parse_errors() -> Non
                 transport=httpx.MockTransport(timeout_transport),
             )
         )
+    assert timeout_err.value.__cause__ is None
+    timeout_tb = "".join(traceback.format_exception(timeout_err.value))
+    assert secret not in timeout_tb
+    assert "stage: model round 1" in str(timeout_err.value)
+    assert "recent tool results: none" in str(timeout_err.value)
 
 
 def test_gemini_bounds_stalled_transport_cleanup_after_timeout_and_success(
@@ -4287,6 +4314,326 @@ def test_gemini_25_prefix_boundary_does_not_match_gemini_250() -> None:
     }
     with pytest.raises(
         ValueError,
-        match="xhigh is supported only on gemini-4-neon and gemini-4-hydrogen",
+        match=(
+            "xhigh is supported only on gemini-4-neon, gemini-4-hydrogen, "
+            "and gemini-helium"
+        ),
     ):
         gemini_thinking_config("gemini-2.50-flash", "xhigh")
+
+
+@pytest.mark.parametrize("model", ["gemini-helium", "gemini-4-helium"])
+@pytest.mark.parametrize("effort", ["minimal", "low", "medium", "high", "xhigh"])
+def test_gemini_helium_accepts_minimal_through_xhigh_thinking_levels(
+    model: str, effort: str
+) -> None:
+    assert gemini_thinking_config(model, effort) == {
+        "thinkingLevel": effort.upper(),
+        "includeThoughts": True,
+    }
+
+
+@pytest.mark.parametrize("model", ["gemini-helium", "gemini-4-helium"])
+@pytest.mark.parametrize("effort", ["none", "2048"])
+def test_gemini_helium_rejects_none_and_numeric_budgets(
+    model: str, effort: str
+) -> None:
+    with pytest.raises(ValueError, match="minimal, low, medium, high, xhigh"):
+        gemini_thinking_config(model, effort)
+
+
+def test_gemini_429_violation_description_distinguishes_incidental_daily_wording(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _ = _mock_client()
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr("tests.e2e.gemini_client.asyncio.sleep", fake_sleep)
+
+    requests = 0
+
+    def respond_incidental_desc(request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        requests += 1
+        if requests == 1:
+            return httpx.Response(
+                429,
+                json={
+                    "error": {
+                        "code": 429,
+                        "message": "Quota exceeded; please retry in 2s",
+                        "details": [
+                            {
+                                "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                                "violations": [
+                                    {
+                                        "quotaId": "InputTokensPerMinute",
+                                        "description": (
+                                            "Input tokens per minute exceeded; "
+                                            "see docs for per day limits"
+                                        ),
+                                        "quotaValue": "250000",
+                                    }
+                                ],
+                            },
+                            {
+                                "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                                "retryDelay": "2s",
+                            },
+                        ],
+                    }
+                },
+                request=request,
+            )
+        return _gemini_response([{"text": "recovered"}])
+
+    calls = asyncio.run(
+        run_gemini_model(
+            client,
+            "Check",
+            model="gemini-3.5-flash-lite",
+            api_key="test-key",
+            timeout_seconds=60,
+            transport=httpx.MockTransport(respond_incidental_desc),
+        )
+    )
+    assert calls == []
+    assert requests == 2
+    assert sleeps == [pytest.approx(2.5)]
+
+    for violation in (
+        {
+            "quotaId": "InputTokensPerMinute",
+            "description": "Requests per day exceeded",
+            "quotaValue": "250000",
+        },
+        {
+            "quotaId": "GenericQuota",
+            "description": "Quota: 20 requests per day",
+            "quotaValue": "20",
+        },
+        {
+            "quotaId": "GenericQuota",
+            "description": (
+                "Quota: 20 requests per day (separate from per minute limit)"
+            ),
+            "quotaValue": "20",
+        },
+    ):
+        sleeps.clear()
+        term_requests = 0
+
+        def respond_terminal(
+            request: httpx.Request, item: dict[str, str] = violation
+        ) -> httpx.Response:
+            nonlocal term_requests
+            term_requests += 1
+            return httpx.Response(
+                429,
+                json={
+                    "error": {
+                        "code": 429,
+                        "message": "Quota exceeded; please retry in 2s",
+                        "details": [
+                            {
+                                "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                                "violations": [item],
+                            },
+                            {
+                                "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                                "retryDelay": "2s",
+                            },
+                        ],
+                    }
+                },
+                request=request,
+            )
+
+        with pytest.raises(httpx.HTTPStatusError):
+            asyncio.run(
+                run_gemini_model(
+                    client,
+                    "Check",
+                    model="gemini-3.5-flash-lite",
+                    api_key="test-key",
+                    timeout_seconds=60,
+                    transport=httpx.MockTransport(respond_terminal),
+                )
+            )
+        assert term_requests == 1
+        assert sleeps == []
+
+
+def test_gemini_detects_non_yielding_cleanup_overrun_before_returning_success(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    now = 100.0
+    monkeypatch.setattr("tests.e2e.gemini_client.time.monotonic", lambda: now)
+
+    class SlowNonYieldingCloseTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            return _gemini_response([{"text": "ok"}])
+
+        async def aclose(self) -> None:
+            nonlocal now
+            now += 6.0
+
+    client, _ = _mock_client()
+    capsys.readouterr()
+    with pytest.raises(AssertionError, match="Gemini HTTP client cleanup timed out"):
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "Check",
+                model="gemini-3.5-flash-lite",
+                api_key="fixture-key",
+                timeout_seconds=60.0,
+                transport=SlowNonYieldingCloseTransport(),
+            )
+        )
+    assert "HTTP client cleanup timed out" in capsys.readouterr().out
+
+    # Cleanup finishing within its 5s grace period after model/tools finished on time
+    # must succeed even when total elapsed time crosses the scenario deadline.
+    now = 200.0
+
+    class GracePeriodCloseTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            nonlocal now
+            now += 9.0
+            return _gemini_response([{"text": "ok"}])
+
+        async def aclose(self) -> None:
+            nonlocal now
+            now += 2.0
+
+    calls = asyncio.run(
+        run_gemini_model(
+            client,
+            "Check",
+            model="gemini-3.5-flash-lite",
+            api_key="fixture-key",
+            timeout_seconds=10.0,
+            transport=GracePeriodCloseTransport(),
+        )
+    )
+    assert calls == []
+
+
+def test_discovery_extractors_skip_rejected_attempts_and_keep_boundary_checks() -> None:
+    from tests.e2e.test_llm_discovery import (
+        _extract_dvol_observations,
+        _extract_historical_job_records,
+        _extract_market_cache_observations,
+    )
+
+    records = _extract_historical_job_records(
+        [
+            ToolCall(
+                "get_job_status",
+                {},
+                {"success": False, "error": "missing job_id"},
+            ),
+            ToolCall(
+                "list_jobs",
+                {"bad_arg": 1},
+                {
+                    "success": False,
+                    "error": "unknown arg",
+                    "items": [{"job_id": "rejected-job"}],
+                },
+            ),
+            ToolCall(
+                "get_job_status",
+                {},
+                {"status": "done"},
+            ),
+            ToolCall(
+                "get_job_status",
+                {"job_id": "j1"},
+                {"job_id": "j1", "elapsed_seconds": 10.0},
+            ),
+            ToolCall(
+                "list_jobs",
+                {},
+                {"items": [{"job_id": "j2", "elapsed_seconds": None}]},
+            ),
+        ]
+    )
+    assert set(records) == {"j1", "j2"}
+    with pytest.raises(AssertionError, match="History request must not execute work"):
+        _extract_historical_job_records(
+            [ToolCall("save_strategy", {}, {"success": False, "error": "rejected"})]
+        )
+
+    market_obs = _extract_market_cache_observations(
+        [
+            ToolCall(
+                "inspect_dataset",
+                {"bad_arg": 1},
+                {
+                    "success": False,
+                    "error": "unknown arg",
+                    "market": {"source": "wrong"},
+                },
+            ),
+            ToolCall("list_jobs", {}, {"items": []}),
+            ToolCall("inspect_dataset", {}, {"market": None}),
+            ToolCall(
+                "inspect_dataset",
+                {"config_path": "spot.yaml"},
+                {
+                    "market_available": True,
+                    "market": {
+                        "source": "binance_vision",
+                        "market_type": "spot",
+                        "queries": [{"id": "q1"}],
+                        "rows": 3,
+                    },
+                },
+            ),
+        ],
+        settled=True,
+    )
+    assert market_obs == {"spot": 3}
+
+    dvol_obs = _extract_dvol_observations(
+        [
+            ToolCall(
+                "inspect_dataset",
+                {"config_path": "empty.yaml", "bad_arg": 1},
+                {
+                    "success": False,
+                    "error": "unknown arg",
+                    "features": [{"rows": 999}],
+                },
+            ),
+            ToolCall("list_jobs", {}, {"items": []}),
+            ToolCall(
+                "inspect_dataset",
+                {"config_path": "other.yaml"},
+                {"features": [{"rows": 1}]},
+            ),
+            ToolCall(
+                "inspect_dataset",
+                {"config_path": "short.yaml"},
+                {"features": "bad"},
+            ),
+            ToolCall(
+                "inspect_dataset",
+                {"config_path": "short.yaml"},
+                {"features": [{"rows": 2}]},
+            ),
+            ToolCall(
+                "inspect_dataset",
+                {"config_path": "empty.yaml"},
+                {"features": []},
+            ),
+        ],
+        ["short.yaml", "empty.yaml"],
+    )
+    assert dvol_obs == {"short.yaml": {"rows": 2}}

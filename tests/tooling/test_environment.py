@@ -508,6 +508,20 @@ def test_gemini_api_probe_checks_key_and_endpoint_without_network_or_leak(
         environment.require_gemini_api("http://[::1]:8080/v1beta/")
         == "http://[::1]:8080/v1beta"
     )
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    assert (
+        environment.require_gemini_api("http://127.0.0.1:8080/v1beta/")
+        == "http://127.0.0.1:8080/v1beta"
+    )
+    assert (
+        environment.require_gemini_api("http://[::1]:8080/v1beta/")
+        == "http://[::1]:8080/v1beta"
+    )
+    with pytest.raises(environment.EnvironmentCheckError, match="GEMINI_API_KEY"):
+        environment.require_gemini_api(
+            "https://generativelanguage.googleapis.com/v1beta/"
+        )
+    monkeypatch.setenv("GEMINI_API_KEY", secret)
     for bad_url in (
         "http://example.com/v1beta",
         "https://generativelanguage.googleapis.com/v1beta?",

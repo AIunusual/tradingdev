@@ -16,7 +16,7 @@ from tooling.environment import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Generator, Sequence
 
 DEFAULT_CODEX_MODEL = "gpt-6.1-sol"
 DEFAULT_CODEX_REASONING_EFFORT = "high"
@@ -27,6 +27,7 @@ GEMINI_31_PRO_REASONING_EFFORTS = ("low", "medium", "high")
 GEMINI_38_FLASH_REASONING_EFFORTS = ("low", "medium", "high")
 GEMINI_4_CARBON_REASONING_EFFORTS = ("low", "medium", "high")
 GEMINI_4_REASONING_EFFORTS = ("low", "medium", "high", "xhigh")
+GEMINI_HELIUM_REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
 GEMINI_REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
 _GEMINI_MODEL_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _GEMINI_VERSION_PATTERN = re.compile(
@@ -35,6 +36,9 @@ _GEMINI_VERSION_PATTERN = re.compile(
 _GEMINI_25_MODEL_PATTERN = re.compile(r"^gemini-2\.5(?:[.-]|$)", re.IGNORECASE)
 _GEMINI_25_PRO_PATTERN = re.compile(r"^gemini-2\.5-pro(?:[.-]|$)", re.IGNORECASE)
 _GEMINI_31_PRO_PATTERN = re.compile(r"^gemini-3\.1-pro(?:[.-]|$)", re.IGNORECASE)
+_GEMINI_35_FLASH_LITE_PATTERN = re.compile(
+    r"^gemini-3\.5-flash-lite(?:[.-]|$)", re.IGNORECASE
+)
 _GEMINI_38_FLASH_PATTERN = re.compile(
     r"^gemini-3\.8-flash(?:-(?:\d+(?:-\d+)*|latest|preview(?:-[a-z0-9._-]+)?|"
     r"exp(?:-[a-z0-9._-]+)?))?$",
@@ -43,6 +47,9 @@ _GEMINI_38_FLASH_PATTERN = re.compile(
 _GEMINI_4_MODEL_PATTERN = re.compile(r"^gemini-4(?:[.-]|$)", re.IGNORECASE)
 _GEMINI_4_CARBON_PATTERN = re.compile(
     r"^gemini-4(?:[.-][0-9]+)?-carbon(?:[.-]|$)", re.IGNORECASE
+)
+_GEMINI_HELIUM_PATTERN = re.compile(
+    r"^gemini-(?:4(?:[.-][0-9]+)?-)?helium(?:[.-]|$)", re.IGNORECASE
 )
 
 
@@ -89,6 +96,14 @@ def validate_gemini_model_reasoning_effort(model_id: str, reasoning_effort: str)
     """Validate reasoning effort against model-family capabilities."""
     normalized = normalize_gemini_model(model_id)
     validated = validate_gemini_reasoning_effort(reasoning_effort)
+    if _GEMINI_HELIUM_PATTERN.match(normalized) is not None:
+        if validated not in GEMINI_HELIUM_REASONING_EFFORTS:
+            raise ValueError(
+                f"Gemini Helium model {normalized!r} does not accept reasoning effort "
+                f"{reasoning_effort.strip()!r}; --llm-reasoning-effort must be one of "
+                + ", ".join(GEMINI_HELIUM_REASONING_EFFORTS)
+            )
+        return validated
     if is_gemini_4_model(normalized):
         supported = (
             GEMINI_4_CARBON_REASONING_EFFORTS
@@ -141,14 +156,19 @@ def validate_gemini_model_reasoning_effort(model_id: str, reasoning_effort: str)
         raise ValueError(
             f"Gemini model {normalized!r} does not accept reasoning effort "
             f"{reasoning_effort.strip()!r}; xhigh is supported only on "
-            "gemini-4-neon and gemini-4-hydrogen"
+            "gemini-4-neon, gemini-4-hydrogen, and gemini-helium"
         )
     return validated
 
 
 def gemini_supports_temperature(model_id: str) -> bool:
-    """Return False for Gemini 3.6+ and Gemini 4+ models that ignore temperature."""
+    """Return False for Gemini models that ignore custom temperature."""
     normalized = normalize_gemini_model(model_id)
+    if (
+        _GEMINI_35_FLASH_LITE_PATTERN.match(normalized) is not None
+        or _GEMINI_HELIUM_PATTERN.match(normalized) is not None
+    ):
+        return False
     match = _GEMINI_VERSION_PATTERN.match(normalized)
     if match is None:
         return True
@@ -160,14 +180,15 @@ def gemini_supports_temperature(model_id: str) -> bool:
 def validate_gemini_temperature(
     model_id: str, temperature: float | None
 ) -> float | None:
-    """Reject explicit --llm-temperature for Gemini 3.6+ and Gemini 4+ models."""
+    """Reject explicit --llm-temperature for Gemini models that ignore it."""
     if temperature is None:
         return None
     normalized = normalize_gemini_model(model_id)
     if not gemini_supports_temperature(normalized):
         raise ValueError(
             f"Gemini model {normalized!r} ignores custom temperature "
-            "(Gemini 3.6+ and Gemini 4+); omit --llm-temperature"
+            "(Gemini 3.5 Flash-Lite, Gemini 3.6+, Gemini 4+, and Gemini Helium); "
+            "omit --llm-temperature"
         )
     return temperature
 
@@ -244,6 +265,30 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
 
 
+def _validate_gemini_runtime_options(config: pytest.Config) -> None:
+    if config.getoption("llm_provider") != "gemini":
+        return
+    if any(
+        config.getoption(option, default=False)
+        for option in ("numprocesses", "tx", "looponfail")
+    ):
+        raise pytest.UsageError(
+            "Gemini LLM tests require serial execution; remove "
+            "parallel (-n/--tx) and loop-on-failure (-f/--looponfail) options."
+        )
+    if config.getoption("showlocals", default=False):
+        raise pytest.UsageError(
+            "Gemini LLM tests disable local-variable tracebacks "
+            "(-l/--showlocals) to avoid exposing GEMINI_API_KEY in failure output."
+        )
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_cmdline_main(config: pytest.Config) -> Generator[None, int, int]:
+    _validate_gemini_runtime_options(config)
+    return (yield)
+
+
 def pytest_configure(config: pytest.Config) -> None:
     provider = config.getoption("llm_provider")
     effort = config.getoption("llm_reasoning_effort")
@@ -284,11 +329,7 @@ def pytest_configure(config: pytest.Config) -> None:
         except EnvironmentCheckError as error:
             raise pytest.UsageError(str(error)) from error
     if provider == "gemini":
-        if config.getoption("showlocals", default=False):
-            raise pytest.UsageError(
-                "Gemini LLM tests disable local-variable tracebacks "
-                "(-l/--showlocals) to avoid exposing GEMINI_API_KEY in failure output."
-            )
+        _validate_gemini_runtime_options(config)
         information_only = any(
             config.getoption(option, default=False)
             for option in (

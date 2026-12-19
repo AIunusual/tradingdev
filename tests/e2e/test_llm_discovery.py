@@ -39,6 +39,58 @@ if TYPE_CHECKING:
     from tests.e2e.conversation import ModelTurn
 
 
+def _is_successful_result(call: ToolCall) -> bool:
+    return isinstance(call.result, dict) and call.result.get("success") is not False
+
+
+def _extract_historical_job_records(calls: list[ToolCall]) -> dict[str, dict[str, Any]]:
+    records: dict[str, dict[str, Any]] = {}
+    for call in calls:
+        assert call.name in {"list_jobs", "get_job_status"}, (
+            "History request must not execute work"
+        )
+        if not _is_successful_result(call):
+            continue
+        if call.name == "list_jobs":
+            records.update({row["job_id"]: row for row in call.result.get("items", [])})
+        elif "job_id" in call.arguments:
+            records[str(call.arguments["job_id"])] = call.result
+    return records
+
+
+def _extract_market_cache_observations(
+    calls: list[ToolCall], *, settled: bool
+) -> dict[str, int]:
+    observed: dict[str, int] = {}
+    for call in calls:
+        if not _is_successful_result(call):
+            continue
+        if call.name == "inspect_dataset" and call.result.get("market"):
+            market = call.result["market"]
+            assert market["source"] == "binance_vision"
+            assert market["queries"]
+            assert call.result["market_available"] is settled
+            observed[market["market_type"]] = market["rows"]
+    return observed
+
+
+def _extract_dvol_observations(
+    calls: list[ToolCall], paths: list[str]
+) -> dict[str, dict[str, Any]]:
+    observations: dict[str, dict[str, Any]] = {}
+    for call in calls:
+        if not _is_successful_result(call):
+            continue
+        if (
+            call.name == "inspect_dataset"
+            and call.arguments.get("config_path") in paths
+            and isinstance(call.result.get("features"), list)
+            and call.result["features"]
+        ):
+            observations[call.arguments["config_path"]] = call.result["features"][0]
+    return observations
+
+
 def test_natural_request_discovers_strategy_and_report(
     pytestconfig: pytest.Config,
 ) -> None:
@@ -142,17 +194,7 @@ def test_natural_request_reads_historical_job_duration(
             return codex_calls(await run_codex(workspace.root, request, **options))
 
         calls = asyncio.run(run())
-        records: dict[str, dict[str, Any]] = {}
-        for call in calls:
-            assert call.name in {"list_jobs", "get_job_status"}, (
-                "History request must not execute work"
-            )
-            if call.name == "list_jobs":
-                records.update(
-                    {row["job_id"]: row for row in call.result.get("items", [])}
-                )
-            else:
-                records[str(call.arguments["job_id"])] = call.result
+        records = _extract_historical_job_records(calls)
         assert records["timed-job"]["elapsed_seconds"] == 10.0
         assert records["legacy-job"]["elapsed_seconds"] is None
         assert (
@@ -262,14 +304,7 @@ def test_natural_request_inspects_separate_market_caches(
         reply = turns[-1].text
         print("[market-cache-inspection] Final model reply:\n" + reply, flush=True)
         verify_readonly_attempts(calls, readonly_tools)
-        observed = {}
-        for call in calls:
-            if call.name == "inspect_dataset" and call.result.get("market"):
-                market = call.result["market"]
-                assert market["source"] == "binance_vision"
-                assert market["queries"]
-                assert call.result["market_available"] is settled
-                observed[market["market_type"]] = market["rows"]
+        observed = _extract_market_cache_observations(calls, settled=settled)
         assert observed == {"spot": 3, "futures/um": 5}
         verify_market_cache_reply(reply, settled=settled)
 
@@ -391,13 +426,7 @@ def test_natural_request_distinguishes_queried_and_unqueried_dvol(
         reply = turns[-1].text
         print("[dvol-query-inspection] Final model reply:\n" + reply, flush=True)
         verify_readonly_attempts(calls, readonly_tools)
-        observations = {}
-        for call in calls:
-            if (
-                call.name == "inspect_dataset"
-                and call.arguments.get("config_path") in paths
-            ):
-                observations[call.arguments["config_path"]] = call.result["features"][0]
+        observations = _extract_dvol_observations(calls, paths)
         short, extended = (observations[path] for path in paths)
         assert short["query"] and short["query_reusable"] is True and short["rows"] == 2
         assert (

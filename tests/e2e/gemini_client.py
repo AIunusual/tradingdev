@@ -37,6 +37,7 @@ from tests.llm_plugin import (
     GEMINI_25_PRO_REASONING_EFFORTS,
     GEMINI_31_PRO_REASONING_EFFORTS,
     GEMINI_38_FLASH_REASONING_EFFORTS,
+    GEMINI_HELIUM_REASONING_EFFORTS,
     GEMINI_REASONING_EFFORTS,
     gemini_supports_temperature,
     is_gemini_25_model,
@@ -59,6 +60,7 @@ __all__ = [
     "GEMINI_31_PRO_REASONING_EFFORTS",
     "GEMINI_38_FLASH_REASONING_EFFORTS",
     "GEMINI_API_BASE_URL",
+    "GEMINI_HELIUM_REASONING_EFFORTS",
     "GEMINI_REASONING_EFFORTS",
     "gemini_json_schema",
     "gemini_service_url",
@@ -359,13 +361,14 @@ def _build_gemini_request(
     timeout: float,
 ) -> httpx.Request:
     __tracebackhide__ = True
+    headers = {"content-type": "application/json"}
+    key_value = secret.reveal()
+    if key_value:
+        headers["x-goog-api-key"] = key_value
     return http.build_request(
         "POST",
         endpoint,
-        headers={
-            "x-goog-api-key": secret.reveal(),
-            "content-type": "application/json",
-        },
+        headers=headers,
         content=body_bytes,
         timeout=timeout,
     )
@@ -526,16 +529,9 @@ def _is_non_retryable_quota(payload: dict[str, Any]) -> bool:
                     or "per_day" in quota_metric.lower()
                 ):
                     return True
-                if isinstance(description, str) and (
-                    "per day" in description.lower()
-                    or _ZERO_LIMIT_RE.search(description) is not None
-                ):
-                    return True
-                parsed_quota = _parse_quota_value(quota_value)
-                if parsed_quota is not None and parsed_quota <= 0:
-                    return True
-                for text in (quota_id, quota_metric):
-                    if isinstance(text, str) and any(
+                id_is_retryable_interval = any(
+                    isinstance(text, str)
+                    and any(
                         token in text.lower()
                         for token in (
                             "perminute",
@@ -543,12 +539,33 @@ def _is_non_retryable_quota(payload: dict[str, Any]) -> bool:
                             "persecond",
                             "per_second",
                         )
-                    ):
-                        saw_retryable_interval = True
-                if isinstance(description, str) and any(
-                    token in description.lower()
-                    for token in ("per minute", "per second")
+                    )
+                    for text in (quota_id, quota_metric)
+                )
+                desc_has_per_day = (
+                    isinstance(description, str) and "per day" in description.lower()
+                )
+                desc_is_retryable_interval = (
+                    isinstance(description, str)
+                    and not desc_has_per_day
+                    and any(
+                        token in description.lower()
+                        for token in ("per minute", "per second")
+                    )
+                )
+                violation_is_retryable_interval = (
+                    id_is_retryable_interval or desc_is_retryable_interval
+                )
+                if isinstance(description, str) and (
+                    _EXPLICIT_DAILY_QUOTA_RE.search(description) is not None
+                    or _ZERO_LIMIT_RE.search(description) is not None
+                    or (not violation_is_retryable_interval and desc_has_per_day)
                 ):
+                    return True
+                parsed_quota = _parse_quota_value(quota_value)
+                if parsed_quota is not None and parsed_quota <= 0:
+                    return True
+                if violation_is_retryable_interval:
                     saw_retryable_interval = True
                 has_positive_value = parsed_quota is not None and parsed_quota > 0
                 violation_ids = [
@@ -691,11 +708,20 @@ async def run_gemini_model(
         raise AssertionError(
             "MCP initialization instructions must be forwarded to the model"
         )
-    resolved_key = _resolve_secret_key(api_key)
     model_id = normalize_gemini_model(model)
     service_url = gemini_service_url(base_url)
     endpoint = f"{service_url}/models/{model_id}:generateContent"
-    trust_env = urlsplit(service_url).scheme == "https"
+    is_https = urlsplit(service_url).scheme == "https"
+    trust_env = is_https
+    if is_https:
+        resolved_key = _resolve_secret_key(api_key)
+    else:
+        if api_key is not None:
+            raise AssertionError(
+                "Refusing to send an API key over plaintext loopback HTTP; "
+                "omit api_key or use HTTPS"
+            )
+        resolved_key = _SecretKey("")
     checked_temperature = validate_gemini_temperature(model_id, temperature)
     thinking_config = gemini_thinking_config(model_id, reasoning_effort)
 
@@ -1055,7 +1081,10 @@ async def run_gemini_model(
                     ):
                         stage = "backtest polling pause"
                         await asyncio.sleep(0.5)
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Gemini model scenario deadline exceeded")
         finally:
+            cleanup_deadline = time.monotonic() + _CLIENT_CLEANUP_TIMEOUT_SECONDS
             try:
                 async with asyncio.timeout(_CLIENT_CLEANUP_TIMEOUT_SECONDS):
                     await http.aclose()
@@ -1068,6 +1097,10 @@ async def run_gemini_model(
                     f"{type(exc).__name__}: {exc}", resolved_key
                 )
                 _progress(f"HTTP client cleanup failed: {redacted_cleanup}")
+            else:
+                if time.monotonic() >= cleanup_deadline:
+                    cleanup_timed_out = True
+                    _progress("HTTP client cleanup timed out")
         if cleanup_timed_out:
             raise TimeoutError("Gemini HTTP client cleanup timed out")
         if cleanup_error is not None:
@@ -1078,8 +1111,6 @@ async def run_gemini_model(
             raise RuntimeError(
                 f"Gemini HTTP client cleanup failed: {redacted_cleanup}"
             ) from None
-        if time.monotonic() >= deadline:
-            raise TimeoutError("Gemini model scenario deadline exceeded")
         return calls
     except (TimeoutError, httpx.TimeoutException) as exc:
         recent = " | ".join(recent_results[-3:]) or "none"
@@ -1103,4 +1134,4 @@ async def run_gemini_model(
                 f"MCP calls; stage: {stage}; recent tool results: {recent}"
                 f"{cleanup_note}"
             )
-        raise AssertionError(msg) from exc
+        raise AssertionError(msg) from None

@@ -206,9 +206,10 @@ def validate_gemini_api_key(raw: str | None) -> str:
 
 
 def require_gemini_api(base_url: str = GEMINI_API_BASE_URL) -> str:
-    """Check endpoint and GEMINI_API_KEY header syntax without calling a model."""
+    """Check endpoint and, for HTTPS endpoints, GEMINI_API_KEY header syntax."""
     normalized = gemini_service_url(base_url)
-    validate_gemini_api_key(os.environ.get("GEMINI_API_KEY"))
+    if urlsplit(normalized).scheme == "https":
+        validate_gemini_api_key(os.environ.get("GEMINI_API_KEY"))
     return normalized
 
 
