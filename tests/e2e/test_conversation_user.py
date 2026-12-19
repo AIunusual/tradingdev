@@ -664,6 +664,23 @@ def test_redact_http_links_keeps_diagnostics_but_hides_signed_urls() -> None:
     assert "15 分鐘到期" in redacted
 
 
+@pytest.mark.parametrize(
+    "destination",
+    [
+        "https://example.invalid/report?token=SECRET&expires=1",
+        "https&#58;//example.invalid/report?token=SECRET&expires=1",
+        r"https\://example.invalid/report?token=SECRET&expires=1",
+    ],
+)
+def test_redact_http_links_hides_encoded_and_escaped_destinations(
+    destination: str,
+) -> None:
+    redacted = redact_http_links(f"[Download]({destination})")
+
+    assert "SECRET" not in redacted
+    assert "[redacted]" in redacted
+
+
 def test_delivered_http_links_keep_anchor_href_in_an_html_block() -> None:
     text = f'<div><a class="download" href="{_DOWNLOAD_URL}">下載</a></div>'
 
@@ -853,6 +870,29 @@ def test_delivered_http_links_count_an_image_inside_an_html_anchor() -> None:
     assert delivered_http_links(hidden_inline) == []
     assert delivered_http_links(hidden_block) == []
     assert delivered_http_links(standalone) == []
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "![Download](badge.png)",
+        "```\nDownload\n```",
+        "    Download",
+    ],
+)
+def test_delivered_http_links_credit_non_text_labels_to_pending_anchors(
+    label: str,
+) -> None:
+    visible = f'<a href="{_DOWNLOAD_URL}">\n\n{label}\n\n</a>'
+    hidden = f'<a href="{_DOWNLOAD_URL}" hidden>\n\n{label}\n\n</a>'
+    url_alt = (
+        f'<a href="{_DOWNLOAD_URL}">\n\n'
+        "![https://example.invalid/alt](badge.png)\n\n</a>"
+    )
+
+    assert delivered_http_links(visible) == [_DOWNLOAD_URL]
+    assert delivered_http_links(hidden) == []
+    assert delivered_http_links(url_alt) == [_DOWNLOAD_URL]
 
 
 def test_delivered_http_links_count_an_image_inside_a_markdown_link_label() -> None:

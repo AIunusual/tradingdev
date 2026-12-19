@@ -33,6 +33,16 @@ _HTTP_URL = re.compile(
     r"[^\s<>\"')\]（）】。；，！？、]*",
     re.IGNORECASE,
 )
+_SCHEME_SEPARATOR = (
+    r"(?::|&#0*58;|&#[xX]0*3[aA];|&colon;|\\:)"
+    r"(?:(?:\\?/){2}|(?:&#0*47;){2}|(?:&#[xX]0*2[fF];){2}|(?:&sol;){2})"
+)
+_REDACTABLE_HTTP_URL = re.compile(
+    rf"https?{_SCHEME_SEPARATOR}"
+    r"(?:\[[^\]\s]+\]|[^\s<>\"')\]（）】。；，！？、]+)"
+    r"[^\s<>\"')\]（）】。；，！？、]*",
+    re.IGNORECASE,
+)
 _TRAILING_PUNCTUATION = ".,;:!?"
 _URL_DECORATION = "*_`~"
 _HTML_TAG_NAME = re.compile(r"\A\s*<\s*/?\s*([A-Za-z][A-Za-z0-9:-]*)")
@@ -110,6 +120,17 @@ def _http_href(value: str | None) -> str | None:
     except ValueError:
         return None
     return value if scheme in {"http", "https"} else None
+
+
+def _mark_anchors_visible(anchors: list[_AnchorCandidate]) -> list[str]:
+    """Mark anchors as having visible content and return newly emitted hrefs."""
+    emitted: list[str] = []
+    for anchor in anchors:
+        anchor.visible = True
+        if not anchor.emitted and anchor.href is not None:
+            emitted.append(anchor.href)
+            anchor.emitted = True
+    return emitted
 
 
 _HTML_VOID_ELEMENTS = frozenset(
@@ -389,14 +410,10 @@ class _AnchorHrefs(_HTMLVisibility):
     def note_text(self, data: str) -> None:
         if not data.strip() or self.hidden:
             return
-        self._mark_anchor_content()
+        self.note_visible_content()
 
-    def _mark_anchor_content(self) -> None:
-        for anchor in self.anchors:
-            anchor.visible = True
-            if not anchor.emitted and anchor.href is not None:
-                self.hrefs.append(anchor.href)
-                anchor.emitted = True
+    def note_visible_content(self) -> None:
+        self.hrefs.extend(_mark_anchors_visible(self.anchors))
 
     def handle_data(self, data: str) -> None:
         self.note_text(data)
@@ -407,7 +424,7 @@ class _AnchorHrefs(_HTMLVisibility):
         if lowered == "a":
             self._record_anchor(attrs)
         elif lowered == "img" and not self.hidden and not _hidden_attribute(attrs):
-            self._mark_anchor_content()
+            self.note_visible_content()
 
 
 class _VisibleBlockHTML(_HTMLVisibility):
@@ -424,11 +441,8 @@ class _VisibleBlockHTML(_HTMLVisibility):
         if lowered == "a":
             self._record_anchor(attrs)
         elif lowered == "img" and not self.hidden and not _hidden_attribute(attrs):
-            for anchor in self.anchors:
-                anchor.visible = True
-                if not anchor.emitted and anchor.href is not None:
-                    self.tokens.append(("link", anchor.href))
-                    anchor.emitted = True
+            for href in _mark_anchors_visible(self.anchors):
+                self.tokens.append(("link", href))
 
     def handle_data(self, data: str) -> None:
         if self.hidden:
@@ -437,11 +451,8 @@ class _VisibleBlockHTML(_HTMLVisibility):
             self.tokens.append(("text", data))
         if not data.strip():
             return
-        for anchor in self.anchors:
-            anchor.visible = True
-            if not anchor.emitted and anchor.href is not None:
-                self.tokens.append(("link", anchor.href))
-                anchor.emitted = True
+        for href in _mark_anchors_visible(self.anchors):
+            self.tokens.append(("link", href))
 
     def handle_endtag(self, tag: str) -> None:
         super().handle_endtag(tag)
@@ -508,6 +519,8 @@ def delivered_http_links(text: str) -> list[str]:
             flush(block_text)
         elif block.type in {"fence", "code_block"}:
             if not visibility.hidden:
+                for href in _mark_anchors_visible(visibility.anchors):
+                    add(href)
                 add_visible(block.content)
         elif block.type == "inline":
             parts: list[str] = []
@@ -541,8 +554,17 @@ def delivered_http_links(text: str) -> list[str]:
                         add(href)
                     parts.append(separator)
                 elif child.type == "image":
-                    if markdown_link_depth and not visibility.hidden:
+                    if visibility.hidden:
+                        continue
+                    if markdown_link_depth and markdown_visible:
                         markdown_visible[-1] = True
+                    before = len(anchors.hrefs)
+                    anchors.note_visible_content()
+                    new_hrefs = anchors.hrefs[before:]
+                    if new_hrefs:
+                        flush(parts)
+                    for href in new_hrefs:
+                        add(href)
                 elif child.type in {"text", "code_inline"}:
                     if not visibility.hidden:
                         if markdown_link_depth:
@@ -600,7 +622,7 @@ async def download_signed_url(url: str) -> httpx.Response:
 
 def redact_http_links(text: str) -> str:
     """Remove signed HTTP(S) destinations from diagnostic output."""
-    return _HTTP_URL.sub("[redacted]", text)
+    return _REDACTABLE_HTTP_URL.sub("[redacted]", text)
 
 
 def require_redacted_reply(condition: bool, reply: str, detail: str) -> None:

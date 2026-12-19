@@ -241,26 +241,50 @@ def _negates_section(
     return bool(re.search(rf"(?:{prefix})|(?:{suffix})", compact, re.IGNORECASE))
 
 
-def _alias_present(clause: str, compact: str, alias: str) -> bool:
-    if alias.isascii():
-        return bool(
-            re.search(
-                rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])",
-                clause.lower(),
-            )
-        )
-    return alias in compact
+_CN_CLAIM_PREFIX = (
+    r"(?:(?<![不非未沒没無无])(?:包含|包括|含有?|具有|具備|具备|備有|設有|提供)"
+    r"|(?<!不)只有|僅有|仅有|(?<!不)只|(?<!不)僅|仅|多出|多了|加上|附有|"
+    r"(?<![沒没])有)"
+)
+_EN_CLAIM_PREFIX = (
+    r"\b(?:only|solely|just|has|have|having|with|includes?|including|"
+    r"contains?|containing|plus)\b"
+)
+
+
+def _alias_pattern(aliases: AbstractSet[str]) -> str:
+    return "|".join(
+        re.escape(alias) for alias in sorted(aliases, key=len, reverse=True) if alias
+    )
 
 
 def _claims_additional_sections(
     clause: str, compact: str, all_aliases: AbstractSet[str]
 ) -> bool:
     """Reject a limited claim that also positively names another section."""
-    return any(
-        any(_alias_present(clause, compact, alias) for alias in aliases)
-        and not _negates_section(compact, aliases, all_aliases=all_aliases)
-        for aliases in _OTHER_SECTION_ALIASES
+    every = _alias_pattern(
+        set(all_aliases)
+        | {alias for aliases in _OTHER_SECTION_ALIASES for alias in aliases}
     )
+    chain = rf"(?:(?:{every})(?:{_SECTION_CONNECTORS})?)*"
+    en_chain = (
+        rf"(?:(?<![a-z0-9])(?:{every})(?![a-z0-9])"
+        rf"(?:\s*(?:,|and|or|&)\s*)?)*"
+    )
+    lowered = clause.lower()
+    for aliases in _OTHER_SECTION_ALIASES:
+        alias = _alias_pattern(aliases)
+        chinese_claim = re.search(rf"(?:{_CN_CLAIM_PREFIX}){chain}(?:{alias})", compact)
+        english_claim = re.search(
+            rf"{_EN_CLAIM_PREFIX}\s+{en_chain}"
+            rf"(?<![a-z0-9])(?:{alias})(?![a-z0-9])",
+            lowered,
+        )
+        if (chinese_claim or english_claim) and not _negates_section(
+            compact, aliases, all_aliases=all_aliases
+        ):
+            return True
+    return False
 
 
 def _complete_verified_read(

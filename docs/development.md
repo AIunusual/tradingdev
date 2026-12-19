@@ -633,7 +633,8 @@ CodeBuddy 入口在選定情境後，以隔離 workspace 使用該次選定的�
 未登入時才提示重新登入；其他非零狀態或未取得預期回覆會指出所選模型與 CLI 狀態，
 不誤報為未登入。探測的 stdout 與 stderr 擷取共用總位元組上限，超過即視為無法完成
 探測並清理，不讀入完整輸出；擷取 reader 使用可處理高編號描述元的 readiness 介面，
-selector 建構失敗或非封閉的讀取失敗都會記錄為擷取失敗，使探測失敗而非當作 EOF；清理期限後仍有擷取 reader 未結束時會停止 reader 並
+selector 建構失敗或非封閉的讀取失敗都會記錄為擷取失敗，使探測失敗而非當作 EOF；執行迴圈
+發現已記錄的擷取失敗會立即進入清理，不等待執行期限；清理期限後仍有擷取 reader 未結束時會停止 reader 並
 回報清理未驗證。啟動 CLI 前移除 WorkBuddy desktop 注入的 `CODEBUDDY_*` 覆蓋，避免已登入
 帳號被誤判為未登入。
 CLI 以 `--print`、`stream-json` 輸入／輸出、`--strict-mcp-config` 與隔離 MCP 設定執行，
@@ -644,11 +645,13 @@ workspace 清理時一併刪除。stdout 串流有總位元組與事件數上限
 stderr 直接丟棄，不寫入檔案。工具結果的進度輸出只記錄純量狀態欄位；失敗診斷不複製原始 result
 事件或 stderr，stderr 完全不進入 failure message，只保留固定說明，避免帳號或憑證線索外洩；
 signed download URL 仍留在交給驗證的 `call.result`，只從輸出省略；實際下載時會過濾該次
-HTTP client 請求日誌，避免 signed URL 進入輸出。工具參數節錄仍有長度上限，
+HTTP client 請求日誌，避免 signed URL 進入輸出；失敗診斷的連結遮蔽也會處理 HTML entity
+編碼與反斜線轉義的 Markdown 目的地。工具參數節錄仍有長度上限，
 不等於完整事件檔；若保留進度輸出，仍應避免長期保存。
 stdout 讀取失敗會立即結束對話或 finalization 並保留原始例外，不等待逾時；
 每個成功回合在解析結果、列印工具輸出與同步回呼後再次檢查期限，期限已到不接受該回合；
-`result` 事件之後才送出的工具活動會在 finalization 被拒絕，不視為成功回合。
+`result` 事件之後或使用者回覆期間送出的任何工具活動（含 discovery 工具）都會被拒絕，
+不視為成功回合或下一回合證據。
 非預期的對話例外（例如使用者回呼的 `RuntimeError`）會被記錄為原始失敗，finalization 只附加
 診斷，不把它換成 reader 或等待錯誤；保留的 `ProcessCleanupError` 仍優先。
 關閉 stdin 的等待有獨立上限，逾時會使該次執行失敗並進入清理；identity capture 失敗路徑
@@ -663,7 +666,8 @@ SIGTERM；只有實際送出成功、leader 在停止前仍存活且最終狀態
 才抑制該非零狀態；正的退出碼與其他 signal 一律回報失敗。
 finalization 先停止已觀察子程序，再檢查 CLI 退出碼，並給 reader 有界等待到 EOF；
 leader 或 reader 等待逾時都要停止 reader、保留 workspace，並保留原本的 `TimeoutError`、
-取消或主要失敗。reader 的等待逾時會先有界嘗試讓 reader 完成取消再結束，不以只提出取消就繼續往上拋。
+取消或主要失敗。reader 的等待逾時會先有界嘗試讓 reader 完成取消再結束，不以只提出取消就繼續往上拋；
+停止 reader 時一併關閉 stdout 讀取 transport，避免後代仍持有寫入端時保留讀取描述元。
 等待期間被取消或非預期失敗也代表驗證未完成，必須先停止 reader、把保留的
 `ProcessCleanupError` 附加在原錯誤的 cause 鏈，再由 fixture 保留 workspace。除上述
 harness 在模型回合成功後超過優雅退出期限主動終止並接受的 SIGTERM／SIGKILL 例外外，
@@ -982,7 +986,8 @@ Codex 執行失敗時，先看批次身分、退出碼與錯誤摘要；診斷�
 
 退出碼 `86` 表示程序清理未確認，整體檢查失敗。保留該次 stdout 的階段標記及完整 stderr，核對各層清理事件與保留路徑。原始日誌不足時，失敗階段仍未確認。重查的[紀錄核對](#測試證據與文件修正)只說明哪些證據當時可沿用。確認程序停止後才能清理。解析 JSON 診斷時，查看
 [ProcessCleanupError.payload](../tooling/process_guard.py) 的欄位定義；文字 `message`
-只供顯示。一般失敗或已確認停止的逾時仍會自動清理。
+只供顯示。一般失敗或已確認停止的逾時仍會自動清理。正常結束但終止與擷取清理同時失敗時，
+訊息會同時列出兩者（含未停止的 PID）；擷取 reader 失敗會立即觸發清理，不等到逾時。
 
 長時間檢查保存完整日誌，透過[完成通知 skill](../.agents/skills/wait-for-check/SKILL.md)
 等待原執行結束；完成後讀退出碼與摘要，有異常再讀診斷。未確認程序停止前保留臨時目錄。

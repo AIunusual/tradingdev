@@ -460,6 +460,15 @@ def test_rejects_incorrect_settings_only_claims(text: str) -> None:
         _assert_html_evidence(_turn(text, manifest_ids=(FIRST, SECOND)))
 
 
+def test_accepts_full_version_with_purpose_mention_of_research() -> None:
+    _assert_html_evidence(
+        _turn(
+            "第一份包含總覽與設定，適合研究；另一份只有設定。",
+            manifest_ids=(FIRST, SECOND),
+        )
+    )
+
+
 def test_accepts_settings_only_claim_that_excludes_research() -> None:
     _assert_html_evidence(
         _turn(
