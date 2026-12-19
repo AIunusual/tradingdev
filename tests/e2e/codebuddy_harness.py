@@ -401,6 +401,11 @@ async def run_codebuddy(
             except RuntimeError as error:
                 raise ProcessInspectionDeniedError(str(error)) from error
 
+        def discover_group_processes() -> set[psutil.Process]:
+            if group is None:
+                return set()
+            return _group_processes(group, created_after)
+
         async def read_events() -> None:
             nonlocal reader_error
             assert process.stdout is not None
@@ -648,7 +653,11 @@ async def run_codebuddy(
                 ):
                     leader_signalled = _signal_verified_leader(identity)
                 try:
-                    terminate_tree(identity, descendants)
+                    terminate_tree(
+                        identity,
+                        descendants,
+                        discover=discover_group_processes,
+                    )
                 except ProcessCleanupError as error:
                     error.retain(root, "CodeBuddy test workspace")
                     if cleanup_error is None:
@@ -768,6 +777,37 @@ async def run_codebuddy(
                             raise error
                     if reader.done():
                         reader.result()
+                    if (
+                        reader.done()
+                        and conversation_error is None
+                        and cleanup_error is None
+                        and reader_error is None
+                    ):
+                        late_events: list[dict[str, Any]] = []
+                        while True:
+                            try:
+                                queued = queue.get_nowait()
+                            except asyncio.QueueEmpty:
+                                break
+                            if isinstance(queued, dict):
+                                late_events.append(queued)
+                        try:
+                            late_calls = codebuddy_calls(
+                                late_events, allowed_tools=allowed
+                            )
+                        except AssertionError as error:
+                            failure = AssertionError(
+                                "CodeBuddy emitted tool activity after the "
+                                f"result event: {error}"
+                            )
+                            conversation_error = failure
+                            raise failure from error
+                        if late_calls:
+                            failure = AssertionError(
+                                "CodeBuddy emitted tool calls after the result event"
+                            )
+                            conversation_error = failure
+                            raise failure
                     if reader_error is not None and cleanup_error is None:
                         detail = (
                             "CodeBuddy stdout reader failed during shutdown: "

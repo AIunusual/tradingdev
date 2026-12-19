@@ -967,7 +967,8 @@ def test_unsettled_stdout_reader_fails_the_run(
 
     # Keep the inherited stdout writer alive until finalization settles the
     # reader; process_guard may otherwise discover and stop the child first.
-    def keep_writer_alive(identity: Any, descendants: Any) -> None:
+    def keep_writer_alive(identity: Any, descendants: Any, **kwargs: Any) -> None:
+        del kwargs
         _require_recorded_child_alive(pid_path, identity_path)
 
     monkeypatch.setattr(codebuddy_harness, "terminate_tree", keep_writer_alive)
@@ -1855,6 +1856,7 @@ def test_run_codebuddy_reaps_a_child_started_after_the_initial_snapshot(
     fake.chmod(0o755)
     monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
     observed_descendants: set[int] = set()
+    discovered_descendants: set[int] = set()
     initial_snapshot: set[int] = set()
     initial_scans = 0
     real_group_processes = codebuddy_harness._group_processes
@@ -1884,6 +1886,7 @@ def test_run_codebuddy_reaps_a_child_started_after_the_initial_snapshot(
     def record_descendants(leader: Any, descendants: Any = None, **kwargs: Any) -> Any:
         if descendants:
             observed_descendants.update(process.pid for process in descendants)
+        discovered_descendants.update(process.pid for process in kwargs["discover"]())
         return real_terminate_tree(leader, descendants, **kwargs)
 
     monkeypatch.setattr(
@@ -1901,6 +1904,7 @@ def test_run_codebuddy_reaps_a_child_started_after_the_initial_snapshot(
         assert child_pid not in initial_snapshot
         assert child_observed.exists()
         assert child_pid in observed_descendants
+        assert child_pid in discovered_descendants
         with suppress(psutil.NoSuchProcess, psutil.ZombieProcess):
             assert psutil.Process(child_pid).status() == psutil.STATUS_ZOMBIE
     finally:
@@ -2056,10 +2060,17 @@ def test_process_inspection_denial_still_terminates_a_running_cli(
 def test_inspection_denial_keeps_cleanup_failure_as_a_diagnostic(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    pid_path = tmp_path / "cli.pid"
+    identity_path = tmp_path / "cli.identity"
     fake = tmp_path / "fake-codebuddy"
     fake.write_text(
         "#!" + sys.executable + "\n"
-        "import json, sys\n"
+        "import json, os, sys\n"
+        "import psutil\n"
+        "from pathlib import Path\n"
+        f"Path({str(pid_path)!r}).write_text(str(os.getpid()))\n"
+        f"Path({str(identity_path)!r}).write_text("
+        "f'{os.getpid()} {psutil.Process(os.getpid()).create_time()}')\n"
         "for line in sys.stdin:\n"
         "    break\n"
         "print(json.dumps({'type': 'result', 'subtype': 'success', "
@@ -2078,14 +2089,17 @@ def test_inspection_denial_keeps_cleanup_failure_as_a_diagnostic(
     monkeypatch.setattr(codebuddy_harness, "process_descendants", deny)
     monkeypatch.setattr(codebuddy_harness, "terminate_tree", fail_cleanup)
 
-    with pytest.raises(ProcessCleanupError, match="inspection was denied") as error:
-        asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
+    try:
+        with pytest.raises(ProcessCleanupError, match="inspection was denied") as error:
+            asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
 
-    assert tmp_path.resolve() in error.value.retained_workspaces
-    assert any(
-        "Termination after inspection denial failed" in note
-        for note in error.value.__notes__
-    )
+        assert tmp_path.resolve() in error.value.retained_workspaces
+        assert any(
+            "Termination after inspection denial failed" in note
+            for note in error.value.__notes__
+        )
+    finally:
+        _stop_recorded_child_if_present(tmp_path, pid_path, identity_path)
 
 
 def test_execution_plan_workflow_uses_codebuddy_harness(
@@ -3063,7 +3077,9 @@ def test_unexpected_conversation_error_stays_primary_when_reader_times_out(
         codebuddy_harness, "_group_processes", lambda group, after: set()
     )
     monkeypatch.setattr(
-        codebuddy_harness, "terminate_tree", lambda identity, descendants: None
+        codebuddy_harness,
+        "terminate_tree",
+        lambda identity, descendants, **kwargs: None,
     )
 
     async def fail_reply(turn: Any) -> str:
@@ -3090,7 +3106,7 @@ def test_unexpected_conversation_error_stays_primary_when_reader_times_out(
 def test_reader_timeout_retains_the_workspace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    roots: list[Path] = []
+    removable: list[Path] = []
     try:
         with (
             pytest.raises(
@@ -3099,7 +3115,6 @@ def test_reader_timeout_retains_the_workspace(
             temporary_mcp_workspace() as workspace,
         ):
             root = workspace.root
-            roots.append(root)
             pid_path = root / "child.pid"
             identity_path = root / "child.identity"
             fake = root / "fake-codebuddy"
@@ -3132,7 +3147,10 @@ def test_reader_timeout_retains_the_workspace(
                 lambda group, after: set(),
             )
 
-            def keep_writer_alive(identity: Any, descendants: Any) -> None:
+            def keep_writer_alive(
+                identity: Any, descendants: Any, **kwargs: Any
+            ) -> None:
+                del kwargs
                 _require_recorded_child_alive(pid_path, identity_path)
 
             monkeypatch.setattr(codebuddy_harness, "terminate_tree", keep_writer_alive)
@@ -3143,6 +3161,7 @@ def test_reader_timeout_retains_the_workspace(
                 # before the workspace context can delete the root.
                 if pid_path.exists() and identity_path.exists():
                     _stop_recorded_child(root, pid_path, identity_path)
+                removable.append(root)
         assert any(
             isinstance(item, ProcessCleanupError)
             and root.resolve() in item.retained_workspaces
@@ -3150,9 +3169,8 @@ def test_reader_timeout_retains_the_workspace(
         )
         assert root.exists()
     finally:
-        for retained in roots:
-            if retained.exists():
-                shutil.rmtree(retained, ignore_errors=True)
+        for retained in removable:
+            shutil.rmtree(retained, ignore_errors=True)
 
 
 def _held_stdout_fake_cli(
@@ -3215,7 +3233,10 @@ def test_reader_wait_cancellation_retains_the_workspace(
 
     liveness_errors: list[BaseException] = []
 
-    def terminate_leader_only(identity: Any, descendants: Any = None) -> None:
+    def terminate_leader_only(
+        identity: Any, descendants: Any = None, **kwargs: Any
+    ) -> None:
+        del descendants, kwargs
         try:
             _require_recorded_child_alive(pid_path, identity_path)
         except BaseException as error:
@@ -3289,7 +3310,8 @@ def test_final_leader_wait_cancellation_retains_the_workspace(
         codebuddy_harness, "_group_processes", lambda group, after: set()
     )
 
-    def terminate_all(identity: Any, descendants: Any = None) -> None:
+    def terminate_all(identity: Any, descendants: Any = None, **kwargs: Any) -> None:
+        del kwargs
         real_terminate_tree(identity, None)
         _stop_recorded_child(tmp_path, pid_path, identity_path)
 
@@ -3420,7 +3442,10 @@ def test_grace_wait_exception_still_terminates_the_process_tree(
     monkeypatch.setattr(asyncio.subprocess.Process, "wait", wait)
     terminated: list[int] = []
 
-    def recording_terminate(identity: Any, descendants: Any = None) -> None:
+    def recording_terminate(
+        identity: Any, descendants: Any = None, **kwargs: Any
+    ) -> None:
+        del kwargs
         assert identity is not None
         terminated.append(identity.pid)
         real_terminate_tree(identity, descendants)
@@ -3566,7 +3591,7 @@ def test_teardown_does_not_suppress_an_independent_positive_exit(
     monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
     monkeypatch.setattr(codebuddy_harness, "_LEADER_GRACE_SECONDS", 0.01)
     monkeypatch.setattr(codebuddy_harness, "_FINAL_WAIT_SECONDS", 0.5)
-    monkeypatch.setattr(codebuddy_harness, "terminate_tree", lambda *_: None)
+    monkeypatch.setattr(codebuddy_harness, "terminate_tree", lambda *_, **__: None)
 
     calls = 0
     controlled: dict[str, int | None] = {"returncode": None}
@@ -3623,6 +3648,53 @@ def test_failure_diagnostics_omit_a_signed_cli_event_and_stderr(
     assert "SECRET-TOKEN" not in message
     assert "stderr omitted" in message
     assert not (tmp_path / "codebuddy_stderr.log").exists()
+
+
+@pytest.mark.parametrize(
+    ("late_event", "expected"),
+    [
+        (
+            "{'type': 'assistant', 'message': {'content': ["
+            "{'type': 'tool_use', 'id': 'late-1', 'name': 'DeferExecuteTool', "
+            "'input': {'toolName': 'mcp__tradingdev__list_strategies', "
+            "'params': {}}}, "
+            "{'type': 'tool_result', 'tool_use_id': 'late-1', "
+            "'content': [{'type': 'text', 'text': '[]'}]}]}}",
+            "emitted tool calls after the result event",
+        ),
+        (
+            "{'type': 'assistant', 'message': {'content': ["
+            "{'type': 'tool_use', 'id': 'late-1', 'name': 'DeferExecuteTool', "
+            "'input': {'toolName': 'mcp__tradingdev__list_strategies', "
+            "'params': {}}}]}}",
+            "Missing tool result for list_strategies",
+        ),
+    ],
+)
+def test_late_tool_call_after_result_is_rejected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    late_event: str,
+    expected: str,
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    break\n"
+        "print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n"
+        f"print(json.dumps({late_event}), flush=True)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    with pytest.raises(AssertionError, match="after the result event") as error:
+        asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
+
+    assert expected in str(error.value)
 
 
 def test_stdout_byte_budget_fails_the_run(
