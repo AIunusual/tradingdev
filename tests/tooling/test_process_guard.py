@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 import shutil
 import signal
@@ -13,7 +14,7 @@ from contextlib import ExitStack, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import psutil
 import pytest
@@ -334,6 +335,7 @@ def test_bounded_capture_retains_workspace_for_active_reader(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
     descendant_pid = tmp_path / "child.pid"
+    leader_pid = tmp_path / "leader.pid"
     monkeypatch.setattr(process_guard, "_CAPTURE_JOIN_SECONDS", 0.05)
     monkeypatch.setattr(process_guard, "_CAPTURE_READ_SECONDS", 0.005)
     monkeypatch.setattr(
@@ -342,7 +344,8 @@ def test_bounded_capture_retains_workspace_for_active_reader(
     command = [
         sys.executable,
         "-c",
-        "import subprocess, sys\nfrom pathlib import Path\n"
+        "import os, subprocess, sys\nfrom pathlib import Path\n"
+        f"Path({str(leader_pid)!r}).write_text(str(os.getpid()))\n"
         "child = subprocess.Popen([sys.executable, '-c', "
         "'import time; time.sleep(30)', sys.argv[1]])\n"
         f"Path({str(descendant_pid)!r}).write_text(str(child.pid))\n"
@@ -369,6 +372,7 @@ def test_bounded_capture_retains_workspace_for_active_reader(
         assert workspace.exists()
     finally:
         _emergency_cleanup(tmp_path)
+        _assert_stopped(tmp_path)
         stack.close()
 
 
@@ -412,11 +416,111 @@ def test_bounded_capture_cleanup_failure_preserves_timeout(
         assert workspace.resolve() in error.value.retained_workspaces
         assert workspace.exists()
     finally:
-        try:
-            _emergency_cleanup(tmp_path)
-            _assert_stopped(tmp_path)
-        finally:
-            stack.close()
+        _emergency_cleanup(tmp_path)
+        _assert_stopped(tmp_path)
+        stack.close()
+
+
+def test_bounded_capture_cleanup_failure_reports_termination_error(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr(process_guard, "_CAPTURE_JOIN_SECONDS", 0.05)
+    monkeypatch.setattr(process_guard, "_CAPTURE_READ_SECONDS", 0.005)
+
+    def fail_termination(leader: Any, known: Any = None) -> None:
+        del leader, known
+        raise ProcessCleanupError("termination failed: [4242]")
+
+    monkeypatch.setattr(process_guard, "terminate_tree", fail_termination)
+    command = [
+        sys.executable,
+        "-c",
+        "import os, subprocess, sys, time\nfrom pathlib import Path\n"
+        f"Path({str(tmp_path / 'leader.pid')!r}).write_text(str(os.getpid()))\n"
+        "child = subprocess.Popen([sys.executable, '-c', "
+        "'import time; time.sleep(30)', sys.argv[1]], start_new_session=True)\n"
+        f"Path({str(tmp_path / 'child.pid')!r}).write_text(str(child.pid))\n"
+        "print('started', flush=True)\n"
+        "time.sleep(30)\n",
+        _CHILD,
+    ]
+    stack = ExitStack()
+    try:
+        with (
+            pytest.raises(ProcessCleanupError) as error,
+            process_workspace(
+                prefix="tradingdev-capture-termination-",
+                label="capture termination",
+            ) as workspace,
+        ):
+            stack.callback(shutil.rmtree, workspace, ignore_errors=True)
+            run_captured(
+                command,
+                cwd=workspace,
+                env=dict(os.environ),
+                timeout=0.2,
+                max_output_bytes=1024,
+            )
+        message = str(error.value)
+        assert isinstance(error.value.__cause__, subprocess.TimeoutExpired)
+        assert "termination failed: [4242]" in message
+        assert "capture cleanup failed" in message
+        assert "reader was still active" in message
+        assert workspace.resolve() in error.value.retained_workspaces
+        assert workspace.exists()
+    finally:
+        _emergency_cleanup(tmp_path)
+        _assert_stopped(tmp_path)
+        stack.close()
+
+
+def test_terminate_tree_discovers_late_group_process(tmp_path: Path) -> None:
+    child_pid_path = tmp_path / "late-child.pid"
+    script = (
+        "import subprocess, sys\nfrom pathlib import Path\n"
+        "child = subprocess.Popen([sys.executable, '-c', "
+        "'import time; time.sleep(30)'], stdout=subprocess.DEVNULL, "
+        "stderr=subprocess.DEVNULL)\n"
+        f"Path({str(child_pid_path)!r}).write_text(str(child.pid))\n"
+    )
+    leader = subprocess.Popen([sys.executable, "-c", script], start_new_session=True)
+    child_pid: int | None = None
+    try:
+        group = leader.pid
+        created_after = psutil.Process(leader.pid).create_time() - 0.01
+        leader.wait(timeout=5)
+        child_pid = int(child_pid_path.read_text())
+        child = psutil.Process(child_pid)
+        assert child.is_running() and child.status() != psutil.STATUS_ZOMBIE
+
+        def discover() -> set[psutil.Process]:
+            found: set[psutil.Process] = set()
+            for process in psutil.process_iter():
+                with suppress(
+                    psutil.NoSuchProcess,
+                    psutil.ZombieProcess,
+                    psutil.AccessDenied,
+                    ProcessLookupError,
+                    PermissionError,
+                ):
+                    if (
+                        process.create_time() >= created_after
+                        and os.getpgid(process.pid) == group
+                    ):
+                        found.add(process)
+            return found
+
+        process_guard.terminate_tree(None, set(), discover=discover)
+
+        with suppress(psutil.NoSuchProcess):
+            assert psutil.Process(child_pid).status() == psutil.STATUS_ZOMBIE
+    finally:
+        if child_pid is not None:
+            with suppress(psutil.NoSuchProcess):
+                process = psutil.Process(child_pid)
+                if process.status() != psutil.STATUS_ZOMBIE:
+                    process.kill()
+                    process.wait(timeout=5)
 
 
 def test_bounded_capture_reader_ignores_closed_stream() -> None:
@@ -434,40 +538,60 @@ def test_bounded_capture_reader_ignores_closed_stream() -> None:
 
 def test_bounded_capture_reads_high_numbered_descriptor() -> None:
     read_fd, write_fd = os.pipe()
-    high_fd = 1100
-    os.dup2(read_fd, high_fd)
-    os.close(read_fd)
-
-    class HighStream:
-        closed = False
-
-        def fileno(self) -> int:
-            return high_fd
-
-        def read(self, size: int) -> bytes:
-            return os.read(high_fd, size)
-
-        def close(self) -> None:
-            return
-
-    capture = process_guard._BoundedCapture(1024)
-    stream = HighStream()
-    os.write(write_fd, b"OK\n")
-    os.close(write_fd)
-    capture._streams.append(stream)
-    thread = threading.Thread(
-        target=capture._drain, args=(stream, capture._stdout), daemon=True
-    )
+    open_fds = [read_fd, write_fd]
+    thread: threading.Thread | None = None
     try:
+        try:
+            descriptor = fcntl.fcntl(read_fd, fcntl.F_DUPFD, 1024)
+        except OSError:
+            pytest.skip("high-numbered descriptor is unavailable")
+        open_fds.append(descriptor)
+        os.close(read_fd)
+        open_fds.remove(read_fd)
+
+        class HighStream:
+            closed = False
+
+            def fileno(self) -> int:
+                return descriptor
+
+            def read(self, size: int) -> bytes:
+                return os.read(descriptor, size)
+
+            def close(self) -> None:
+                return
+
+        capture = process_guard._BoundedCapture(1024)
+        stream = HighStream()
+        os.write(write_fd, b"OK\n")
+        os.close(write_fd)
+        open_fds.remove(write_fd)
+        capture._streams.append(stream)
+        thread = threading.Thread(
+            target=capture._drain, args=(stream, capture._stdout), daemon=True
+        )
         thread.start()
         thread.join(2)
         assert not thread.is_alive()
         assert capture.text() == ("OK\n", "")
         capture.finish()
     finally:
-        with suppress(OSError):
-            os.close(high_fd)
-        thread.join(1)
+        for fd in open_fds:
+            with suppress(OSError):
+                os.close(fd)
+        if thread is not None:
+            thread.join(1)
+
+
+def test_high_descriptor_allocation_skips_when_unavailable(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    def deny(*_: Any) -> int:
+        raise OSError("descriptor limit reached")
+
+    monkeypatch.setattr("tests.tooling.test_process_guard.fcntl.fcntl", deny)
+    with pytest.raises(pytest.skip.Exception, match="high-numbered descriptor"):
+        test_bounded_capture_reads_high_numbered_descriptor()
 
 
 def test_bounded_capture_propagates_reader_error() -> None:
@@ -588,6 +712,30 @@ def test_bounded_capture_ignores_read_errors_after_close() -> None:
         with suppress(OSError):
             os.close(read_fd)
         thread.join(1)
+
+
+def test_bounded_capture_reports_selector_construction_failure(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    def fail_selector() -> None:
+        raise OSError("selector construction failed")
+
+    monkeypatch.setattr(
+        "tooling.process_guard.selectors.DefaultSelector", fail_selector
+    )
+    capture = process_guard._BoundedCapture(1024)
+
+    class Stream:
+        closed = False
+
+        def close(self) -> None:
+            return
+
+    stream = Stream()
+    capture._streams.append(stream)
+    capture._drain(stream, capture._stdout)
+    with pytest.raises(ProcessCleanupError, match="selector construction failed"):
+        capture.finish()
 
 
 def test_bounded_capture_records_register_and_unexpected_errors() -> None:

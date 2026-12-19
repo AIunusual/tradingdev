@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any
 import psutil
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Iterable
+    from collections.abc import Callable, Generator, Iterable
 
 CLEANUP_UNVERIFIED_EXIT_CODE = 86
 
@@ -108,8 +108,9 @@ class _BoundedCapture:
                 self._reader_error = error
 
     def _drain(self, stream: Any, target: bytearray) -> None:
-        selector = selectors.DefaultSelector()
+        selector: selectors.BaseSelector | None = None
         try:
+            selector = selectors.DefaultSelector()
             try:
                 selector.register(stream, selectors.EVENT_READ)
             except (OSError, ValueError) as error:
@@ -144,7 +145,8 @@ class _BoundedCapture:
         except Exception as error:
             self._record_reader_error(error)
         finally:
-            selector.close()
+            if selector is not None:
+                selector.close()
 
     def finish(self) -> None:
         deadline = time.monotonic() + _CAPTURE_JOIN_SECONDS
@@ -261,17 +263,28 @@ def terminate_tree(
     descendants: set[psutil.Process] | None = None,
     *,
     wait_seconds: float = _STOP_SECONDS,
+    discover: Callable[[], Iterable[psutil.Process]] | None = None,
 ) -> None:
     """Stop known identities, reporting denied inspection or surviving processes.
 
     Continue observing all known descendants during teardown, including children
-    in independent sessions. Never signal an exited leader's process group.
+    in independent sessions. When a discover callback is supplied, refresh the
+    known set through the end of teardown so a member that exits after creating
+    a replacement child cannot hide that child from cleanup. Never signal an
+    exited leader's process group.
     """
     known = set(descendants or ())
     if leader is not None:
         known.add(leader)
+
+    def refresh() -> None:
+        if discover is not None:
+            known.update(discover())
+
+    refresh()
     inspection_complete = _observe(known)
     for sig in (signal.SIGTERM, signal.SIGKILL):
+        refresh()
         if not any(_alive(process) for process in known):
             break
         _signal_leader(leader, sig)
@@ -282,11 +295,15 @@ def terminate_tree(
                 ):
                     process.send_signal(sig)
         deadline = time.monotonic() + wait_seconds
-        while any(_alive(process) for process in known):
+        while True:
+            refresh()
+            if not any(_alive(process) for process in known):
+                break
             inspection_complete = _observe(known) and inspection_complete
             if time.monotonic() >= deadline:
                 break
             time.sleep(_POLL_SECONDS)
+    refresh()
     survivors = sorted(process.pid for process in known if _alive(process))
     if survivors:
         raise ProcessCleanupError(f"Could not terminate subprocesses: {survivors}")
@@ -354,9 +371,11 @@ def _run(
                 _observe(known)
                 time.sleep(_POLL_SECONDS)
     finally:
+        termination_error: ProcessCleanupError | None = None
         try:
             terminate_tree(leader, known)
         except ProcessCleanupError as error:
+            termination_error = error
             if failure is not None:
                 cleanup_failures = (
                     (error, failure)
@@ -382,10 +401,24 @@ def _run(
                     capture.finish()
                 except ProcessCleanupError as error:
                     if failure is not None:
+                        detail = f"{type(failure).__name__}: {failure}; "
+                        if termination_error is not None:
+                            detail += (
+                                f"cleanup failed: {termination_error}; "
+                                f"capture cleanup failed: {error}"
+                            )
+                        else:
+                            detail += f"cleanup failed: {error}"
                         raise ProcessCleanupError(
-                            f"{type(failure).__name__}: {failure}; "
-                            f"cleanup failed: {error}",
-                            retained_workspaces=error.retained_workspaces,
+                            detail,
+                            retained_workspaces=(
+                                *(
+                                    termination_error.retained_workspaces
+                                    if termination_error is not None
+                                    else ()
+                                ),
+                                *error.retained_workspaces,
+                            ),
                             interrupted=isinstance(failure, KeyboardInterrupt),
                         ) from failure
                     raise
