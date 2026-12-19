@@ -12,7 +12,7 @@ import sys
 import time
 from contextlib import asynccontextmanager, suppress
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import psutil
 import pytest
@@ -1313,6 +1313,23 @@ def test_process_alive_treats_vanished_identity_as_dead() -> None:
     assert codebuddy_harness._process_alive(None) is False
     assert codebuddy_harness._process_alive(Vanished()) is False
     assert codebuddy_harness._process_alive(Denied()) is True
+
+
+def test_settle_reader_after_interrupt_closes_stdout_transport() -> None:
+    class Transport:
+        closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    async def scenario() -> None:
+        reader = asyncio.create_task(asyncio.sleep(30))
+        transport = Transport()
+        stdout = cast("asyncio.StreamReader", SimpleNamespace(_transport=transport))
+        await codebuddy_harness._settle_reader_after_interrupt(reader, stdout)
+        assert transport.closed
+
+    asyncio.run(scenario())
 
 
 def test_settle_reader_after_interrupt_ignores_a_failed_reader() -> None:
@@ -3550,9 +3567,9 @@ def test_final_wait_timeout_settles_the_reader(
     settled: list[int] = []
     original_settle = codebuddy_harness._settle_reader_after_interrupt
 
-    async def record_settle(reader: asyncio.Future[Any]) -> None:
+    async def record_settle(reader: asyncio.Future[Any], stdout: Any = None) -> None:
         settled.append(id(reader))
-        await original_settle(reader)
+        await original_settle(reader, stdout)
 
     monkeypatch.setattr(
         codebuddy_harness, "_settle_reader_after_interrupt", record_settle
@@ -3651,7 +3668,7 @@ def test_failure_diagnostics_omit_a_signed_cli_event_and_stderr(
 
 
 @pytest.mark.parametrize(
-    ("late_event", "expected"),
+    "late_event",
     [
         (
             "{'type': 'assistant', 'message': {'content': ["
@@ -3659,23 +3676,41 @@ def test_failure_diagnostics_omit_a_signed_cli_event_and_stderr(
             "'input': {'toolName': 'mcp__tradingdev__list_strategies', "
             "'params': {}}}, "
             "{'type': 'tool_result', 'tool_use_id': 'late-1', "
-            "'content': [{'type': 'text', 'text': '[]'}]}]}}",
-            "emitted tool calls after the result event",
+            "'content': [{'type': 'text', 'text': '[]'}]}]}}"
         ),
         (
             "{'type': 'assistant', 'message': {'content': ["
             "{'type': 'tool_use', 'id': 'late-1', 'name': 'DeferExecuteTool', "
             "'input': {'toolName': 'mcp__tradingdev__list_strategies', "
-            "'params': {}}}]}}",
-            "Missing tool result for list_strategies",
+            "'params': {}}}]}}"
+        ),
+        (
+            "{'type': 'assistant', 'message': {'content': ["
+            "{'type': 'tool_use', 'id': 'late-search', 'name': 'ToolSearch', "
+            "'input': {'tool_names': ['list_strategies']}}]}}"
+        ),
+        (
+            "{'type': 'assistant', 'message': {'content': ["
+            "{'type': 'tool_use', 'id': 'late-wait', "
+            "'name': 'WaitForMcpServers', "
+            "'input': {'servers': ['tradingdev']}}]}}"
+        ),
+        (
+            "{'type': 'assistant', 'message': {'content': ["
+            "{'type': 'tool_use', 'id': 'late-native', 'name': 'Bash', "
+            "'input': {'command': 'echo hi'}}]}}"
+        ),
+        (
+            "{'type': 'assistant', 'message': {'content': ["
+            "{'type': 'tool_result', 'tool_use_id': 'late-result', "
+            "'content': [{'type': 'text', 'text': '[]'}]}]}}"
         ),
     ],
 )
-def test_late_tool_call_after_result_is_rejected(
+def test_late_tool_activity_after_result_is_rejected(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     late_event: str,
-    expected: str,
 ) -> None:
     fake = tmp_path / "fake-codebuddy"
     fake.write_text(
@@ -3691,10 +3726,131 @@ def test_late_tool_call_after_result_is_rejected(
     fake.chmod(0o755)
     monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
 
-    with pytest.raises(AssertionError, match="after the result event") as error:
+    with pytest.raises(
+        AssertionError,
+        match="emitted tool activity after the result event",
+    ):
         asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
 
-    assert expected in str(error.value)
+
+def test_late_non_tool_event_after_result_is_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    break\n"
+        "print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n"
+        "print(json.dumps({'type': 'system', 'subtype': 'init', "
+        "'tools': []}), flush=True)\n"
+        "print(json.dumps({'type': 'assistant', 'message': {"
+        "'content': 'plain'}}), flush=True)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    calls = asyncio.run(codebuddy_harness.run_codebuddy(tmp_path, "prompt"))
+
+    assert calls == []
+
+
+def test_between_turn_cli_exit_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    break\n"
+        "print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    async def reply(turn: Any) -> str:
+        assert turn.number == 1
+        await asyncio.sleep(0.1)
+        return "second"
+
+    with pytest.raises(AssertionError, match="exited before returning a result"):
+        asyncio.run(
+            codebuddy_harness.run_codebuddy(tmp_path, "prompt", user_reply=reply)
+        )
+
+
+def test_between_turn_reader_failure_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(codebuddy_harness, "_MAX_EVENTS", 2)
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    break\n"
+        "print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': 'ok'}), flush=True)\n"
+        "print(json.dumps({'type': 'system', 'subtype': 'init', "
+        "'tools': []}), flush=True)\n"
+        "print(json.dumps({'type': 'system', 'subtype': 'init', "
+        "'tools': []}), flush=True)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    async def reply(turn: Any) -> str:
+        assert turn.number == 1
+        await asyncio.sleep(0.1)
+        return "second"
+
+    with pytest.raises(AssertionError, match="stdout reader failed between turns"):
+        asyncio.run(
+            codebuddy_harness.run_codebuddy(tmp_path, "prompt", user_reply=reply)
+        )
+
+
+def test_between_turn_tool_activity_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys\n"
+        "for index, line in enumerate(sys.stdin):\n"
+        "    def emit(event): print(json.dumps(event), flush=True)\n"
+        "    emit({'type': 'result', 'subtype': 'success', "
+        "'result': f'reply {index}'})\n"
+        "    if index == 0:\n"
+        "        emit({'type': 'assistant', 'message': {'content': [\n"
+        "            {'type': 'tool_use', 'id': 'between-1', "
+        "'name': 'DeferExecuteTool', 'input': {\n"
+        "                'toolName': 'mcp__tradingdev__list_strategies', "
+        "'params': {}}}]}})\n"
+        "        emit({'type': 'assistant', 'message': {'content': [\n"
+        "            {'type': 'tool_result', 'tool_use_id': 'between-1', "
+        "'content': [{'type': 'text', 'text': '[]'}]}]}})\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    async def reply(turn: Any) -> str:
+        assert turn.number == 1
+        await asyncio.sleep(0.1)
+        return "second"
+
+    with pytest.raises(AssertionError, match="between turns"):
+        asyncio.run(
+            codebuddy_harness.run_codebuddy(tmp_path, "prompt", user_reply=reply)
+        )
 
 
 def test_stdout_byte_budget_fails_the_run(
@@ -3957,9 +4113,9 @@ def test_stdin_close_settlement_cancellation_preserves_failure_and_retains_works
     settled: list[int] = []
     original_settle = codebuddy_harness._settle_reader_after_interrupt
 
-    async def record_settle(reader: asyncio.Future[Any]) -> None:
+    async def record_settle(reader: asyncio.Future[Any], stdout: Any = None) -> None:
         settled.append(id(reader))
-        await original_settle(reader)
+        await original_settle(reader, stdout)
 
     monkeypatch.setattr(
         codebuddy_harness, "_settle_reader_after_interrupt", record_settle

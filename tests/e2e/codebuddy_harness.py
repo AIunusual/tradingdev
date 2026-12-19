@@ -158,24 +158,33 @@ async def _settle_stdin_close(
     return settled
 
 
-async def _settle_reader_after_interrupt(reader: asyncio.Future[Any]) -> None:
-    """Stop a shielded stdout reader before leaving a cancelled shutdown."""
-    reader.cancel()
-    for _ in range(2):
-        try:
-            done, _ = await asyncio.wait({reader}, timeout=_READER_SETTLE_SECONDS)
-        except asyncio.CancelledError:
-            if reader.done():
-                return
-            continue
-        if reader in done:
+async def _settle_reader_after_interrupt(
+    reader: asyncio.Future[Any],
+    stdout: asyncio.StreamReader | None = None,
+) -> None:
+    """Stop a shielded stdout reader and close its read transport."""
+    try:
+        reader.cancel()
+        for _ in range(2):
             try:
-                reader.result()
+                done, _ = await asyncio.wait({reader}, timeout=_READER_SETTLE_SECONDS)
             except asyncio.CancelledError:
+                if reader.done():
+                    return
+                continue
+            if reader in done:
+                try:
+                    reader.result()
+                except asyncio.CancelledError:
+                    return
+                except Exception:
+                    return
                 return
-            except Exception:
-                return
-            return
+    finally:
+        transport = getattr(stdout, "_transport", None)
+        if transport is not None:
+            with suppress(Exception):
+                transport.close()
 
 
 async def _wait_for_leader_exit(
@@ -323,6 +332,24 @@ def codebuddy_calls(
     return calls
 
 
+def _has_tool_activity(events: list[dict[str, Any]]) -> bool:
+    """Detect any tool use or result block, including discovery tools."""
+    for event in events:
+        message = event.get("message")
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if isinstance(block, dict) and block.get("type") in {
+                "tool_use",
+                "tool_result",
+            }:
+                return True
+    return False
+
+
 def final_turn_text(events: list[dict[str, Any]]) -> str:
     """Read the completed assistant reply without treating tool progress as final."""
     for event in reversed(events):
@@ -467,6 +494,36 @@ async def run_codebuddy(
             if time.monotonic() >= deadline:
                 raise TimeoutError
 
+        def record_event(event: dict[str, Any]) -> None:
+            events.append(event)
+            if event_log is not None:
+                event_log.write(
+                    json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
+                )
+                event_log.flush()
+
+        def audit_between_turns() -> None:
+            nonlocal turn_event_start
+            between: list[dict[str, Any]] = []
+            while True:
+                try:
+                    queued = queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+                if queued is None:
+                    raise AssertionError(
+                        "CodeBuddy CLI exited before returning a result"
+                    )
+                if isinstance(queued, BaseException):
+                    raise AssertionError(
+                        f"CodeBuddy stdout reader failed between turns: {queued}"
+                    ) from queued
+                record_event(queued)
+                between.append(queued)
+            if _has_tool_activity(between):
+                raise AssertionError("CodeBuddy emitted tool activity between turns")
+            turn_event_start = len(events)
+
         try:
             try:
                 identity = process_identity(process.pid)
@@ -509,13 +566,7 @@ async def run_codebuddy(
                         raise AssertionError(
                             "CodeBuddy CLI exited before returning a result"
                         )
-                    events.append(event)
-                    if event_log is not None:
-                        event_log.write(
-                            json.dumps(event, ensure_ascii=False, separators=(",", ":"))
-                            + "\n"
-                        )
-                        event_log.flush()
+                    record_event(event)
                     if event.get("type") != "result":
                         continue
                     check_deadline()
@@ -553,8 +604,8 @@ async def run_codebuddy(
                     assert turn_number < max_turns, (
                         f"Model exceeded {max_turns} conversation turns"
                     )
+                    audit_between_turns()
                     turn_number += 1
-                    turn_event_start = len(events)
                     turn_call_start = len(calls)
                     stage = f"turn {turn_number}"
                     await send_message(reply)
@@ -686,7 +737,7 @@ async def run_codebuddy(
                             conversation_error = error
                         else:
                             _attach_retention_marker(conversation_error, marker, detail)
-                        await _settle_reader_after_interrupt(reader)
+                        await _settle_reader_after_interrupt(reader, process.stdout)
                         raise error
                     if not stdin_settled:
                         detail = (
@@ -720,10 +771,12 @@ async def run_codebuddy(
                                 _attach_retention_marker(
                                     conversation_error, marker, detail
                                 )
-                                await _settle_reader_after_interrupt(reader)
+                                await _settle_reader_after_interrupt(
+                                    reader, process.stdout
+                                )
                                 raise
                             error.add_note(detail)
-                            await _settle_reader_after_interrupt(reader)
+                            await _settle_reader_after_interrupt(reader, process.stdout)
                             raise error from marker
                         except BaseException as error:
                             detail = "CodeBuddy final leader wait was interrupted"
@@ -737,7 +790,7 @@ async def run_codebuddy(
                                 _attach_retention_marker(
                                     conversation_error, marker, detail
                                 )
-                            await _settle_reader_after_interrupt(reader)
+                            await _settle_reader_after_interrupt(reader, process.stdout)
                             raise error
                     else:
                         exit_code = leader_exit_code
@@ -748,7 +801,7 @@ async def run_codebuddy(
                                 timeout=_READER_SETTLE_SECONDS,
                             )
                         except TimeoutError as error:
-                            await _settle_reader_after_interrupt(reader)
+                            await _settle_reader_after_interrupt(reader, process.stdout)
                             detail = "CodeBuddy stdout reader did not finish"
                             marker = ProcessCleanupError(detail)
                             marker.retain(root, "CodeBuddy test workspace")
@@ -773,7 +826,7 @@ async def run_codebuddy(
                                 _attach_retention_marker(
                                     conversation_error, marker, detail
                                 )
-                            await _settle_reader_after_interrupt(reader)
+                            await _settle_reader_after_interrupt(reader, process.stdout)
                             raise error
                     if reader.done():
                         reader.result()
@@ -791,20 +844,9 @@ async def run_codebuddy(
                                 break
                             if isinstance(queued, dict):
                                 late_events.append(queued)
-                        try:
-                            late_calls = codebuddy_calls(
-                                late_events, allowed_tools=allowed
-                            )
-                        except AssertionError as error:
+                        if _has_tool_activity(late_events):
                             failure = AssertionError(
-                                "CodeBuddy emitted tool activity after the "
-                                f"result event: {error}"
-                            )
-                            conversation_error = failure
-                            raise failure from error
-                        if late_calls:
-                            failure = AssertionError(
-                                "CodeBuddy emitted tool calls after the result event"
+                                "CodeBuddy emitted tool activity after the result event"
                             )
                             conversation_error = failure
                             raise failure
