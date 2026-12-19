@@ -107,6 +107,11 @@ class _BoundedCapture:
             if self._reader_error is None:
                 self._reader_error = error
 
+    @property
+    def reader_error(self) -> BaseException | None:
+        with self._lock:
+            return self._reader_error
+
     def _drain(self, stream: Any, target: bytearray) -> None:
         selector: selectors.BaseSelector | None = None
         try:
@@ -355,10 +360,16 @@ def _run(
             # before attributing the observer's delay to the child timeout.
             if process.poll() is not None:
                 break
-            if capture is not None and capture.exceeded:
-                raise OutputLimitExceeded(
-                    f"Captured output exceeded {capture.limit} bytes"
-                )
+            if capture is not None:
+                if capture.exceeded:
+                    raise OutputLimitExceeded(
+                        f"Captured output exceeded {capture.limit} bytes"
+                    )
+                reader_error = capture.reader_error
+                if reader_error is not None:
+                    raise ProcessCleanupError(
+                        f"Captured output reader failed: {reader_error}"
+                    ) from reader_error
             if time.monotonic() >= deadline:
                 raise subprocess.TimeoutExpired(command, timeout)
             time.sleep(_POLL_SECONDS)
@@ -372,27 +383,12 @@ def _run(
                 time.sleep(_POLL_SECONDS)
     finally:
         termination_error: ProcessCleanupError | None = None
+        capture_error: ProcessCleanupError | None = None
         try:
-            terminate_tree(leader, known)
-        except ProcessCleanupError as error:
-            termination_error = error
-            if failure is not None:
-                cleanup_failures = (
-                    (error, failure)
-                    if isinstance(failure, ProcessCleanupError)
-                    else (error,)
-                )
-                raise ProcessCleanupError(
-                    f"{type(failure).__name__}: {failure}; cleanup failed: {error}",
-                    retained_workspaces=(
-                        root
-                        for cleanup in cleanup_failures
-                        for root in cleanup.retained_workspaces
-                    ),
-                    interrupted=isinstance(failure, KeyboardInterrupt)
-                    or any(cleanup.interrupted for cleanup in cleanup_failures),
-                ) from failure
-            raise
+            try:
+                terminate_tree(leader, known)
+            except ProcessCleanupError as error:
+                termination_error = error
         finally:
             if process.poll() is not None:
                 process.wait()
@@ -400,28 +396,60 @@ def _run(
                 try:
                     capture.finish()
                 except ProcessCleanupError as error:
-                    if failure is not None:
-                        detail = f"{type(failure).__name__}: {failure}; "
-                        if termination_error is not None:
-                            detail += (
-                                f"cleanup failed: {termination_error}; "
-                                f"capture cleanup failed: {error}"
-                            )
-                        else:
-                            detail += f"cleanup failed: {error}"
-                        raise ProcessCleanupError(
-                            detail,
-                            retained_workspaces=(
-                                *(
-                                    termination_error.retained_workspaces
-                                    if termination_error is not None
-                                    else ()
-                                ),
-                                *error.retained_workspaces,
-                            ),
-                            interrupted=isinstance(failure, KeyboardInterrupt),
-                        ) from failure
-                    raise
+                    capture_error = error
+        if failure is not None:
+            if (
+                termination_error is None
+                and capture_error is not None
+                and isinstance(failure, ProcessCleanupError)
+                and failure.__cause__ is not None
+                and failure.__cause__ is capture_error.__cause__
+            ):
+                raise failure
+            if termination_error is not None or capture_error is not None:
+                detail = f"{type(failure).__name__}: {failure}; "
+                if termination_error is not None and capture_error is not None:
+                    detail += (
+                        f"cleanup failed: {termination_error}; "
+                        f"capture cleanup failed: {capture_error}"
+                    )
+                elif termination_error is not None:
+                    detail += f"cleanup failed: {termination_error}"
+                else:
+                    assert capture_error is not None
+                    detail += f"cleanup failed: {capture_error}"
+                raise ProcessCleanupError(
+                    detail,
+                    retained_workspaces=(
+                        *(
+                            termination_error.retained_workspaces
+                            if termination_error is not None
+                            else ()
+                        ),
+                        *(
+                            capture_error.retained_workspaces
+                            if capture_error is not None
+                            else ()
+                        ),
+                    ),
+                    interrupted=isinstance(failure, KeyboardInterrupt)
+                    or (termination_error is not None and termination_error.interrupted)
+                    or (capture_error is not None and capture_error.interrupted),
+                ) from failure
+        elif termination_error is not None and capture_error is not None:
+            raise ProcessCleanupError(
+                f"cleanup failed: {termination_error}; "
+                f"capture cleanup failed: {capture_error}",
+                retained_workspaces=(
+                    *termination_error.retained_workspaces,
+                    *capture_error.retained_workspaces,
+                ),
+                interrupted=termination_error.interrupted or capture_error.interrupted,
+            ) from termination_error
+        elif termination_error is not None:
+            raise termination_error
+        elif capture_error is not None:
+            raise capture_error
     if failure is not None:
         if process.returncode == CLEANUP_UNVERIFIED_EXIT_CODE:
             raise ProcessCleanupError(

@@ -474,6 +474,79 @@ def test_bounded_capture_cleanup_failure_reports_termination_error(
         stack.close()
 
 
+def test_normal_exit_reports_both_cleanup_failures(
+    monkeypatch: MonkeyPatch, tmp_path: Path
+) -> None:
+    def fail_termination(leader: Any, known: Any = None) -> None:
+        del leader, known
+        raise ProcessCleanupError("Could not terminate subprocesses: [4242]")
+
+    def fail_capture(self: Any) -> None:
+        del self
+        raise ProcessCleanupError(
+            "Captured output reader was still active at the cleanup deadline"
+        )
+
+    monkeypatch.setattr(process_guard, "terminate_tree", fail_termination)
+    monkeypatch.setattr(process_guard._BoundedCapture, "finish", fail_capture)
+    with pytest.raises(ProcessCleanupError) as error:
+        run_captured(
+            [sys.executable, "-c", "print('ok')"],
+            cwd=tmp_path,
+            env=dict(os.environ),
+            timeout=5,
+            max_output_bytes=1024,
+        )
+    message = str(error.value)
+    assert "Could not terminate subprocesses: [4242]" in message
+    assert "Captured output reader was still active" in message
+    assert "[4242]" in str(error.value.payload()["message"])
+    assert isinstance(error.value.__cause__, ProcessCleanupError)
+
+
+def test_run_stops_when_capture_reader_fails(
+    monkeypatch: MonkeyPatch, tmp_path: Path
+) -> None:
+    def fail_selector() -> None:
+        raise OSError("selector construction failed")
+
+    monkeypatch.setattr(
+        "tooling.process_guard.selectors.DefaultSelector", fail_selector
+    )
+    started = time.monotonic()
+    with pytest.raises(
+        ProcessCleanupError, match="selector construction failed"
+    ) as error:
+        run_captured(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            cwd=tmp_path,
+            env=dict(os.environ),
+            timeout=10,
+            max_output_bytes=1024,
+        )
+    assert time.monotonic() - started < 5
+    assert isinstance(error.value.__cause__, OSError)
+
+
+def _cleanup_late_group_fixture(
+    leader: subprocess.Popen[bytes],
+    leader_identity: psutil.Process,
+    child_pid_path: Path,
+    child_pid: int | None,
+) -> None:
+    """Stop the fixture leader and sleeper, reading the child id if needed."""
+    if child_pid is None:
+        with suppress(OSError, ValueError):
+            child_pid = int(child_pid_path.read_text().strip())
+    if child_pid is not None:
+        with suppress(psutil.NoSuchProcess, ProcessLookupError):
+            psutil.Process(child_pid).kill()
+    with suppress(psutil.NoSuchProcess, ProcessLookupError):
+        leader_identity.kill()
+    with suppress(subprocess.TimeoutExpired):
+        leader.wait(timeout=5)
+
+
 def test_terminate_tree_discovers_late_group_process(tmp_path: Path) -> None:
     child_pid_path = tmp_path / "late-child.pid"
     script = (
@@ -484,10 +557,11 @@ def test_terminate_tree_discovers_late_group_process(tmp_path: Path) -> None:
         f"Path({str(child_pid_path)!r}).write_text(str(child.pid))\n"
     )
     leader = subprocess.Popen([sys.executable, "-c", script], start_new_session=True)
+    leader_identity = psutil.Process(leader.pid)
     child_pid: int | None = None
     try:
         group = leader.pid
-        created_after = psutil.Process(leader.pid).create_time() - 0.01
+        created_after = leader_identity.create_time() - 0.01
         leader.wait(timeout=5)
         child_pid = int(child_pid_path.read_text())
         child = psutil.Process(child_pid)
@@ -515,12 +589,32 @@ def test_terminate_tree_discovers_late_group_process(tmp_path: Path) -> None:
         with suppress(psutil.NoSuchProcess):
             assert psutil.Process(child_pid).status() == psutil.STATUS_ZOMBIE
     finally:
-        if child_pid is not None:
-            with suppress(psutil.NoSuchProcess):
-                process = psutil.Process(child_pid)
-                if process.status() != psutil.STATUS_ZOMBIE:
-                    process.kill()
-                    process.wait(timeout=5)
+        _cleanup_late_group_fixture(leader, leader_identity, child_pid_path, child_pid)
+
+
+def test_late_group_fixture_cleanup_reads_child_identity(tmp_path: Path) -> None:
+    child_pid_path = tmp_path / "late-child.pid"
+    script = (
+        "import subprocess, sys, time\nfrom pathlib import Path\n"
+        "child = subprocess.Popen([sys.executable, '-c', "
+        "'import time; time.sleep(30)'], stdout=subprocess.DEVNULL, "
+        "stderr=subprocess.DEVNULL)\n"
+        f"Path({str(child_pid_path)!r}).write_text(str(child.pid))\n"
+        "time.sleep(30)\n"
+    )
+    leader = subprocess.Popen([sys.executable, "-c", script], start_new_session=True)
+    leader_identity = psutil.Process(leader.pid)
+    try:
+        deadline = time.monotonic() + 5
+        while not child_pid_path.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        child_pid = int(child_pid_path.read_text())
+        _cleanup_late_group_fixture(leader, leader_identity, child_pid_path, None)
+        assert leader.poll() is not None
+        with suppress(psutil.NoSuchProcess):
+            assert psutil.Process(child_pid).status() == psutil.STATUS_ZOMBIE
+    finally:
+        _cleanup_late_group_fixture(leader, leader_identity, child_pid_path, None)
 
 
 def test_bounded_capture_reader_ignores_closed_stream() -> None:
