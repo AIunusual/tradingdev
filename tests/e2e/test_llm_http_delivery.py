@@ -19,7 +19,11 @@ from tests.app.test_diagnostics import analysis
 from tests.app.test_report_service import _save
 from tests.e2e.codex_harness import run_codex
 from tests.e2e.conversation_user import _assert_summary, assert_undelivered_confirmation
-from tests.e2e.llm_client import codex_calls, run_local_model
+from tests.e2e.llm_client import (
+    DIRECT_MCP_PROVIDERS,
+    codex_calls,
+    run_direct_mcp_model,
+)
 from tests.mcp.http_harness import http_plan_server
 from tradingdev.adapters.storage.filesystem import WorkspacePaths
 from tradingdev.adapters.storage.sqlite import SQLiteStore
@@ -180,12 +184,11 @@ def test_remote_http_reading_and_followup(
                 "tool_names": names,
             }
             calls: list[ToolCall]
-            if pytestconfig.getoption("llm_provider") == "local":
-                calls = await run_local_model(
+            if pytestconfig.getoption("llm_provider") in DIRECT_MCP_PROVIDERS:
+                calls = await run_direct_mcp_model(
                     client,
                     request,
-                    base_url=pytestconfig.getoption("llm_base_url"),
-                    temperature=pytestconfig.getoption("llm_temperature"),
+                    pytestconfig,
                     **options,
                 )
             else:

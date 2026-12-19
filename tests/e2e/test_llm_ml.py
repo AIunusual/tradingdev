@@ -19,7 +19,13 @@ from tests.app.test_run_metrics import _publish, _scope
 from tests.data_cache import seed_market_cache
 from tests.e2e.codex_harness import run_codex
 from tests.e2e.conversation import visible_text
-from tests.e2e.llm_client import ToolCall, codex_calls, run_local_model
+from tests.e2e.llm_client import (
+    DIRECT_MCP_PROVIDERS,
+    LIVE_LLM_PROVIDERS,
+    ToolCall,
+    codex_calls,
+    run_direct_mcp_model,
+)
 from tests.e2e.ml_report_evidence import (
     ML_REPORT_REQUEST,
     _reject_unsupported_sample_claims,
@@ -521,12 +527,11 @@ def test_natural_request_interprets_training_provenance(
                 )
                 assert all(name not in case.request for name in names)
                 options["tool_names"] = names
-                if pytestconfig.getoption("llm_provider") == "local":
-                    return await run_local_model(
+                if pytestconfig.getoption("llm_provider") in DIRECT_MCP_PROVIDERS:
+                    return await run_direct_mcp_model(
                         client,
                         case.request,
-                        base_url=pytestconfig.getoption("llm_base_url"),
-                        temperature=pytestconfig.getoption("llm_temperature"),
+                        pytestconfig,
                         **options,
                     )
             return codex_calls(await run_codex(workspace.root, case.request, **options))
@@ -554,7 +559,7 @@ def test_natural_request_interprets_training_provenance(
 @pytest.mark.live_llm
 def test_llm_ml_pipeline(pytestconfig: pytest.Config) -> None:
     provider = pytestconfig.getoption("llm_provider")
-    assert provider in {"codex", "local"}, "Use scripts/check-llm.sh codex|local"
+    assert provider in LIVE_LLM_PROVIDERS
     with temporary_mcp_workspace() as workspace:
         seed_ml_markets(workspace)
         turns: list[ModelTurn] = []
@@ -576,11 +581,10 @@ def test_llm_ml_pipeline(pytestconfig: pytest.Config) -> None:
                     await run_codex(workspace.root, ML_PROMPT, **options)
                 )
             async with workspace.connect() as client:
-                return await run_local_model(
+                return await run_direct_mcp_model(
                     client,
                     ML_PROMPT,
-                    base_url=pytestconfig.getoption("llm_base_url"),
-                    temperature=pytestconfig.getoption("llm_temperature"),
+                    pytestconfig,
                     **options,
                 )
 
@@ -686,12 +690,11 @@ def test_natural_request_discovers_rule_and_repairs_threshold(
                 )
                 assert all(name not in request + correction for name in names)
                 options["tool_names"] = names
-                if pytestconfig.getoption("llm_provider") == "local":
-                    return await run_local_model(
+                if pytestconfig.getoption("llm_provider") in DIRECT_MCP_PROVIDERS:
+                    return await run_direct_mcp_model(
                         client,
                         request,
-                        base_url=pytestconfig.getoption("llm_base_url"),
-                        temperature=pytestconfig.getoption("llm_temperature"),
+                        pytestconfig,
                         **options,
                     )
             return codex_calls(await run_codex(workspace.root, request, **options))
@@ -740,7 +743,7 @@ def test_natural_request_discovers_rule_and_repairs_threshold(
 @pytest.mark.live_llm
 def test_natural_request_discovers_saved_ml_report(pytestconfig: pytest.Config) -> None:
     provider = pytestconfig.getoption("llm_provider")
-    assert provider in {"codex", "local"}, "Use scripts/check-llm.sh codex|local"
+    assert provider in LIVE_LLM_PROVIDERS
     with temporary_mcp_workspace() as workspace:
         entries = seed_ml_report_candidates(WorkspacePaths(workspace.workspace))
         turns: list[ModelTurn] = []
@@ -768,12 +771,11 @@ def test_natural_request_discovers_saved_ml_report(pytestconfig: pytest.Config) 
                     flush=True,
                 )
                 options["tool_names"] = names
-                if provider == "local":
-                    return await run_local_model(
+                if provider in DIRECT_MCP_PROVIDERS:
+                    return await run_direct_mcp_model(
                         client,
                         ML_REPORT_REQUEST,
-                        base_url=pytestconfig.getoption("llm_base_url"),
-                        temperature=pytestconfig.getoption("llm_temperature"),
+                        pytestconfig,
                         **options,
                     )
             return codex_calls(
@@ -881,12 +883,11 @@ def test_natural_request_discovers_rolling_evidence(
                 )
                 assert all(name not in request for name in names)
                 options["tool_names"] = names
-                if pytestconfig.getoption("llm_provider") == "local":
-                    return await run_local_model(
+                if pytestconfig.getoption("llm_provider") in DIRECT_MCP_PROVIDERS:
+                    return await run_direct_mcp_model(
                         client,
                         request,
-                        base_url=pytestconfig.getoption("llm_base_url"),
-                        temperature=pytestconfig.getoption("llm_temperature"),
+                        pytestconfig,
                         **options,
                     )
             return codex_calls(await run_codex(workspace.root, request, **options))

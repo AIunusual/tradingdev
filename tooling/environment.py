@@ -129,10 +129,16 @@ def require_codex() -> str:
         with process_workspace(
             prefix="tradingdev-codex-environment-", label="Codex login probe"
         ) as root:
+            env = {
+                key: value
+                for key, value in os.environ.items()
+                if key != "GEMINI_API_KEY"
+            }
+            env["XDG_CACHE_HOME"] = str(root / "cache")
             result = run_captured(
                 [binary, "login", "status"],
                 cwd=root,
-                env={**os.environ, "XDG_CACHE_HOME": str(root / "cache")},
+                env=env,
                 timeout=15,
             )
     except (OSError, subprocess.SubprocessError) as error:
@@ -145,6 +151,72 @@ def require_codex() -> str:
             "Run the selected CLI with 'login', then 'login status'."
         )
     return binary
+
+
+GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
+
+
+def gemini_service_url(base_url: str) -> str:
+    """Require HTTPS for remote endpoints; allow HTTP only on local loopback."""
+    diagnostic = (
+        "--gemini-base-url must be an HTTPS URL (or local loopback HTTP) "
+        "without embedded credentials, query parameters, or fragments"
+    )
+    if (
+        not base_url
+        or any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in base_url)
+        or "?" in base_url
+        or "#" in base_url
+    ):
+        raise EnvironmentCheckError(diagnostic)
+    try:
+        parsed = urlsplit(base_url)
+        _ = parsed.port
+    except ValueError as error:
+        raise EnvironmentCheckError(diagnostic) from error
+    import httpx
+
+    try:
+        httpx.URL(base_url)
+    except httpx.InvalidURL as error:
+        raise EnvironmentCheckError(diagnostic) from error
+    loopback = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+    scheme_valid = parsed.scheme == "https" or (parsed.scheme == "http" and loopback)
+    if (
+        not scheme_valid
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or "@" in parsed.netloc
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise EnvironmentCheckError(diagnostic)
+    return base_url.rstrip("/")
+
+
+def validate_gemini_api_key(raw: str | None) -> str:
+    """Validate GEMINI_API_KEY header syntax without echoing the secret."""
+    key = (raw or "").strip()
+    if not key:
+        raise EnvironmentCheckError(
+            "GEMINI_API_KEY is unset or empty. "
+            "Export a Google AI Studio API key before running Gemini live tests."
+        )
+    if not all(0x21 <= ord(ch) <= 0x7E for ch in key):
+        raise EnvironmentCheckError(
+            "GEMINI_API_KEY must contain visible ASCII characters without spaces "
+            "or control characters."
+        )
+    return key
+
+
+def require_gemini_api(base_url: str = GEMINI_API_BASE_URL) -> str:
+    """Check endpoint and, for HTTPS endpoints, GEMINI_API_KEY header syntax."""
+    normalized = gemini_service_url(base_url)
+    if urlsplit(normalized).scheme == "https":
+        validate_gemini_api_key(os.environ.get("GEMINI_API_KEY"))
+    return normalized
 
 
 def local_service_address(base_url: str) -> tuple[str, int]:

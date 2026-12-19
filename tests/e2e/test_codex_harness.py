@@ -521,6 +521,40 @@ def test_verifier_reaps_process_when_cleanup_verification_fails(
     assert not root.exists()
 
 
+def test_verifier_excludes_gemini_api_key_from_subprocess_env(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "secret-verifier-key")
+    captured_envs: list[dict[str, str]] = []
+    original_popen = subprocess.Popen
+
+    def spawn(_command: list[str], **kwargs: Any) -> subprocess.Popen[str]:
+        captured_envs.append(dict(kwargs["env"]))
+        script = (
+            "import os; from pathlib import Path; "
+            "assert 'GEMINI_API_KEY' not in os.environ; "
+            "Path('verifier.ready').touch()"
+        )
+        return original_popen(
+            [sys.executable, "-c", script],
+            cwd=kwargs["cwd"],
+            env=kwargs["env"],
+            stdin=kwargs["stdin"],
+            stdout=kwargs["stdout"],
+            stderr=kwargs["stderr"],
+            text=kwargs["text"],
+            start_new_session=kwargs["start_new_session"],
+        )
+
+    monkeypatch.setattr(subprocess, "Popen", spawn)
+    with TemporaryDirectory(prefix="tradingdev-verifier-env-") as temporary:
+        root = Path(temporary)
+        codex_harness.verify_generated_strategy(root, timeout_seconds=5)
+    assert len(captured_envs) == 1
+    assert "GEMINI_API_KEY" not in captured_envs[0]
+    assert not root.exists()
+
+
 def test_codex_rejected_tool_response_can_be_repaired_without_losing_attempts(
     monkeypatch: MonkeyPatch,
 ) -> None:

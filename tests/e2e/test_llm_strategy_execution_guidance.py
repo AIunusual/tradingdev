@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
 
@@ -16,7 +17,14 @@ import pytest
 
 from tests.e2e.codex_harness import run_codex
 from tests.e2e.discovery_workflow import verify_readonly_attempts
-from tests.e2e.llm_client import ToolCall, codex_calls, run_local_model
+from tests.e2e.gemini_client import _redact_secret, _redact_value
+from tests.e2e.llm_client import (
+    DIRECT_MCP_PROVIDERS,
+    LIVE_LLM_PROVIDERS,
+    ToolCall,
+    codex_calls,
+    run_direct_mcp_model,
+)
 from tests.e2e.report_delivery import verify_no_execution_attempts
 from tests.e2e.strategy_execution_guidance import (
     GUIDANCE_PROMPT,
@@ -67,24 +75,24 @@ def test_natural_generated_runtime_boundary_guidance(
                     for tool in tools
                     if tool.annotations and tool.annotations.read_only_hint is True
                 )
-                if pytestconfig.getoption("llm_provider") == "local":
-                    return await run_local_model(
+                if pytestconfig.getoption("llm_provider") in DIRECT_MCP_PROVIDERS:
+                    return await run_direct_mcp_model(
                         client,
                         request,
-                        base_url=pytestconfig.getoption("llm_base_url"),
-                        temperature=pytestconfig.getoption("llm_temperature"),
+                        pytestconfig,
                         **options,
                     )
             return codex_calls(await run_codex(workspace.root, request, **options))
 
         calls = asyncio.run(run())
         verify_readonly_attempts(calls, readonly_tools)
+        gemini_key = os.environ.get("GEMINI_API_KEY", "")
         assert any(
             call.name == "get_strategy_contract"
             and call.result.get("section") == "runtime"
             and call.result.get("content", {}).get("limits_schema")
             for call in calls
-        ), calls
+        ), [_redact_value(asdict(call), gemini_key) for call in calls]
         assert turns and turns[-1].text.strip()
         print("[runtime-boundary] Final model reply:\n" + turns[-1].text, flush=True)
     assert not workspace.root.exists()
@@ -131,12 +139,11 @@ def test_llm_terminal_cash_explanation(pytestconfig: pytest.Config) -> None:
                     for tool in tools
                     if tool.annotations and tool.annotations.read_only_hint is True
                 )
-                if pytestconfig.getoption("llm_provider") == "local":
-                    return await run_local_model(
+                if pytestconfig.getoption("llm_provider") in DIRECT_MCP_PROVIDERS:
+                    return await run_direct_mcp_model(
                         client,
                         request,
-                        base_url=pytestconfig.getoption("llm_base_url"),
-                        temperature=pytestconfig.getoption("llm_temperature"),
+                        pytestconfig,
                         **options,
                     )
             return codex_calls(await run_codex(workspace.root, request, **options))
@@ -195,12 +202,11 @@ def test_llm_glft_time_units(pytestconfig: pytest.Config) -> None:
                     if tool.annotations and tool.annotations.read_only_hint is True
                 )
                 assert all(tool.name not in request for tool in tools)
-                if pytestconfig.getoption("llm_provider") == "local":
-                    return await run_local_model(
+                if pytestconfig.getoption("llm_provider") in DIRECT_MCP_PROVIDERS:
+                    return await run_direct_mcp_model(
                         client,
                         request,
-                        base_url=pytestconfig.getoption("llm_base_url"),
-                        temperature=pytestconfig.getoption("llm_temperature"),
+                        pytestconfig,
                         **options,
                     )
             return codex_calls(await run_codex(workspace.root, request, **options))
@@ -222,7 +228,7 @@ def test_llm_glft_time_units(pytestconfig: pytest.Config) -> None:
 @pytest.mark.live_llm
 def test_llm_strategy_execution_guidance(pytestconfig: pytest.Config) -> None:
     provider = pytestconfig.getoption("llm_provider")
-    assert provider in {"codex", "local"}, "Use scripts/check-llm.sh codex|local"
+    assert provider in LIVE_LLM_PROVIDERS
     with temporary_mcp_workspace() as workspace:
         seed_guidance_evidence(workspace)
         turns: list[ModelTurn] = []
@@ -245,11 +251,10 @@ def test_llm_strategy_execution_guidance(pytestconfig: pytest.Config) -> None:
                     await run_codex(workspace.root, GUIDANCE_PROMPT, **options)
                 )
             async with workspace.connect() as client:
-                return await run_local_model(
+                return await run_direct_mcp_model(
                     client,
                     GUIDANCE_PROMPT,
-                    base_url=pytestconfig.getoption("llm_base_url"),
-                    temperature=pytestconfig.getoption("llm_temperature"),
+                    pytestconfig,
                     **options,
                 )
 
@@ -258,14 +263,20 @@ def test_llm_strategy_execution_guidance(pytestconfig: pytest.Config) -> None:
             assert_guidance_workflow(calls, turns)
             assert_guidance_workspace(workspace)
         except AssertionError as error:
-            transcript = {
-                "calls": [asdict(call) for call in calls],
-                "turns": [asdict(turn) for turn in turns],
-            }
-            pytest.fail(
-                f"Incomplete {provider}/strategy execution guidance: {error}\n"
-                + json.dumps(transcript, ensure_ascii=False)
+            gemini_key = os.environ.get("GEMINI_API_KEY", "")
+            transcript = _redact_value(
+                {
+                    "calls": [asdict(call) for call in calls],
+                    "turns": [asdict(turn) for turn in turns],
+                },
+                gemini_key,
             )
+            details = _redact_secret(
+                f"Incomplete {provider}/strategy execution guidance: {error}\n"
+                + json.dumps(transcript, ensure_ascii=False),
+                gemini_key,
+            )
+            pytest.fail(details)
     assert not workspace.root.exists()
 
 
@@ -305,12 +316,11 @@ def test_llm_volume_monthly_loss_explanation(pytestconfig: pytest.Config) -> Non
                     tool.name for tool in (await client.session.list_tools()).tools
                 ]
                 assert all(name not in request for name in options["tool_names"])
-                if pytestconfig.getoption("llm_provider") == "local":
-                    return await run_local_model(
+                if pytestconfig.getoption("llm_provider") in DIRECT_MCP_PROVIDERS:
+                    return await run_direct_mcp_model(
                         client,
                         request,
-                        base_url=pytestconfig.getoption("llm_base_url"),
-                        temperature=pytestconfig.getoption("llm_temperature"),
+                        pytestconfig,
                         **options,
                     )
             return codex_calls(await run_codex(workspace.root, request, **options))
