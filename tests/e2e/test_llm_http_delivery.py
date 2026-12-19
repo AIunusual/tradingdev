@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 
-import httpx
 import pytest
 
 from tests.app.test_diagnostics import analysis
@@ -20,6 +19,7 @@ from tests.e2e.codebuddy_harness import run_codebuddy
 from tests.e2e.codex_harness import run_codex
 from tests.e2e.conversation import (
     delivered_http_links,
+    download_signed_url,
     redact_http_links,
     require_redacted_reply,
 )
@@ -223,19 +223,17 @@ def test_remote_http_reading_and_followup(
                     text,
                     "The visible link did not match the issued download",
                 )
-                async with httpx.AsyncClient() as reader:
-                    response = await reader.get(result["download_url"])
-                    require_redacted_reply(
-                        response.status_code == 200,
-                        text,
-                        "The issued download was not readable",
-                    )
-                    require_redacted_reply(
-                        hashlib.sha256(response.content).hexdigest()
-                        == result["sha256"],
-                        text,
-                        "The downloaded bytes differed from the saved artifact",
-                    )
+                response = await download_signed_url(result["download_url"])
+                require_redacted_reply(
+                    response.status_code == 200,
+                    text,
+                    "The issued download was not readable",
+                )
+                require_redacted_reply(
+                    hashlib.sha256(response.content).hexdigest() == result["sha256"],
+                    text,
+                    "The downloaded bytes differed from the saved artifact",
+                )
                 require_redacted_reply(
                     any(
                         word in text for word in ("15", "十五", "期限", "過期", "到期")

@@ -633,7 +633,7 @@ CodeBuddy 入口在選定情境後，以隔離 workspace 使用該次選定的�
 未登入時才提示重新登入；其他非零狀態或未取得預期回覆會指出所選模型與 CLI 狀態，
 不誤報為未登入。探測的 stdout 與 stderr 擷取共用總位元組上限，超過即視為無法完成
 探測並清理，不讀入完整輸出；擷取 reader 使用可處理高編號描述元的 readiness 介面，
-非封閉的讀取失敗會使探測失敗而非當作 EOF；清理期限後仍有擷取 reader 未結束時會停止 reader 並
+selector 建構失敗或非封閉的讀取失敗都會記錄為擷取失敗，使探測失敗而非當作 EOF；清理期限後仍有擷取 reader 未結束時會停止 reader 並
 回報清理未驗證。啟動 CLI 前移除 WorkBuddy desktop 注入的 `CODEBUDDY_*` 覆蓋，避免已登入
 帳號被誤判為未登入。
 CLI 以 `--print`、`stream-json` 輸入／輸出、`--strict-mcp-config` 與隔離 MCP 設定執行，
@@ -647,7 +647,8 @@ signed download URL 仍留在交給驗證的 `call.result`，只從輸出省略�
 HTTP client 請求日誌，避免 signed URL 進入輸出。工具參數節錄仍有長度上限，
 不等於完整事件檔；若保留進度輸出，仍應避免長期保存。
 stdout 讀取失敗會立即結束對話或 finalization 並保留原始例外，不等待逾時；
-每個成功回合在解析結果、列印工具輸出與同步回呼後再次檢查期限，期限已到不接受該回合。
+每個成功回合在解析結果、列印工具輸出與同步回呼後再次檢查期限，期限已到不接受該回合；
+`result` 事件之後才送出的工具活動會在 finalization 被拒絕，不視為成功回合。
 非預期的對話例外（例如使用者回呼的 `RuntimeError`）會被記錄為原始失敗，finalization 只附加
 診斷，不把它換成 reader 或等待錯誤；保留的 `ProcessCleanupError` 仍優先。
 關閉 stdin 的等待有獨立上限，逾時會使該次執行失敗並進入清理；identity capture 失敗路徑
@@ -664,10 +665,13 @@ finalization 先停止已觀察子程序，再檢查 CLI 退出碼，並給 read
 leader 或 reader 等待逾時都要停止 reader、保留 workspace，並保留原本的 `TimeoutError`、
 取消或主要失敗。reader 的等待逾時會先有界嘗試讓 reader 完成取消再結束，不以只提出取消就繼續往上拋。
 等待期間被取消或非預期失敗也代表驗證未完成，必須先停止 reader、把保留的
-`ProcessCleanupError` 附加在原錯誤的 cause 鏈，再由 fixture 保留 workspace。即使模型回合回報
-成功，CLI 仍須以退出碼 0 結束。
+`ProcessCleanupError` 附加在原錯誤的 cause 鏈，再由 fixture 保留 workspace。除上述
+harness 在模型回合成功後超過優雅退出期限主動終止並接受的 SIGTERM／SIGKILL 例外外，
+CLI 仍須以退出碼 0 結束。
 結束時程序防護清理已觀察到的 CLI 及其子程序；工作階段中每次事件都會重新觀察，並依 CLI
-啟動時建立的獨立 process group 追蹤快照後才建立、且可能比 CLI 晚結束的子程序；無法確認停止時保留 workspace。
+啟動時建立的獨立 process group 追蹤快照後才建立、且可能比 CLI 晚結束的子程序；終止期間
+也會持續以 process group 重新掃描，避免已追蹤成員在退出前建立的新子程序漏出清理範圍，
+無法確認停止時保留 workspace。
 即使工作階段中的程序觀察被拒絕，仍會對已知 CLI 與已觀察子程序送出停止要求，再保留
 該觀察錯誤；若這時停止也失敗，兩份診斷都保留在回報的 `ProcessCleanupError`。
 process group 查核失敗時該次掃描略過，無權讀取的候選程序也不納入；group ID 若在掃描期間被回收，

@@ -8,13 +8,17 @@ import logging
 import httpx
 import pytest
 
-from tests.e2e.conversation import ModelTurn
+from tests.e2e.conversation import (
+    ModelTurn,
+    SignedUrlLogFilter,
+    download_signed_url,
+)
 from tests.e2e.llm_client import ToolCall
 from tests.e2e.test_llm_research_delivery import (
     _assert_two_versions_were_compared,
-    _download_signed_report,
     _negates_section,
-    _SignedUrlLogFilter,
+    _successful_result,
+    _version_references,
 )
 
 FIRST = "first-manifest"
@@ -434,6 +438,7 @@ def test_accepts_full_version_that_excludes_an_unrequired_section() -> None:
     "text",
     [
         "第一份包含總覽與設定；另一份包含設定與研究，共 11 個章節。",
+        "找到兩份：一份包含總覽與設定，另一份是 11 個章節（settings）。",
         "第一份包含總覽與設定；另一份沒有設定，也沒有總覽。",
         "第一份包含總覽與設定；另一份沒有總覽與設定。",
         "第一份包含總覽與設定；另一份沒有總覽或設定。",
@@ -443,6 +448,9 @@ def test_accepts_full_version_that_excludes_an_unrequired_section() -> None:
         "第一份包含總覽與設定；另一份不只設定。",
         "第一份包含總覽與設定；另一份不僅設定。",
         "第一份包含總覽與設定；另一份不僅僅設定。",
+        "第一份包含總覽與設定；第二份不是只有設定。",
+        "第一份包含總覽與設定；第二份並非只有設定。",
+        "第一份包含總覽與設定；第一版只有設定。",
         "Found two versions: one has overview and settings; "
         "the other not only settings.",
     ],
@@ -590,6 +598,53 @@ def test_accepts_a_one_section_count_without_treating_one_as_a_version() -> None
     )
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("第1份", {"第1"}),
+        ("第一版", {"第1"}),
+        ("第十份", {"第10"}),
+        ("第十一版", {"第11"}),
+        ("第二十份", {"第20"}),
+        ("第二十一版", {"第21"}),
+        ("第十十份", {"第十十"}),
+    ],
+)
+def test_normalizes_ordinal_version_references(text: str, expected: set[str]) -> None:
+    assert _version_references(text) == expected
+
+
+def test_accepts_distinct_ordinal_version_references() -> None:
+    _assert_html_evidence(
+        _turn(
+            "第一份包含總覽與設定；第二份只有設定。",
+            manifest_ids=(FIRST, SECOND),
+        )
+    )
+
+
+def test_ignores_text_only_tool_errors_before_verified_evidence() -> None:
+    text_only_download = ToolCall(
+        "get_artifact_download",
+        {"artifact_id": FIRST},
+        None,
+    )
+    text_only_manifest = ToolCall(
+        "get_artifact",
+        {"artifact_id": FIRST, "include_content": True, "offset": -1},
+        None,
+    )
+    text_only_sections = ToolCall("get_report_sections", {}, None)
+    turn = _turn(
+        "找到兩份：一份包含總覽與設定，另一份只有設定。",
+        manifest_ids=(FIRST, SECOND),
+        extra_pages=(text_only_manifest, text_only_sections),
+    )
+
+    _assert_html_evidence(turn)
+    assert _successful_result(text_only_download) is None
+
+
 def test_signed_download_logging_filter_hides_the_signed_url(
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
@@ -607,16 +662,14 @@ def test_signed_download_logging_filter_hides_the_signed_url(
     def client() -> httpx.AsyncClient:
         return real_client(transport=transport)
 
-    monkeypatch.setattr(
-        "tests.e2e.test_llm_research_delivery.httpx.AsyncClient", client
-    )
+    monkeypatch.setattr("tests.e2e.conversation.httpx.AsyncClient", client)
 
     async def check() -> None:
         async with real_client(transport=transport) as direct:
             with caplog.at_level(logging.INFO, logger="httpx"):
                 await direct.get(signed)
         with caplog.at_level(logging.INFO, logger="httpx"):
-            response = await _download_signed_report(signed)
+            response = await download_signed_url(signed)
         assert response.status_code == 200
 
     asyncio.run(check())
@@ -630,7 +683,7 @@ def test_signed_download_logging_filter_hides_the_signed_url(
     record = logging.LogRecord(
         "httpx", logging.INFO, __file__, 1, "%s %s", ("only-one",), None
     )
-    assert _SignedUrlLogFilter(signed).filter(record) is True
+    assert SignedUrlLogFilter(signed).filter(record) is True
 
 
 def test_accepts_a_failed_read_followed_by_a_verified_recovery() -> None:

@@ -5,14 +5,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import logging
 import re
 import zipfile
-from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import httpx
 import pytest
 
 from tests.app.test_report_service import _benchmark, _payload, _save, _scope
@@ -21,6 +18,7 @@ from tests.e2e.codex_harness import run_codex
 from tests.e2e.conversation import (
     comparison_prose,
     delivered_http_links,
+    download_signed_url,
     links_to_file,
     redact_http_links,
     require_redacted_reply,
@@ -47,7 +45,6 @@ from tradingdev.domain.presentation.reports import REPORT_RECIPES
 pytestmark = pytest.mark.live_llm
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
     from collections.abc import Set as AbstractSet
 
     from tests.e2e.conversation import ModelTurn
@@ -118,41 +115,17 @@ _VERSION_REFERENCE_PATTERNS = (
 )
 
 
-class _SignedUrlLogFilter(logging.Filter):
-    """Drop log records that would expose a signed download URL."""
-
-    def __init__(self, url: str) -> None:
-        super().__init__()
-        self._url = url
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        try:
-            return self._url not in record.getMessage()
-        except Exception:
-            return True
-
-
-@contextmanager
-def _suppress_signed_url_logging(url: str) -> Iterator[None]:
-    """Keep one signed request URL out of HTTP client logs."""
-    logger = logging.getLogger("httpx")
-    signed_filter = _SignedUrlLogFilter(url)
-    logger.addFilter(signed_filter)
-    try:
-        yield
-    finally:
-        logger.removeFilter(signed_filter)
-
-
-async def _download_signed_report(url: str) -> httpx.Response:
-    async with httpx.AsyncClient() as reader:
-        with _suppress_signed_url_logging(url):
-            return await reader.get(url)
-
-
 def _compact_section_text(text: str) -> str:
     """Collapse Markdown and punctuation so quoted/coded section names match."""
     return re.sub(r"[^\w\u3400-\u9fff]+", "", text.lower())
+
+
+def _successful_result(call: ToolCall) -> dict[str, Any] | None:
+    """Ignore text-only tool errors whose payload is not a mapping."""
+    result = call.result
+    if isinstance(result, dict) and result.get("success") is True:
+        return result
+    return None
 
 
 def _section_aliases(turn: ModelTurn) -> tuple[set[str], set[str]]:
@@ -160,9 +133,12 @@ def _section_aliases(turn: ModelTurn) -> tuple[set[str], set[str]]:
     overview = {"overview", "概覽", "概览", "總覽", "总览"}
     settings = {"settings", "設定", "设置"}
     for call in turn.calls:
-        if call.name != "get_report_sections" or call.result.get("success") is not True:
+        if call.name != "get_report_sections":
             continue
-        for section in call.result.get("sections") or []:
+        result = _successful_result(call)
+        if result is None:
+            continue
+        for section in result.get("sections") or []:
             if not isinstance(section, dict):
                 continue
             section_id = str(section.get("id") or "")
@@ -183,15 +159,54 @@ def _has_exclusive_section(clause: str, compact: str) -> bool:
         if re.search(r"(?:not|n't|never)$", prefix, re.IGNORECASE):
             continue
         return True
-    return bool(_CHINESE_EXCLUSIVE.search(compact))
+    for match in _CHINESE_EXCLUSIVE.finditer(compact):
+        prefix = compact[: match.start()]
+        if re.search(r"(?:不是|並非|并非|非|不|未|沒有|没有|無|无)$", prefix):
+            continue
+        return True
+    return False
+
+
+_CHINESE_DIGITS = {
+    "一": 1,
+    "二": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+}
+_ORDINAL_REFERENCE = re.compile(r"第\s*([一二三四五六七八九十0-9]+)\s*[份版個个]?")
+
+
+def _ordinal_version_key(value: str) -> str:
+    if value.isdigit():
+        return f"第{int(value)}"
+    if "十" in value:
+        left, _, right = value.partition("十")
+        if (not left or left in _CHINESE_DIGITS) and (
+            not right or right in _CHINESE_DIGITS
+        ):
+            tens = 1 if not left else _CHINESE_DIGITS[left]
+            ones = 0 if not right else _CHINESE_DIGITS[right]
+            return f"第{tens * 10 + ones}"
+    if all(char in _CHINESE_DIGITS for char in value):
+        return f"第{''.join(str(_CHINESE_DIGITS[char]) for char in value)}"
+    return f"第{value}"
 
 
 def _version_references(clause: str) -> set[str]:
-    return {
-        re.sub(r"\s+", "", match.group(0))
-        for pattern in _VERSION_REFERENCE_PATTERNS
-        for match in pattern.finditer(clause)
-    }
+    references: set[str] = set()
+    for pattern in _VERSION_REFERENCE_PATTERNS:
+        for match in pattern.finditer(clause):
+            ordinal = _ORDINAL_REFERENCE.fullmatch(match.group(0))
+            if ordinal:
+                references.add(_ordinal_version_key(ordinal.group(1)))
+            else:
+                references.add(re.sub(r"\s+", "", match.group(0)))
+    return references
 
 
 def _negates_section(
@@ -276,13 +291,19 @@ def _complete_verified_read(
         steps.append((offset, next_offset))
     pending: int | None = None
     completed = False
+    last_step: tuple[int, int | None] | None = None
     for offset, next_offset in steps:
+        step = (offset, next_offset)
         if offset == 0 or (pending is not None and offset == pending):
             pending = next_offset
             completed = pending is None
+            last_step = step
+        elif last_step == step and offset != 0:
+            continue
         elif not completed:
             pending = None
             completed = False
+            last_step = None
     return completed
 
 
@@ -325,7 +346,7 @@ def _assert_two_versions_were_compared(
             if call.name == "get_artifact"
             and call.arguments.get("artifact_id") == artifact_id
             and call.arguments.get("include_content") is True
-            and call.result.get("success") is True
+            and _successful_result(call) is not None
         ]
         if not pages:
             continue
@@ -734,11 +755,11 @@ def test_natural_request_recovers_saved_report_version(
                     )
                     return "請給我只有設定那份的連結，不要有概覽的。"
                 deliveries = [
-                    c.result
-                    for c in turn.calls
-                    if c.name == "get_artifact_download"
-                    and c.result.get("success")
-                    and c.result.get("artifact_id") == second["artifact_id"]
+                    result
+                    for call in turn.calls
+                    if call.name == "get_artifact_download"
+                    and (result := _successful_result(call)) is not None
+                    and result.get("artifact_id") == second["artifact_id"]
                 ]
                 require_redacted_reply(
                     bool(deliveries), turn.text, "No saved download was delivered"
@@ -755,7 +776,7 @@ def test_natural_request_recovers_saved_report_version(
                     turn.text,
                     "The visible link did not match the issued download",
                 )
-                response = await _download_signed_report(result["download_url"])
+                response = await download_signed_url(result["download_url"])
                 assert response.status_code == 200
                 assert hashlib.sha256(response.content).hexdigest() == second["sha256"]
                 return None
