@@ -32,6 +32,7 @@ _GEMINI_MODEL_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _GEMINI_VERSION_PATTERN = re.compile(
     r"^gemini-(\d+)(?:\.(\d+))?(?:[.-]|$)", re.IGNORECASE
 )
+_GEMINI_25_MODEL_PATTERN = re.compile(r"^gemini-2\.5(?:[.-]|$)", re.IGNORECASE)
 _GEMINI_25_PRO_PATTERN = re.compile(r"^gemini-2\.5-pro(?:[.-]|$)", re.IGNORECASE)
 _GEMINI_31_PRO_PATTERN = re.compile(r"^gemini-3\.1-pro(?:[.-]|$)", re.IGNORECASE)
 _GEMINI_38_FLASH_PATTERN = re.compile(
@@ -70,6 +71,12 @@ def validate_gemini_reasoning_effort(reasoning_effort: str) -> str:
         + ", ".join(GEMINI_REASONING_EFFORTS)
         + ", or an integer thinking token budget (-1 or >= 0)"
     )
+
+
+def is_gemini_25_model(model_id: str) -> bool:
+    """Return True for Gemini 2.5 model identifiers (e.g. gemini-2.5-flash)."""
+    normalized = normalize_gemini_model(model_id)
+    return _GEMINI_25_MODEL_PATTERN.match(normalized) is not None
 
 
 def is_gemini_4_model(model_id: str) -> bool:
@@ -124,7 +131,7 @@ def validate_gemini_model_reasoning_effort(model_id: str, reasoning_effort: str)
                 + ", ".join(GEMINI_38_FLASH_REASONING_EFFORTS)
             )
         return validated
-    if normalized.lower().startswith("gemini-2.5") and validated == "xhigh":
+    if is_gemini_25_model(normalized) and validated == "xhigh":
         raise ValueError(
             f"Gemini 2.5 model {normalized!r} --llm-reasoning-effort must be one of "
             + ", ".join(GEMINI_25_REASONING_EFFORTS)

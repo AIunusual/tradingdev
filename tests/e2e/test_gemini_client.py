@@ -1318,6 +1318,14 @@ def test_gemini_client_receives_real_mcp_schema_errors_and_repairs_calls(
         calls = asyncio.run(run())
         assert step == 3
         assert len(calls) == 5
+        assert calls[2].result["success"] is False
+        assert (
+            "Unknown arguments for get_strategy: strateg_id" in calls[2].result["error"]
+        )
+        assert calls[2].result["mcp_result"]["isError"] is True
+        assert calls[3].result["success"] is False
+        assert "strategy_id" in calls[3].result["error"]
+        assert calls[3].result["mcp_result"]["isError"] is True
         assert calls[-1].arguments == {"strategy_id": "kd_crossover"}
         assert calls[-1].result["success"] is True
 
@@ -3386,29 +3394,34 @@ def test_gemini_edge_envelope_redaction_and_turn_limits(
     assert gemini_client._parse_quota_value(10**309) == 10**309
     assert gemini_client._parse_quota_value(-(10**309)) == -(10**309)
     # Integer strings beyond Python's int-to-str digit limit must return None.
-    assert gemini_client._parse_quota_value("1" + "0" * 4300) is None
-    assert (
-        gemini_client._is_non_retryable_quota(
-            {
-                "error": {
-                    "code": 429,
-                    "message": "Quota exceeded",
-                    "details": [
-                        {
-                            "@type": "type.googleapis.com/google.rpc.QuotaFailure",
-                            "violations": [
-                                {
-                                    "quotaId": "InputTokensPerMinute",
-                                    "quotaValue": "1" + "0" * 4300,
-                                }
-                            ],
-                        }
-                    ],
+    previous_int_limit = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(4300)
+    try:
+        assert gemini_client._parse_quota_value("1" + "0" * 4300) is None
+        assert (
+            gemini_client._is_non_retryable_quota(
+                {
+                    "error": {
+                        "code": 429,
+                        "message": "Quota exceeded",
+                        "details": [
+                            {
+                                "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                                "violations": [
+                                    {
+                                        "quotaId": "InputTokensPerMinute",
+                                        "quotaValue": "1" + "0" * 4300,
+                                    }
+                                ],
+                            }
+                        ],
+                    }
                 }
-            }
+            )
+            is False
         )
-        is False
-    )
+    finally:
+        sys.set_int_max_str_digits(previous_int_limit)
 
     no_desc_tool = Tool(name="get_job_status", description="", input_schema={})
     client, _ = _mock_client(extra_tools=[no_desc_tool])
@@ -3710,14 +3723,36 @@ def test_gemini_bounds_stalled_transport_cleanup_after_timeout_and_success(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setattr("tests.e2e.gemini_client._CLIENT_CLEANUP_TIMEOUT_SECONDS", 0.05)
+    real_timeout = asyncio.timeout
+    captured_timeout: asyncio.Timeout | None = None
+
+    def capture_scenario_timeout(delay: float | None) -> asyncio.Timeout:
+        nonlocal captured_timeout
+        ctx = real_timeout(delay)
+        if delay == 5.0:
+            captured_timeout = ctx
+        return ctx
+
+    monkeypatch.setattr(
+        "tests.e2e.gemini_client.asyncio.timeout", capture_scenario_timeout
+    )
 
     class HangingTransport(httpx.AsyncBaseTransport):
         def __init__(self, *, mode: str) -> None:
             self._mode = mode
+            self.request_entered = False
+            self.request_cancelled = False
 
         async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            self.request_entered = True
             if self._mode == "hang_request":
-                await asyncio.sleep(60)
+                assert captured_timeout is not None
+                captured_timeout.reschedule(asyncio.get_running_loop().time() + 0.01)
+                try:
+                    await asyncio.sleep(60)
+                except asyncio.CancelledError:
+                    self.request_cancelled = True
+                    raise
             if self._mode == "http_error":
                 return httpx.Response(500, text="server error", request=request)
             return _gemini_response([{"text": "finished"}])
@@ -3730,6 +3765,8 @@ def test_gemini_bounds_stalled_transport_cleanup_after_timeout_and_success(
         ("hang_request", "Gemini model exceeded.*cleanup timed out"),
         ("success", "Gemini HTTP client cleanup timed out"),
     ):
+        captured_timeout = None
+        transport = HangingTransport(mode=mode)
         with pytest.raises(AssertionError, match=expected_match):
             asyncio.run(
                 run_gemini_model(
@@ -3737,11 +3774,14 @@ def test_gemini_bounds_stalled_transport_cleanup_after_timeout_and_success(
                     "Check",
                     model="gemini-3.5-flash-lite",
                     api_key="fixture-key",
-                    timeout_seconds=0.05 if mode == "hang_request" else 5.0,
-                    transport=HangingTransport(mode=mode),
+                    timeout_seconds=5.0,
+                    transport=transport,
                 )
             )
+        assert transport.request_entered is True
+        assert transport.request_cancelled is (mode == "hang_request")
     capsys.readouterr()
+    error_transport = HangingTransport(mode="http_error")
     with pytest.raises(httpx.HTTPStatusError):
         asyncio.run(
             run_gemini_model(
@@ -3750,7 +3790,503 @@ def test_gemini_bounds_stalled_transport_cleanup_after_timeout_and_success(
                 model="gemini-3.5-flash-lite",
                 api_key="fixture-key",
                 timeout_seconds=5.0,
-                transport=HangingTransport(mode="http_error"),
+                transport=error_transport,
             )
         )
+    assert error_transport.request_entered is True
     assert "HTTP client cleanup timed out" in capsys.readouterr().out
+
+
+def test_gemini_preserves_request_error_when_aclose_raises_and_fails_on_success(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    secret = "secret-close-err-777"
+
+    class FailingCloseTransport(httpx.AsyncBaseTransport):
+        def __init__(self, *, mode: str) -> None:
+            self._mode = mode
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if self._mode == "http_error":
+                return httpx.Response(500, text=f"bad {secret}", request=request)
+            if self._mode == "timeout":
+                raise httpx.ReadTimeout("timed out", request=request)
+            return _gemini_response([{"text": "finished"}])
+
+        async def aclose(self) -> None:
+            raise RuntimeError(f"close boom {secret}")
+
+    client, _ = _mock_client()
+
+    capsys.readouterr()
+    with pytest.raises(httpx.HTTPStatusError) as http_failure:
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "Check",
+                model="gemini-3.5-flash-lite",
+                api_key=secret,
+                timeout_seconds=5.0,
+                transport=FailingCloseTransport(mode="http_error"),
+            )
+        )
+    assert http_failure.value.response.status_code == 500
+    assert secret not in str(http_failure.value)
+    out = capsys.readouterr().out
+    assert "HTTP client cleanup failed: RuntimeError: close boom [REDACTED]" in out
+    assert secret not in out
+
+    with pytest.raises(
+        RuntimeError,
+        match=(
+            r"Gemini HTTP client cleanup failed: "
+            r"RuntimeError: close boom \[REDACTED\]"
+        ),
+    ) as close_failure:
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "Check",
+                model="gemini-3.5-flash-lite",
+                api_key=secret,
+                timeout_seconds=5.0,
+                transport=FailingCloseTransport(mode="success"),
+            )
+        )
+    assert close_failure.value.__cause__ is None
+    assert secret not in str(close_failure.value)
+
+    capsys.readouterr()
+    with pytest.raises(
+        AssertionError,
+        match=r"Gemini model exceeded.*HTTP client cleanup failed \(RuntimeError\)",
+    ):
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "Check",
+                model="gemini-3.5-flash-lite",
+                api_key=secret,
+                timeout_seconds=5.0,
+                transport=FailingCloseTransport(mode="timeout"),
+            )
+        )
+    timeout_out = capsys.readouterr().out
+    assert (
+        "HTTP client cleanup failed: RuntimeError: close boom [REDACTED]" in timeout_out
+    )
+    assert secret not in timeout_out
+
+
+def test_gemini_normalizes_rejected_mcp_attempts_and_preserves_wire_error() -> None:
+    from tests.e2e.gemini_client import _normalized_tool_result
+
+    assert _normalized_tool_result(
+        {"structuredContent": {"items": []}}, is_error=False
+    ) == {"items": []}
+    assert (
+        _normalized_tool_result(
+            {"content": [{"type": "text", "text": "plain"}]}, is_error=False
+        )
+        is None
+    )
+    structured_failure = {"success": False, "error": "already structured"}
+    assert (
+        _normalized_tool_result(
+            {"structuredContent": structured_failure, "isError": True}, is_error=True
+        )
+        == structured_failure
+    )
+    fallback_none_content = _normalized_tool_result(
+        {"content": "not-a-list", "isError": True}, is_error=True
+    )
+    assert fallback_none_content == {
+        "success": False,
+        "error": "MCP tool rejected the request",
+        "mcp_result": {"content": "not-a-list", "isError": True},
+    }
+    fallback_blank = _normalized_tool_result(
+        {"content": [{"type": "text", "text": "   "}], "isError": True}, is_error=True
+    )
+    assert fallback_blank["error"] == "MCP tool rejected the request"
+    list_error_payload = {
+        "content": [{"type": "text", "text": '["unexpected"]'}],
+        "isError": True,
+    }
+    normalized_list_err = _normalized_tool_result(list_error_payload, is_error=True)
+    assert normalized_list_err == {
+        "success": False,
+        "error": '["unexpected"]',
+        "mcp_result": list_error_payload,
+    }
+    mixed_content: list[Any] = [
+        "oops",
+        {"type": "image", "data": "abc"},
+        {"type": "text", "text": 123},
+        {"type": "text", "text": "bad arg"},
+    ]
+    mixed_error_payload = {"content": mixed_content, "isError": True}
+    assert _normalized_tool_result(mixed_error_payload, is_error=True) == {
+        "success": False,
+        "error": "bad arg",
+        "mcp_result": mixed_error_payload,
+    }
+    assert _normalized_tool_result({"content": mixed_content}, is_error=False) is None
+    dict_without_false = {
+        "structuredContent": {"detail": "bad request"},
+        "isError": True,
+    }
+    assert _normalized_tool_result(dict_without_false, is_error=True) == {
+        "success": False,
+        "error": "MCP tool rejected the request",
+        "mcp_result": dict_without_false,
+    }
+
+    secret = "secret-mcp-err-987"
+    list_jobs_tool = Tool(name="list_jobs", description="List jobs", input_schema={})
+    client, call_tool = _mock_client(extra_tools=[list_jobs_tool])
+    call_tool.side_effect = [
+        CallToolResult(
+            content=[
+                TextContent(type="text", text=f"Unknown argument: bad_arg ({secret})")
+            ],
+            is_error=True,
+        ),
+        CallToolResult(
+            content=[],
+            structured_content={"items": [{"job_id": "j1"}]},
+            is_error=False,
+        ),
+    ]
+    step = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal step
+        step += 1
+        if step == 1:
+            return _gemini_response(
+                [
+                    {
+                        "functionCall": {
+                            "id": "c1",
+                            "name": "list_jobs",
+                            "args": {"bad_arg": 1},
+                        }
+                    }
+                ]
+            )
+        if step == 2:
+            body = json.loads(request.content)
+            wire = body["contents"][-1]["parts"][0]["functionResponse"]["response"]
+            assert wire["isError"] is True
+            assert "structuredContent" not in wire or wire["structuredContent"] is None
+            assert any(
+                "Unknown argument: bad_arg" in b.get("text", "")
+                for b in wire["content"]
+            )
+            return _gemini_response(
+                [{"functionCall": {"id": "c2", "name": "list_jobs", "args": {}}}]
+            )
+        return _gemini_response([{"text": "done"}])
+
+    calls = asyncio.run(
+        run_gemini_model(
+            client,
+            "Check jobs",
+            model="gemini-3.5-flash-lite",
+            api_key=secret,
+            timeout_seconds=5.0,
+            tool_names=["list_jobs"],
+            transport=httpx.MockTransport(respond),
+        )
+    )
+    assert len(calls) == 2
+    # Must match test_llm_discovery.py:152 without AttributeError.
+    merged: dict[str, dict[str, Any]] = {}
+    for call in calls:
+        merged.update({row["job_id"]: row for row in call.result.get("items", [])})
+    assert merged == {"j1": {"job_id": "j1"}}
+    assert calls[0].result["success"] is False
+    assert "Unknown argument: bad_arg ([REDACTED])" in calls[0].result["error"]
+    assert secret not in json.dumps(calls[0].result)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Requests per day exceeded; please retry in 2s",
+        "Daily quota exhausted; please retry in 2s",
+        "Exceeded daily quota; please retry in 2s",
+        "You reached your per-day token limit; please retry in 2s",
+        "Daily free tier quota exceeded; please retry in 2s",
+        "Exceeded your free tier daily quota; please retry in 2s",
+        "RequestsPerDay exceeded; please retry in 2s",
+    ],
+)
+def test_gemini_429_explicit_daily_quota_stops_even_with_per_minute_detail(
+    monkeypatch: pytest.MonkeyPatch,
+    message: str,
+) -> None:
+    client, _ = _mock_client()
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr("tests.e2e.gemini_client.asyncio.sleep", fake_sleep)
+    requests = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        requests += 1
+        return httpx.Response(
+            429,
+            json={
+                "error": {
+                    "code": 429,
+                    "message": message,
+                    "details": [
+                        {
+                            "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                            "violations": [
+                                {
+                                    "quotaId": "InputTokensPerMinute-FreeTier",
+                                    "description": "Input tokens per minute exceeded",
+                                    "quotaValue": "250000",
+                                }
+                            ],
+                        },
+                        {
+                            "@type": "type.googleapis.com/google.rpc.RetryInfo",
+                            "retryDelay": "2s",
+                        },
+                    ],
+                }
+            },
+            request=request,
+        )
+
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "Check",
+                model="gemini-3.5-flash-lite",
+                api_key="test-key",
+                timeout_seconds=60,
+                transport=httpx.MockTransport(respond),
+            )
+        )
+    assert requests == 1
+    assert sleeps == []
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "See docs for daily limits; per minute quota exceeded; please retry in 2s",
+        (
+            "You have not reached your daily limit; "
+            "per minute quota exceeded; please retry in 2s"
+        ),
+        (
+            "You haven't reached your daily limit; "
+            "per minute quota exceeded; please retry in 2s"
+        ),
+        (
+            "Check if you reached the daily docs page; "
+            "per minute quota exceeded; please retry in 2s"
+        ),
+    ],
+)
+def test_gemini_429_incidental_daily_docs_wording_still_retries(
+    monkeypatch: pytest.MonkeyPatch,
+    message: str,
+) -> None:
+    client, _ = _mock_client()
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr("tests.e2e.gemini_client.asyncio.sleep", fake_sleep)
+    requests = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        requests += 1
+        if requests == 1:
+            return httpx.Response(
+                429,
+                json={
+                    "error": {
+                        "code": 429,
+                        "message": message,
+                        "details": [
+                            {
+                                "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                                "violations": [
+                                    {
+                                        "quotaId": "InputTokensPerMinute-FreeTier",
+                                        "quotaValue": "250000",
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                },
+                request=request,
+            )
+        return _gemini_response([{"text": "recovered"}])
+
+    calls = asyncio.run(
+        run_gemini_model(
+            client,
+            "Check",
+            model="gemini-3.5-flash-lite",
+            api_key="test-key",
+            timeout_seconds=60,
+            transport=httpx.MockTransport(respond),
+        )
+    )
+    assert calls == []
+    assert requests == 2
+    assert sleeps == [pytest.approx(2.5)]
+
+
+def test_gemini_429_unstructured_per_day_fallback_stops_immediately(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _ = _mock_client()
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    monkeypatch.setattr("tests.e2e.gemini_client.asyncio.sleep", fake_sleep)
+    requests = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        requests += 1
+        return httpx.Response(
+            429,
+            json={
+                "error": {
+                    "code": 429,
+                    "message": "Limit is 100 per day; please retry in 2s",
+                }
+            },
+            request=request,
+        )
+
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "Check",
+                model="gemini-3.5-flash-lite",
+                api_key="test-key",
+                timeout_seconds=60,
+                transport=httpx.MockTransport(respond),
+            )
+        )
+    assert requests == 1
+    assert sleeps == []
+
+
+@pytest.mark.parametrize(
+    ("parts", "expected_type"),
+    [
+        ([{"text": 42}], "int"),
+        ([{"text": None}], "NoneType"),
+        ([{"thought": True, "text": 42}], "int"),
+    ],
+)
+def test_gemini_rejects_non_string_text_fields_before_user_reply(
+    parts: list[dict[str, Any]],
+    expected_type: str,
+) -> None:
+    client, _ = _mock_client()
+    user_reply = AsyncMock(return_value="should not be called")
+    with pytest.raises(
+        AssertionError,
+        match=rf"Gemini content part text must be a string, got {expected_type}",
+    ):
+        asyncio.run(
+            run_gemini_model(
+                client,
+                "Check",
+                model="gemini-3.5-flash-lite",
+                api_key="fixture-key",
+                timeout_seconds=5.0,
+                user_reply=user_reply,
+                transport=httpx.MockTransport(lambda _req: _gemini_response(parts)),
+            )
+        )
+    user_reply.assert_not_awaited()
+
+
+def test_gemini_preserves_opaque_thought_signature_without_text_field() -> None:
+    client, _ = _mock_client()
+    captured_contents: list[list[dict[str, Any]]] = []
+    step = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal step
+        step += 1
+        body = json.loads(request.content)
+        captured_contents.append(body["contents"])
+        if step == 1:
+            return _gemini_response(
+                [
+                    {"thought": True, "thoughtSignature": "opaque-thought-sig"},
+                    {"thoughtSignature": "opaque-sig"},
+                    {"text": "ok"},
+                ]
+            )
+        return _gemini_response([{"text": "done"}])
+
+    user_reply = AsyncMock(side_effect=["continue", None])
+    calls = asyncio.run(
+        run_gemini_model(
+            client,
+            "Check",
+            model="gemini-3.5-flash-lite",
+            api_key="fixture-key",
+            timeout_seconds=5.0,
+            user_reply=user_reply,
+            transport=httpx.MockTransport(respond),
+        )
+    )
+    assert calls == []
+    assert step == 2
+    assert captured_contents[1][1] == {
+        "role": "model",
+        "parts": [
+            {"thought": True, "thoughtSignature": "opaque-thought-sig"},
+            {"thoughtSignature": "opaque-sig"},
+            {"text": "ok"},
+        ],
+    }
+    assert user_reply.await_args_list[0].args[0].text == "ok"
+
+
+def test_gemini_25_prefix_boundary_does_not_match_gemini_250() -> None:
+    assert gemini_thinking_config("gemini-2.5", "low") == {
+        "thinkingBudget": 1024,
+        "includeThoughts": True,
+    }
+    assert gemini_thinking_config("gemini-2.5.1-flash", "low") == {
+        "thinkingBudget": 1024,
+        "includeThoughts": True,
+    }
+    assert gemini_thinking_config("gemini-2.50-flash", "low") == {
+        "thinkingLevel": "LOW",
+        "includeThoughts": True,
+    }
+    with pytest.raises(
+        ValueError,
+        match="xhigh is supported only on gemini-4-neon and gemini-4-hydrogen",
+    ):
+        gemini_thinking_config("gemini-2.50-flash", "xhigh")

@@ -39,6 +39,7 @@ from tests.llm_plugin import (
     GEMINI_38_FLASH_REASONING_EFFORTS,
     GEMINI_REASONING_EFFORTS,
     gemini_supports_temperature,
+    is_gemini_25_model,
     normalize_gemini_model,
     validate_gemini_model_reasoning_effort,
     validate_gemini_reasoning_effort,
@@ -89,6 +90,19 @@ _MESSAGE_RETRY_RE = re.compile(
 )
 _ZERO_LIMIT_RE = re.compile(r"\blimit:\s*0(?![.\d])", re.IGNORECASE)
 _LIMIT_ENTRY_RE = re.compile(r"\blimit:\s*([0-9]+(?:\.[0-9]+)?)", re.IGNORECASE)
+_EXPLICIT_DAILY_QUOTA_RE = re.compile(
+    r"(?<!\bnot\s)(?<!n't\s)(?:\b(?:per[\s_-]day|daily)\b|(?:perday|per_day)\b)"
+    r"(?:\s+(?:free|tier|input|output|content|generate|request|requests|"
+    r"token|tokens|quota|limit|limits)){0,4}"
+    r"\s+(?:exceeded|exhausted|reached)\b"
+    r"|(?<!\bnot\s)(?<!n't\s)\b(?:exceeded|exhausted|reached)\s+(?:the\s+|your\s+)?"
+    r"(?:(?:free|tier|input|output|requests?|tokens?)\s+){0,3}"
+    r"(?:per[\s_-]day|daily)\s+(?:(?:free|tier|request|requests|token|tokens)\s+){0,2}"
+    r"(?:quota|limit|limits)\b"
+    r"|(?<!\bnot\s)(?<!n't\s)\b(?:exceeded|exhausted|reached)\s+(?:the\s+|your\s+)?"
+    r"(?:requests?|tokens?)\s+per[\s_-]day\b",
+    re.IGNORECASE,
+)
 _QUOTA_TOKEN_RE = re.compile(r"[A-Za-z0-9_./-]+")
 _STRIPPED_SCHEMA_KEYS = frozenset(
     {"$defs", "$schema", "discriminator", "propertyNames"}
@@ -112,7 +126,7 @@ def gemini_thinking_config(
     if re.fullmatch(r"-?\d+", validated):
         budget = int(validated)
         return {"thinkingBudget": budget, "includeThoughts": budget != 0}
-    if normalized_model.lower().startswith("gemini-2.5"):
+    if is_gemini_25_model(normalized_model):
         budget = _GEMINI_25_BUDGETS[validated]
         return {"thinkingBudget": budget, "includeThoughts": budget > 0}
     if validated == "none":
@@ -566,6 +580,8 @@ def _is_non_retryable_quota(payload: dict[str, Any]) -> bool:
         )
         if not matched_positive or matched_non_positive:
             return True
+    if _EXPLICIT_DAILY_QUOTA_RE.search(message) is not None:
+        return True
     return not saw_retryable_interval and "per day" in message.lower()
 
 
@@ -614,6 +630,40 @@ def _rate_limit_retry_delay(response: httpx.Response, attempt: int) -> float | N
     )
 
 
+def _normalized_tool_result(wire_payload: dict[str, Any], *, is_error: bool) -> Any:
+    """Keep structured results unchanged and normalize text-only MCP errors."""
+    content = wire_payload.get("content")
+    text_blocks = (
+        [
+            block
+            for block in content
+            if isinstance(block, dict)
+            and block.get("type") == "text"
+            and isinstance(block.get("text"), str)
+        ]
+        if isinstance(content, list)
+        else []
+    )
+    parsed_payload = tool_payload(
+        {
+            "structuredContent": wire_payload.get("structuredContent"),
+            "content": text_blocks,
+        }
+    )
+    if not is_error or (
+        isinstance(parsed_payload, dict) and parsed_payload.get("success") is False
+    ):
+        return parsed_payload
+    error_texts = [
+        block["text"].strip() for block in text_blocks if block["text"].strip()
+    ]
+    return {
+        "success": False,
+        "error": "; ".join(error_texts) or "MCP tool rejected the request",
+        "mcp_result": wire_payload,
+    }
+
+
 async def run_gemini_model(
     client: MCPClient,
     prompt: str,
@@ -657,6 +707,7 @@ async def run_gemini_model(
     turn_number = 1
     turn_start = 0
     cleanup_timed_out = False
+    cleanup_error: Exception | None = None
     contents: list[dict[str, Any]] = [
         {"role": "user", "parts": [{"text": prompt}]},
     ]
@@ -824,10 +875,16 @@ async def run_gemini_model(
                             "Gemini content parts must be a list, "
                             f"got {type(parts).__name__}"
                         )
-                    if not all(isinstance(part, dict) for part in parts):
-                        raise AssertionError(
-                            "Gemini content parts must contain only JSON objects"
-                        )
+                    for part in parts:
+                        if not isinstance(part, dict):
+                            raise AssertionError(
+                                "Gemini content parts must contain only JSON objects"
+                            )
+                        if "text" in part and not isinstance(part["text"], str):
+                            raise AssertionError(
+                                "Gemini content part text must be a string, "
+                                f"got {type(part['text']).__name__}"
+                            )
 
                     requested = [
                         part["functionCall"] for part in parts if "functionCall" in part
@@ -835,8 +892,7 @@ async def run_gemini_model(
                     reasoning_chars = sum(
                         len(part["text"])
                         for part in parts
-                        if part.get("thought") is True
-                        and isinstance(part.get("text"), str)
+                        if part.get("thought") is True and "text" in part
                     )
                     version_summary = _gemini_model_version_summary(
                         model_id, payload, secret=resolved_key
@@ -859,8 +915,7 @@ async def run_gemini_model(
                             "".join(
                                 part["text"]
                                 for part in parts
-                                if part.get("thought") is not True
-                                and isinstance(part.get("text"), str)
+                                if part.get("thought") is not True and "text" in part
                             ),
                             resolved_key,
                         )
@@ -959,7 +1014,12 @@ async def run_gemini_model(
                         call = ToolCall(
                             name,
                             _redact_value(arguments, resolved_key),
-                            _redact_value(tool_payload(wire_payload), resolved_key),
+                            _redact_value(
+                                _normalized_tool_result(
+                                    wire_payload, is_error=bool(result.is_error)
+                                ),
+                                resolved_key,
+                            ),
                         )
                         calls.append(call)
                         summary = _redact_secret(
@@ -1002,8 +1062,22 @@ async def run_gemini_model(
             except TimeoutError:
                 cleanup_timed_out = True
                 _progress("HTTP client cleanup timed out")
+            except Exception as exc:
+                cleanup_error = exc
+                redacted_cleanup = _redact_secret(
+                    f"{type(exc).__name__}: {exc}", resolved_key
+                )
+                _progress(f"HTTP client cleanup failed: {redacted_cleanup}")
         if cleanup_timed_out:
             raise TimeoutError("Gemini HTTP client cleanup timed out")
+        if cleanup_error is not None:
+            redacted_cleanup = _redact_secret(
+                f"{type(cleanup_error).__name__}: {cleanup_error}",
+                resolved_key,
+            )
+            raise RuntimeError(
+                f"Gemini HTTP client cleanup failed: {redacted_cleanup}"
+            ) from None
         if time.monotonic() >= deadline:
             raise TimeoutError("Gemini model scenario deadline exceeded")
         return calls
@@ -1016,9 +1090,14 @@ async def run_gemini_model(
                 f"stage: {stage}; recent tool results: {recent}"
             )
         else:
-            cleanup_note = (
-                "; HTTP client cleanup timed out" if cleanup_timed_out else ""
-            )
+            if cleanup_timed_out:
+                cleanup_note = "; HTTP client cleanup timed out"
+            elif cleanup_error is not None:
+                cleanup_note = (
+                    f"; HTTP client cleanup failed ({type(cleanup_error).__name__})"
+                )
+            else:
+                cleanup_note = ""
             msg = (
                 f"Gemini model exceeded {timeout_seconds:g}s after {len(calls)} "
                 f"MCP calls; stage: {stage}; recent tool results: {recent}"
