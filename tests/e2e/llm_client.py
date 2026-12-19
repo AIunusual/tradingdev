@@ -1,4 +1,4 @@
-"""Two model clients, one MCP conversation contract and one assertion format."""
+"""Live model clients, one MCP conversation contract and one assertion format."""
 
 from __future__ import annotations
 
@@ -19,8 +19,13 @@ from tests.e2e.codex_harness import LIFECYCLE_TOOLS, completed_mcp_calls
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    import pytest
+
     from tests.e2e.conversation import UserReply
     from tests.integration.mcp_harness import MCPClient
+
+DIRECT_MCP_PROVIDERS = frozenset({"local", "gemini"})
+LIVE_LLM_PROVIDERS = frozenset({"codex", "local", "gemini"})
 
 
 @dataclass
@@ -407,7 +412,9 @@ async def run_local_model(
                 assert len(calls) + len(requested) <= max_tool_calls, (
                     f"Model exceeded {max_tool_calls} MCP tool calls"
                 )
-                # Validate the entire batch before allowing any side effect.
+                # Validate batch envelope invariants (allowlist, unique IDs, dict args)
+                # before dispatch; argument schema checks stay in StrictMCPServer so the
+                # model receives real MCP isError responses and can repair calls.
                 parsed = []
                 ids: set[str] = set()
                 for call in requested:
@@ -461,3 +468,48 @@ async def run_local_model(
             f"stage: {stage}; recent tool results: {recent}"
         )
         raise AssertionError(msg) from exc
+
+
+async def run_direct_mcp_model(
+    client: MCPClient,
+    prompt: str,
+    pytestconfig: pytest.Config,
+    **options: Any,
+) -> list[ToolCall]:
+    """Dispatch an active MCPClient session to the selected direct HTTP model API."""
+    provider = pytestconfig.getoption("llm_provider")
+    model = options.pop("model", None) or pytestconfig.getoption("llm_model")
+    assert isinstance(model, str) and model
+    timeout_seconds = options.pop(
+        "timeout_seconds", pytestconfig.getoption("llm_timeout")
+    )
+    reasoning_effort = options.pop(
+        "reasoning_effort", pytestconfig.getoption("llm_reasoning_effort")
+    )
+    temperature = options.pop("temperature", pytestconfig.getoption("llm_temperature"))
+    if provider == "local":
+        return await run_local_model(
+            client,
+            prompt,
+            model=model,
+            base_url=pytestconfig.getoption("llm_base_url"),
+            timeout_seconds=timeout_seconds,
+            temperature=temperature,
+            reasoning_effort=reasoning_effort,
+            **options,
+        )
+    if provider == "gemini":
+        from tests.e2e.gemini_client import run_gemini_model
+
+        return await run_gemini_model(
+            client,
+            prompt,
+            model=model,
+            base_url=pytestconfig.getoption("gemini_base_url"),
+            timeout_seconds=timeout_seconds,
+            temperature=temperature,
+            reasoning_effort=reasoning_effort,
+            **options,
+        )
+    msg = f"Unsupported direct MCP model provider: {provider!r}"
+    raise AssertionError(msg)

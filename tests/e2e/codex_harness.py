@@ -69,6 +69,14 @@ def runtime_environment(root: Path) -> dict[str, str]:
     return environment
 
 
+def _host_subprocess_environment(root: Path) -> dict[str, str]:
+    """Inherit host tooling environment while excluding provider API keys."""
+    inherited = {
+        key: value for key, value in os.environ.items() if key != "GEMINI_API_KEY"
+    }
+    return {**inherited, **runtime_environment(root)}
+
+
 def _command(root: Path, model: str, reasoning_effort: str) -> list[str]:
     command = [resolve_codex_binary(), "app-server", "--listen", "stdio://"]
     config: dict[str, Any] = {
@@ -192,7 +200,7 @@ async def run_codex(
         process = await asyncio.create_subprocess_exec(
             *_command(root, model, reasoning_effort),
             cwd=root,
-            env={**os.environ, **runtime_environment(root)},
+            env=_host_subprocess_environment(root),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=stderr,
@@ -279,7 +287,7 @@ def verify_generated_strategy(
             *([scenario] if scenario else []),
         ],
         cwd=root,
-        env={**os.environ, **runtime_environment(root)},
+        env=_host_subprocess_environment(root),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

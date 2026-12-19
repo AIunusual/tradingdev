@@ -138,7 +138,7 @@ testpaths = ["tests"]
 pythonpath = ["src"]
 markers = [
     "integration: integration tests, including real MCP subprocess workflows",
-    "live_llm: explicitly enabled model/MCP workflows (--llm-provider codex|local)",
+    "live_llm: explicitly enabled model/MCP workflows (--llm-provider codex|local|gemini)",
 ]
 
 # Dev tools: [dependency-groups].dev is the canonical uv-native source.

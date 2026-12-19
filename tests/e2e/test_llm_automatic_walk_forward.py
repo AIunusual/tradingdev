@@ -11,7 +11,12 @@ import pytest
 
 from tests.e2e.codex_harness import run_codex
 from tests.e2e.conversation_user import ObservedPlanUser
-from tests.e2e.llm_client import ToolCall, codex_calls, run_local_model
+from tests.e2e.llm_client import (
+    DIRECT_MCP_PROVIDERS,
+    ToolCall,
+    codex_calls,
+    run_direct_mcp_model,
+)
 from tests.e2e.strategy_scenarios import market_frame
 from tests.e2e.test_llm_execution_plans import _WF_STRATEGY, _seed_walk_forward
 from tests.integration.mcp_harness import temporary_mcp_workspace
@@ -57,12 +62,11 @@ def test_natural_automatic_walk_forward_covers_final_observation(
                 ]
                 assert all(name not in prompt for name in names)
                 options["tool_names"] = names
-                if pytestconfig.getoption("llm_provider") == "local":
-                    return await run_local_model(
+                if pytestconfig.getoption("llm_provider") in DIRECT_MCP_PROVIDERS:
+                    return await run_direct_mcp_model(
                         client,
                         prompt,
-                        base_url=pytestconfig.getoption("llm_base_url"),
-                        temperature=pytestconfig.getoption("llm_temperature"),
+                        pytestconfig,
                         **options,
                     )
             assert pytestconfig.getoption("llm_provider") == "codex"

@@ -17,7 +17,14 @@ from tests.app.test_run_ranking import _scope as _ranking_scope
 from tests.e2e.codex_harness import run_codex
 from tests.e2e.comparison_diagnostics import comparison_failure_diagnostics
 from tests.e2e.conversation import ModelTurn, links_to_file, visible_text
-from tests.e2e.llm_client import ToolCall, codex_calls, run_local_model, tool_payload
+from tests.e2e.llm_client import (
+    DIRECT_MCP_PROVIDERS,
+    LIVE_LLM_PROVIDERS,
+    ToolCall,
+    codex_calls,
+    run_direct_mcp_model,
+    tool_payload,
+)
 from tests.e2e.report_delivery import verify_report_delivery
 from tests.e2e.strategy_scenarios import market_frame
 from tests.e2e.workflow_arguments import effective_workflow_calls
@@ -61,7 +68,7 @@ async def _run(
     request: str = REQUEST,
 ) -> set[str]:
     provider = pytestconfig.getoption("llm_provider")
-    assert provider in {"codex", "local"}
+    assert provider in LIVE_LLM_PROVIDERS
     options: dict[str, Any] = {
         "timeout_seconds": pytestconfig.getoption("llm_timeout"),
         "model": pytestconfig.getoption("llm_model"),
@@ -74,12 +81,11 @@ async def _run(
         read_only_tools = await _read_only_tools(client)
         assert all(name not in request for name in names)
         options["tool_names"] = names
-        if provider == "local":
-            await run_local_model(
+        if provider in DIRECT_MCP_PROVIDERS:
+            await run_direct_mcp_model(
                 client,
                 request,
-                base_url=pytestconfig.getoption("llm_base_url"),
-                temperature=pytestconfig.getoption("llm_temperature"),
+                pytestconfig,
                 **options,
             )
             return read_only_tools

@@ -55,14 +55,17 @@ class HTTPPlanServer:
                 read_timeout_seconds=5.0,
             ) as session,
         ):
-            await session.initialize()
+            initialized = await session.initialize()
+            assert initialized.instructions, (
+                "MCP server did not advertise initialization instructions"
+            )
             tools = (await session.list_tools()).tools
             schemas = {
                 tool.name: tool.output_schema
                 for tool in tools
                 if tool.output_schema is not None
             }
-            yield MCPClient(session, output_schemas=schemas)
+            yield MCPClient(session, initialized.instructions, output_schemas=schemas)
 
 
 @asynccontextmanager

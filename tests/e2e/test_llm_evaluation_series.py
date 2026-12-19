@@ -18,7 +18,12 @@ from tests.e2e.evaluation_series_evidence import (
     prepare_oversized_series,
     prepare_series_case,
 )
-from tests.e2e.llm_client import ToolCall, codex_calls, run_local_model
+from tests.e2e.llm_client import (
+    DIRECT_MCP_PROVIDERS,
+    ToolCall,
+    codex_calls,
+    run_direct_mcp_model,
+)
 from tests.integration.mcp_harness import temporary_mcp_workspace
 from tradingdev.adapters.storage.evaluation_series import EvaluationSeriesStore
 from tradingdev.adapters.storage.filesystem import WorkspacePaths
@@ -57,12 +62,11 @@ async def _conversation(
             )
             assert all(name not in request + continuation for name in names)
             options["tool_names"] = names
-            if pytestconfig.getoption("llm_provider") == "local":
-                calls = await run_local_model(
+            if pytestconfig.getoption("llm_provider") in DIRECT_MCP_PROVIDERS:
+                calls = await run_direct_mcp_model(
                     client,
                     request,
-                    base_url=pytestconfig.getoption("llm_base_url"),
-                    temperature=pytestconfig.getoption("llm_temperature"),
+                    pytestconfig,
                     **options,
                 )
             else:

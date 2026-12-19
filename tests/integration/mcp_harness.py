@@ -207,11 +207,14 @@ class MCPWorkspace:
     async def connect(
         self, *, elicitation_callback: ElicitationFnT | None = None
     ) -> AsyncGenerator[MCPClient]:
+        inherited_env = {
+            key: value for key, value in os.environ.items() if key != "GEMINI_API_KEY"
+        }
         params = StdioServerParameters(
             command=sys.executable,
             args=["-m", "tradingdev.mcp.server"],
             cwd=str(self.root),
-            env={**os.environ, **self.environment()},
+            env={**inherited_env, **self.environment()},
         )
         log_path = self.root / "server.log"
         try:

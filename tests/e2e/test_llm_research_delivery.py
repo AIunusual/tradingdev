@@ -14,7 +14,11 @@ from tests.app.test_report_service import _benchmark, _payload, _save, _scope
 from tests.e2e.codex_harness import run_codex
 from tests.e2e.conversation import links_to_file
 from tests.e2e.conversation_user import assert_undelivered_confirmation
-from tests.e2e.llm_client import codex_calls, run_local_model
+from tests.e2e.llm_client import (
+    DIRECT_MCP_PROVIDERS,
+    codex_calls,
+    run_direct_mcp_model,
+)
 from tests.e2e.report_delivery import (
     verify_archive_delivery,
     verify_no_execution_attempts,
@@ -122,12 +126,11 @@ def test_remote_confirmation_delivery(
             async with workspace.connect() as client:
                 names = [t.name for t in (await client.session.list_tools()).tools]
                 assert all(name not in request for name in names)
-                if pytestconfig.getoption("llm_provider") == "local":
-                    return await run_local_model(
+                if pytestconfig.getoption("llm_provider") in DIRECT_MCP_PROVIDERS:
+                    return await run_direct_mcp_model(
                         client,
                         request,
-                        base_url=pytestconfig.getoption("llm_base_url"),
-                        temperature=pytestconfig.getoption("llm_temperature"),
+                        pytestconfig,
                         tool_names=names,
                         **options,
                     )
@@ -240,12 +243,11 @@ def test_saved_research_interpretation(pytestconfig: pytest.Config) -> None:
                 options["tool_names"] = [
                     t.name for t in (await client.session.list_tools()).tools
                 ]
-                if pytestconfig.getoption("llm_provider") == "local":
-                    return await run_local_model(
+                if pytestconfig.getoption("llm_provider") in DIRECT_MCP_PROVIDERS:
+                    return await run_direct_mcp_model(
                         client,
                         request,
-                        base_url=pytestconfig.getoption("llm_base_url"),
-                        temperature=pytestconfig.getoption("llm_temperature"),
+                        pytestconfig,
                         **options,
                     )
             return codex_calls(await run_codex(workspace.root, request, **options))

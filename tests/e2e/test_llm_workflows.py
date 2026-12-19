@@ -11,7 +11,12 @@ import yaml
 
 from tests.e2e.codex_harness import run_codex, verify_generated_strategy
 from tests.e2e.conversation_user import ObservedPlanUser
-from tests.e2e.llm_client import ToolCall, codex_calls, run_local_model
+from tests.e2e.llm_client import (
+    LIVE_LLM_PROVIDERS,
+    ToolCall,
+    codex_calls,
+    run_direct_mcp_model,
+)
 from tests.e2e.report_delivery import verify_report_delivery
 from tests.e2e.strategy_scenarios import SCENARIOS, Scenario, market_frame
 from tests.e2e.workflow_diagnostics import workflow_diagnostics
@@ -113,7 +118,7 @@ def test_llm_authors_backtests_and_queries_results(
     pytestconfig: pytest.Config, scenario: Scenario
 ) -> None:
     provider = pytestconfig.getoption("llm_provider")
-    assert provider in {"codex", "local"}, "Use scripts/check-llm.sh codex|local"
+    assert provider in LIVE_LLM_PROVIDERS
     with (
         temporary_mcp_workspace() as workspace,
         workflow_diagnostics(workspace, scenario),
@@ -150,11 +155,10 @@ def test_llm_authors_backtests_and_queries_results(
                 )
             else:
                 async with workspace.connect() as client:
-                    calls = await run_local_model(
+                    calls = await run_direct_mcp_model(
                         client,
                         scenario.prompt,
-                        base_url=pytestconfig.getoption("llm_base_url"),
-                        temperature=pytestconfig.getoption("llm_temperature"),
+                        pytestconfig,
                         user_reply=user,
                         **options,
                     )
