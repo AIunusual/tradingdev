@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import anyio
 import psutil
 import pytest
 import yaml
+from tooling.process_guard import ProcessCleanupError
 
+from tests.integration import mcp_harness as harness
 from tests.integration.execution_fixtures import (
     confirm_prepared,
     research_from_config,
@@ -38,6 +41,87 @@ def _exception_leaves(error: BaseException) -> list[BaseException]:
     if isinstance(error, BaseExceptionGroup):
         return [leaf for child in error.exceptions for leaf in _exception_leaves(child)]
     return [error]
+
+
+def _exception_chain(error: BaseException) -> list[BaseException]:
+    pending: list[BaseException] = [error]
+    seen: set[int] = set()
+    found: list[BaseException] = []
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        found.append(current)
+        if isinstance(current, BaseExceptionGroup):
+            pending.extend(current.exceptions)
+        if current.__cause__ is not None:
+            pending.append(current.__cause__)
+        if current.__context__ is not None:
+            pending.append(current.__context__)
+    return found
+
+
+def test_retain_scan_handles_cyclic_exception_contexts(tmp_path: Path) -> None:
+    first = RuntimeError("first failure")
+    second = RuntimeError("second failure")
+    first.__context__ = second
+    second.__context__ = first
+
+    assert harness._retains_workspace(first, tmp_path) is False
+
+
+async def test_retain_scan_follows_an_explicit_cause(tmp_path: Path) -> None:
+    retained = ProcessCleanupError(
+        "injected cleanup uncertainty", retained_workspaces=[tmp_path]
+    )
+    replacement = RuntimeError("injected worker stop failure")
+    try:
+        raise replacement from retained
+    except RuntimeError as error:
+        assert harness._retains_workspace(error, tmp_path) is True
+
+
+async def test_retaining_error_survives_a_replaced_worker_stop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root: Path | None = None
+    failure: ProcessCleanupError | None = None
+    stop_calls = 0
+
+    def fail_first_stop(self: Any) -> None:
+        nonlocal stop_calls
+        stop_calls += 1
+        if stop_calls == 1:
+            raise RuntimeError("injected worker stop failure")
+
+    @asynccontextmanager
+    async def connect(self: Any) -> Any:
+        try:
+            yield object()
+        finally:
+            self.stop_workers()
+
+    monkeypatch.setattr(harness.MCPWorkspace, "stop_workers", fail_first_stop)
+    monkeypatch.setattr(harness.MCPWorkspace, "connect", connect)
+    try:
+        with (
+            pytest.raises(RuntimeError, match="injected worker stop failure") as caught,
+            temporary_mcp_workspace() as workspace,
+        ):
+            root = workspace.root
+            failure = ProcessCleanupError(
+                "injected cleanup uncertainty", retained_workspaces=[root]
+            )
+            async with workspace.connect():
+                raise failure
+        assert failure is not None
+        assert any(item is failure for item in _exception_chain(caught.value))
+        assert root is not None and root.exists()
+        assert stop_calls == 2
+    finally:
+        if root is not None and root.exists():
+            shutil.rmtree(root)
 
 
 @pytest.mark.parametrize("exit_mode", ["success", "failure", "timeout"])

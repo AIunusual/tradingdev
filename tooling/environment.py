@@ -147,6 +147,116 @@ def require_codex() -> str:
     return binary
 
 
+# WorkBuddy desktop injects these into agent sessions. Leaving them in a child
+# CodeBuddy CLI process redirects it to the desktop account context and makes a
+# successfully logged-in CLI report itself as unauthenticated.
+DESKTOP_OVERRIDE_KEYS = (
+    "CODEBUDDY_HOST",
+    "CODEBUDDY_FORCE_HEADLESS_BUNDLE",
+    "CODEBUDDY_FORCE_LITE_WB_BUNDLE",
+    "CODEBUDDY_ENV_FILE",
+    "WORKBUDDY_CONFIG_DIR",
+    "CODEBUDDY_CREDENTIALS_IN_MEMORY",
+    "CODEBUDDY_API_KEY_DISABLED",
+    "CODEBUDDY_API_KEY_HELPER_DISABLED",
+    "CODEBUDDY_DISABLE_LOCAL_STORAGE",
+    "CODEBUDDY_DISABLE_USER_STATE",
+    "CODEBUDDY_MCP_CONFIG",
+    # An inherited gateway or key would replace the logged-in account route.
+    "CODEBUDDY_BASE_URL",
+    "CODEBUDDY_API_KEY",
+)
+
+
+def codebuddy_clean_environment() -> dict[str, str]:
+    """Return an environment that lets the CLI use its own logged-in account."""
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if key not in DESKTOP_OVERRIDE_KEYS
+    }
+
+
+def resolve_codebuddy_binary() -> str:
+    """Find the CodeBuddy Code CLI, not the CodeBuddy IDE launcher."""
+    override = os.environ.get("TRADINGDEV_CODEBUDDY_BIN", "").strip()
+    if override:
+        binary = Path(override).expanduser()
+        if not binary.is_file():
+            raise EnvironmentCheckError(
+                f"TRADINGDEV_CODEBUDDY_BIN does not exist: {binary}"
+            )
+        return str(binary.resolve())
+    found = shutil.which("codebuddy")
+    if found:
+        return str(Path(found).resolve())
+    installed = Path.home() / ".npm-global/bin/codebuddy"
+    if installed.is_file():
+        return str(installed)
+    raise EnvironmentCheckError(
+        "CodeBuddy Code CLI is unavailable. Install the CLI and ensure "
+        "'codebuddy --version' works, or set TRADINGDEV_CODEBUDDY_BIN."
+    )
+
+
+_CODEBUDDY_PROBE_OUTPUT_BYTES = 1024 * 1024
+
+
+def require_codebuddy(model: str | None = None) -> str:
+    """Verify CLI login with one minimal request for the selected model."""
+    from tooling.process_guard import process_workspace, run_captured
+
+    binary = resolve_codebuddy_binary()
+    probe_model = model or "default-model"
+    command = [
+        binary,
+        "-p",
+        "--print",
+        "--model",
+        probe_model,
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--mcp-config",
+        "{}",
+        "--no-session-persistence",
+        "Reply with exactly OK.",
+    ]
+    try:
+        with process_workspace(
+            prefix="tradingdev-codebuddy-environment-", label="CodeBuddy login probe"
+        ) as root:
+            result = run_captured(
+                command,
+                cwd=root,
+                env=codebuddy_clean_environment(),
+                timeout=90,
+                max_output_bytes=_CODEBUDDY_PROBE_OUTPUT_BYTES,
+            )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise EnvironmentCheckError(
+            "Cannot run the CodeBuddy login probe; check the selected CLI."
+        ) from error
+    output = result.stdout + result.stderr
+    # Never forward raw CLI output: it can contain account or credential hints.
+    if "Authentication required" in output:
+        raise EnvironmentCheckError(
+            "CodeBuddy is not logged in. Run 'codebuddy /login' with the "
+            "international (.ai) account, then retry."
+        )
+    if result.returncode:
+        raise EnvironmentCheckError(
+            f"The CodeBuddy login probe failed with status {result.returncode}; "
+            f"check the selected model {probe_model!r} and the CLI installation."
+        )
+    if "OK" not in result.stdout:
+        raise EnvironmentCheckError(
+            "The CodeBuddy login probe did not return the expected response; "
+            f"the selected model {probe_model!r} may be unavailable for this account."
+        )
+    return binary
+
+
 def local_service_address(base_url: str) -> tuple[str, int]:
     """Validate the same local-only endpoint for options and readiness checks."""
     diagnostic = "--llm-base-url must be a local loopback URL"
