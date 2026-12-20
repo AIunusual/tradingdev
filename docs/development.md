@@ -649,9 +649,13 @@ HTTP client 請求日誌，避免 signed URL 進入輸出；失敗診斷的連�
 編碼與反斜線轉義的 Markdown 目的地。工具參數節錄仍有長度上限，
 不等於完整事件檔；若保留進度輸出，仍應避免長期保存。
 stdout 讀取失敗會立即結束對話或 finalization 並保留原始例外，不等待逾時；
-每個成功回合在解析結果、列印工具輸出與同步回呼後再次檢查期限，期限已到不接受該回合；
-`result` 事件之後或使用者回覆期間送出的任何工具活動（含 discovery 工具）都會被拒絕，
-不視為成功回合或下一回合證據。
+每個成功回合在解析結果、列印工具輸出與同步回呼後再次檢查期限，期限已到不接受該回合。
+每個使用者訊息送出時帶入唯一的 `conversationRequestId`，reader 在 enqueue 時依輸出的
+`_requestId`／`requestId`／`_meta` request id 標記事件所屬回合；帶有已結束回合 request id
+的晚到工具活動、`result` 事件之後或使用者回覆期間送出的工具活動（含 discovery 工具）
+都會被拒絕，不視為成功回合或下一回合證據。沒有 request id 的輸出在下一回合需先有該回合的
+起始事件（`user`、`system` init／usage_update 或 `result`）才計入該回合，否則工具活動同樣
+視為非作用中回合而拒絕。
 非預期的對話例外（例如使用者回呼的 `RuntimeError`）會被記錄為原始失敗，finalization 只附加
 診斷，不把它換成 reader 或等待錯誤；保留的 `ProcessCleanupError` 仍優先。
 關閉 stdin 的等待有獨立上限，逾時會使該次執行失敗並進入清理；identity capture 失敗路徑

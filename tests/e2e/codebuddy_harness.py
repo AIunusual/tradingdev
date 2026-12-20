@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 from contextlib import nullcontext, suppress
 from typing import TYPE_CHECKING, Any
 
@@ -200,12 +201,88 @@ async def _wait_for_leader_exit(
         raise error
 
 
+class _TaggedEvent(dict[str, Any]):
+    """A stdout event carrying its enqueue-time turn attribution."""
+
+    turn_tag: str | None = None
+
+
+class _TurnTagger:
+    """Assign stdout events to turns at enqueue time from protocol metadata."""
+
+    def __init__(self, request_id: str) -> None:
+        self.request_id = request_id
+        self._open = True
+        self._announced = True
+
+    def begin_turn(self, request_id: str) -> None:
+        self.request_id = request_id
+        self._open = True
+        self._announced = False
+
+    def tag(self, event: dict[str, Any]) -> _TaggedEvent:
+        request_id = _event_request_id(event)
+        event_type = event.get("type")
+        subtype = event.get("subtype")
+        if request_id is not None:
+            current = self._open and request_id == self.request_id
+            tag = self.request_id if current else None
+        elif not self._open:
+            current = False
+            tag = None
+        elif self._announced:
+            current = True
+            tag = self.request_id
+        elif (
+            event_type == "user"
+            or event_type == "result"
+            or (event_type == "system" and subtype in {"init", "usage_update"})
+        ):
+            current = True
+            tag = self.request_id
+            self._announced = True
+        else:
+            current = False
+            tag = None
+        tagged = _TaggedEvent(event)
+        tagged.turn_tag = tag
+        if current and event_type == "result":
+            self._open = False
+            self._announced = False
+        return tagged
+
+
 _STDERR_OMITTED = "stderr omitted; raw CLI output is not included in diagnostics"
 
 
-def stream_user_message(content: str) -> dict[str, Any]:
+def _new_request_id() -> str:
+    return uuid.uuid7().hex
+
+
+def _event_request_id(event: dict[str, Any]) -> str | None:
+    """Read the CLI turn request id from documented output metadata fields."""
+    for key in ("_requestId", "requestId"):
+        value = event.get(key)
+        if isinstance(value, str) and value:
+            return value
+    meta = event.get("_meta")
+    if isinstance(meta, dict):
+        for key in ("codebuddy.ai/requestId", "codebuddy.ai/conversationRequestId"):
+            value = meta.get(key)
+            if isinstance(value, str) and value:
+                return value
+    return None
+
+
+def stream_user_message(content: str, request_id: str | None = None) -> dict[str, Any]:
     """Use the stream-json input schema verified against the installed CLI."""
-    return {"type": "user", "message": {"role": "user", "content": content}}
+    message: dict[str, Any] = {
+        "type": "user",
+        "message": {"role": "user", "content": content},
+    }
+    if request_id is not None:
+        message["_meta"] = {"codebuddy.ai/conversationRequestId": request_id}
+    return message
 
 
 def codebuddy_environment() -> dict[str, str]:
@@ -433,6 +510,8 @@ async def run_codebuddy(
                 return set()
             return _group_processes(group, created_after)
 
+        tagger = _TurnTagger(_new_request_id())
+
         async def read_events() -> None:
             nonlocal reader_error
             assert process.stdout is not None
@@ -455,15 +534,17 @@ async def run_codebuddy(
                             raise AssertionError(
                                 f"CodeBuddy stdout exceeded {_MAX_EVENTS} events"
                             )
-                        await queue.put(event)
+                        await queue.put(tagger.tag(event))
                 await queue.put(None)
             except Exception as error:
                 reader_error = error
                 await queue.put(error)
 
-        async def send_message(content: str) -> None:
+        async def send_message(content: str, request_id: str) -> None:
             assert process.stdin is not None
-            payload = json.dumps(stream_user_message(content), ensure_ascii=False)
+            payload = json.dumps(
+                stream_user_message(content, request_id), ensure_ascii=False
+            )
             process.stdin.write(payload.encode("utf-8") + b"\n")
             await process.stdin.drain()
 
@@ -494,13 +575,16 @@ async def run_codebuddy(
             if time.monotonic() >= deadline:
                 raise TimeoutError
 
-        def record_event(event: dict[str, Any]) -> None:
-            events.append(event)
+        def log_event(event: dict[str, Any]) -> None:
             if event_log is not None:
                 event_log.write(
                     json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
                 )
                 event_log.flush()
+
+        def record_event(event: dict[str, Any]) -> None:
+            events.append(event)
+            log_event(event)
 
         def audit_between_turns() -> None:
             nonlocal turn_event_start
@@ -553,7 +637,7 @@ async def run_codebuddy(
                 check_deadline()
                 observe_processes()
                 stage = f"turn {turn_number}"
-                await send_message(prompt)
+                await send_message(prompt, tagger.request_id)
                 while True:
                     event = await queue.get()
                     check_deadline()
@@ -566,6 +650,15 @@ async def run_codebuddy(
                         raise AssertionError(
                             "CodeBuddy CLI exited before returning a result"
                         )
+                    event_tag = getattr(event, "turn_tag", tagger.request_id)
+                    if event_tag != tagger.request_id:
+                        log_event(event)
+                        if _has_tool_activity([event]):
+                            raise AssertionError(
+                                "CodeBuddy emitted tool activity outside "
+                                "the active turn"
+                            )
+                        continue
                     record_event(event)
                     if event.get("type") != "result":
                         continue
@@ -607,8 +700,9 @@ async def run_codebuddy(
                     audit_between_turns()
                     turn_number += 1
                     turn_call_start = len(calls)
+                    tagger.begin_turn(_new_request_id())
                     stage = f"turn {turn_number}"
-                    await send_message(reply)
+                    await send_message(reply, tagger.request_id)
             try:
                 await close_stdin()
             except TimeoutError as error:

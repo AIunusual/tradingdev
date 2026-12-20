@@ -132,6 +132,54 @@ def test_stream_input_uses_the_verified_user_message_schema() -> None:
     }
 
 
+def test_stream_input_carries_the_conversation_request_id() -> None:
+    request_id = codebuddy_harness._new_request_id()
+
+    assert len(request_id) == 32 and request_id == request_id.lower()
+    assert codebuddy_harness.stream_user_message("提供連結", request_id) == {
+        "type": "user",
+        "message": {"role": "user", "content": "提供連結"},
+        "_meta": {"codebuddy.ai/conversationRequestId": request_id},
+    }
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"_requestId": "abc"},
+        {"requestId": "abc"},
+        {"_meta": {"codebuddy.ai/requestId": "abc"}},
+        {"_meta": {"codebuddy.ai/conversationRequestId": "abc"}},
+    ],
+)
+def test_event_request_id_reads_documented_metadata(event: dict[str, Any]) -> None:
+    assert codebuddy_harness._event_request_id(event) == "abc"
+
+
+def test_turn_tagger_closes_completed_turn_for_late_events() -> None:
+    tagger = codebuddy_harness._TurnTagger("turn-1")
+    result = tagger.tag({"type": "result", "subtype": "success"})
+    assert result.turn_tag == "turn-1"
+    tool_event = {
+        "type": "assistant",
+        "message": {"content": [{"type": "tool_use"}]},
+    }
+    assert tagger.tag(tool_event).turn_tag is None
+    assert tagger.tag({"type": "result", "_requestId": "turn-1"}).turn_tag is None
+    tagger.begin_turn("turn-2")
+    assert tagger.tag({"type": "assistant", "_requestId": "turn-1"}).turn_tag is None
+    assert (
+        tagger.tag({"type": "assistant", "_requestId": "turn-2"}).turn_tag == "turn-2"
+    )
+
+
+def test_event_request_id_ignores_missing_or_invalid_metadata() -> None:
+    assert codebuddy_harness._event_request_id({}) is None
+    assert codebuddy_harness._event_request_id({"_requestId": ""}) is None
+    assert codebuddy_harness._event_request_id({"_meta": "invalid"}) is None
+    assert codebuddy_harness._event_request_id({"_meta": {"other": "abc"}}) is None
+
+
 def test_environment_drops_workbuddy_desktop_overrides(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3815,6 +3863,199 @@ def test_between_turn_reader_failure_is_rejected(
         asyncio.run(
             codebuddy_harness.run_codebuddy(tmp_path, "prompt", user_reply=reply)
         )
+
+
+def test_late_tool_activity_after_next_prompt_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys, time\n"
+        "for index, line in enumerate(sys.stdin):\n"
+        "    def emit(event): print(json.dumps(event), flush=True)\n"
+        "    emit({'type': 'result', 'subtype': 'success', "
+        "'result': f'reply {index}'})\n"
+        "    if index == 0:\n"
+        "        time.sleep(0.05)\n"
+        "        emit({'type': 'assistant', 'message': {'content': [\n"
+        "            {'type': 'tool_use', 'id': 'late-1', "
+        "'name': 'DeferExecuteTool', 'input': {\n"
+        "                'toolName': 'mcp__tradingdev__list_strategies', "
+        "'params': {}}}]}})\n"
+        "        emit({'type': 'assistant', 'message': {'content': [\n"
+        "            {'type': 'tool_result', 'tool_use_id': 'late-1', "
+        "'content': [{'type': 'text', 'text': '[]'}]}]}})\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    async def reply(turn: Any) -> str:
+        assert turn.number == 1
+        return "second"
+
+    with pytest.raises(AssertionError, match="outside the active turn"):
+        asyncio.run(
+            codebuddy_harness.run_codebuddy(tmp_path, "prompt", user_reply=reply)
+        )
+
+
+def test_request_id_rejects_late_tool_activity_for_closed_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys\n"
+        "first = None\n"
+        "for index, line in enumerate(sys.stdin):\n"
+        "    data = json.loads(line)\n"
+        "    rid = data['_meta']['codebuddy.ai/conversationRequestId']\n"
+        "    if first is None:\n"
+        "        first = rid\n"
+        "    def emit(event): print(json.dumps(event), flush=True)\n"
+        "    if index == 1:\n"
+        "        emit({'type': 'system', 'subtype': 'note', "
+        "'_requestId': first})\n"
+        "        emit({'type': 'assistant', 'message': {'content': [\n"
+        "            {'type': 'tool_use', 'id': 'late-1', "
+        "'name': 'DeferExecuteTool', 'input': {\n"
+        "                'toolName': 'mcp__tradingdev__list_strategies', "
+        "'params': {}}}]}, '_requestId': first})\n"
+        "    emit({'type': 'result', 'subtype': 'success', "
+        "'result': f'reply {index}', '_requestId': rid})\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    async def reply(turn: Any) -> str:
+        assert turn.number == 1
+        return "second"
+
+    with pytest.raises(AssertionError, match="outside the active turn"):
+        asyncio.run(
+            codebuddy_harness.run_codebuddy(tmp_path, "prompt", user_reply=reply)
+        )
+
+
+def test_request_id_attributes_current_turn_tool_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys\n"
+        "for index, line in enumerate(sys.stdin):\n"
+        "    data = json.loads(line)\n"
+        "    rid = data['_meta']['codebuddy.ai/conversationRequestId']\n"
+        "    def emit(event): print(json.dumps(event), flush=True)\n"
+        "    if index == 1:\n"
+        "        emit({'type': 'assistant', 'message': {'content': [\n"
+        "            {'type': 'tool_use', 'id': 'turn-2', "
+        "'name': 'DeferExecuteTool', 'input': {\n"
+        "                'toolName': 'mcp__tradingdev__list_strategies', "
+        "'params': {}}}]}, '_meta': {\n"
+        "                    'codebuddy.ai/requestId': rid}})\n"
+        "        emit({'type': 'assistant', 'message': {'content': [\n"
+        "            {'type': 'tool_result', 'tool_use_id': 'turn-2', "
+        "'content': [{'type': 'text', 'text': '[]'}]}]}, "
+        "'requestId': rid})\n"
+        "    emit({'type': 'result', 'subtype': 'success', "
+        "'result': f'reply {index}', '_requestId': rid})\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+    turns: list[tuple[int, list[str]]] = []
+
+    async def reply(turn: Any) -> str | None:
+        turns.append((turn.number, [call.name for call in turn.calls]))
+        return "second" if turn.number == 1 else None
+
+    calls = asyncio.run(
+        codebuddy_harness.run_codebuddy(
+            tmp_path,
+            "prompt",
+            user_reply=reply,
+            tool_names=["list_strategies"],
+        )
+    )
+
+    assert [call.name for call in calls] == ["list_strategies"]
+    assert turns == [(1, []), (2, ["list_strategies"])]
+
+
+def test_untagged_turn_accepts_user_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys\n"
+        "for index, line in enumerate(sys.stdin):\n"
+        "    def emit(event): print(json.dumps(event), flush=True)\n"
+        "    if index == 1:\n"
+        "        emit({'type': 'user', 'message': {'role': 'user', "
+        "'content': []}})\n"
+        "        emit({'type': 'assistant', 'message': {'content': [\n"
+        "            {'type': 'tool_use', 'id': 'turn-2', "
+        "'name': 'DeferExecuteTool', 'input': {\n"
+        "                'toolName': 'mcp__tradingdev__list_strategies', "
+        "'params': {}}}]}})\n"
+        "        emit({'type': 'assistant', 'message': {'content': [\n"
+        "            {'type': 'tool_result', 'tool_use_id': 'turn-2', "
+        "'content': [{'type': 'text', 'text': '[]'}]}]}})\n"
+        "    emit({'type': 'result', 'subtype': 'success', "
+        "'result': f'reply {index}'})\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+
+    async def reply(turn: Any) -> str | None:
+        return "second" if turn.number == 1 else None
+
+    calls = asyncio.run(
+        codebuddy_harness.run_codebuddy(
+            tmp_path,
+            "prompt",
+            user_reply=reply,
+            tool_names=["list_strategies"],
+        )
+    )
+
+    assert [call.name for call in calls] == ["list_strategies"]
+
+
+def test_untagged_turn_can_complete_with_result_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-codebuddy"
+    fake.write_text(
+        "#!" + sys.executable + "\n"
+        "import json, sys\n"
+        "for index, line in enumerate(sys.stdin):\n"
+        "    print(json.dumps({'type': 'result', 'subtype': 'success', "
+        "'result': f'reply {index}'}), flush=True)\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(fake))
+    turns: list[tuple[int, str]] = []
+
+    async def reply(turn: Any) -> str | None:
+        turns.append((turn.number, turn.text))
+        return "second" if turn.number == 1 else None
+
+    asyncio.run(
+        codebuddy_harness.run_codebuddy(
+            tmp_path, "prompt", timeout_seconds=5, user_reply=reply
+        )
+    )
+
+    assert turns == [(1, "reply 0"), (2, "reply 1")]
 
 
 def test_between_turn_tool_activity_is_rejected(
