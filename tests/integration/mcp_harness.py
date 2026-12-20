@@ -20,6 +20,7 @@ from jsonschema import validate
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp_types import ElicitResult, PaginatedRequestParams
+from tooling.process_guard import ProcessCleanupError
 
 from tests.data_cache import seed_market_cache
 from tradingdev.adapters.execution.process_runner import (
@@ -327,22 +328,67 @@ def worker_is_alive(process: psutil.Process) -> bool:
         return False
 
 
+def _retains_workspace(error: BaseException, root: Path) -> bool:
+    pending: list[BaseException] = [error]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if (
+            isinstance(current, ProcessCleanupError)
+            and root in current.retained_workspaces
+        ):
+            return True
+        if isinstance(current, BaseExceptionGroup):
+            pending.extend(current.exceptions)
+        if current.__cause__ is not None:
+            pending.append(current.__cause__)
+        if current.__context__ is not None:
+            pending.append(current.__context__)
+    return False
+
+
 @contextmanager
 def temporary_mcp_workspace() -> Generator[MCPWorkspace]:
     # Also used outside pytest; stop detached workers before removing files.
     directory = Path(mkdtemp(prefix="tradingdev-mcp-test-")).resolve()
     workspace = MCPWorkspace(directory)
+    retain = False
+    cleaned = False
+
+    def stop_workers() -> None:
+        workspace.stop_workers()
+        from tests.runtime_cleanup import recover_test_strategy_units
+
+        recover_test_strategy_units(directory)
+
     try:
         yield workspace
-    finally:
+    except BaseException as error:
+        retain = _retains_workspace(error, directory)
         try:
-            workspace.stop_workers()
-            from tests.runtime_cleanup import recover_test_strategy_units
-
-            recover_test_strategy_units(directory)
-        except Exception as error:
-            raise RuntimeError(
-                f"Worker cleanup failed; temporary directory retained: {directory}"
-            ) from error
-        shutil.rmtree(directory)
-        assert not directory.exists()
+            stop_workers()
+        except Exception as cleanup_failure:
+            detail = str(cleanup_failure).replace(f"; retained {directory}", "")
+            error.add_note(f"Worker cleanup attempt failed: {detail}")
+        else:
+            cleaned = True
+        raise
+    finally:
+        if retain:
+            print(
+                f"MCP test workspace retained after unverified cleanup: {directory}",
+                file=sys.stderr,
+            )
+        else:
+            try:
+                if not cleaned:
+                    stop_workers()
+            except Exception as error:
+                raise RuntimeError(
+                    f"Worker cleanup failed; temporary directory retained: {directory}"
+                ) from error
+            shutil.rmtree(directory)
+            assert not directory.exists()

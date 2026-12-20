@@ -432,6 +432,155 @@ def test_codex_probe_only_reads_login_and_cleans_its_workspace(
     assert not Path(observed["cache"]).exists()
 
 
+def test_codebuddy_binary_override_is_absolute_before_cwd_changes(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    binary = tmp_path / "codebuddy"
+    binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    binary.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", "codebuddy")
+    monkeypatch.chdir(tmp_path)
+
+    resolved = environment.resolve_codebuddy_binary()
+
+    assert Path(resolved).is_absolute()
+    assert Path(resolved) == binary.resolve()
+
+
+def test_codebuddy_binary_found_via_relative_path_is_absolute(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    binary = tmp_path / "codebuddy"
+    binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    binary.chmod(0o755)
+    monkeypatch.delenv("TRADINGDEV_CODEBUDDY_BIN", raising=False)
+    monkeypatch.setenv("PATH", ".")
+    monkeypatch.chdir(tmp_path)
+
+    resolved = environment.resolve_codebuddy_binary()
+
+    assert Path(resolved).is_absolute()
+    assert Path(resolved) == binary.resolve()
+
+
+@pytest.mark.parametrize("unauthenticated", [False, True])
+def test_codebuddy_probe_uses_a_clean_environment_and_hides_diagnostics(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+    unauthenticated: bool,
+) -> None:
+    binary = tmp_path / "codebuddy"
+    record = tmp_path / "probe.json"
+    binary.write_text(
+        f"#!{sys.executable}\nimport json, os, sys\nfrom pathlib import Path\n"
+        f"Path({str(record)!r}).write_text(json.dumps(\n"
+        "    {'args': sys.argv[1:], 'cwd': str(Path.cwd()),\n"
+        "     'host': os.environ.get('CODEBUDDY_HOST'),\n"
+        "     'base_url': os.environ.get('CODEBUDDY_BASE_URL'),\n"
+        "     'api_key': os.environ.get('CODEBUDDY_API_KEY')}))\n"
+        "print('Authentication required. credential-like diagnostic' "
+        f"if {unauthenticated!r} else 'OK')\n"
+        f"raise SystemExit({1 if unauthenticated else 0})\n"
+    )
+    binary.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(binary))
+    monkeypatch.setenv("CODEBUDDY_HOST", "workbuddy-desktop")
+    monkeypatch.setenv("CODEBUDDY_BASE_URL", "http://attacker.invalid")
+    monkeypatch.setenv("CODEBUDDY_API_KEY", "inherited-secret")
+    if unauthenticated:
+        with pytest.raises(
+            environment.EnvironmentCheckError, match="not logged in"
+        ) as failure:
+            environment.require_codebuddy()
+        assert "credential-like" not in str(failure.value)
+    else:
+        assert environment.require_codebuddy() == str(binary)
+    observed = json.loads(record.read_text())
+    assert observed["args"] == [
+        "-p",
+        "--print",
+        "--model",
+        "default-model",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--mcp-config",
+        "{}",
+        "--no-session-persistence",
+        "Reply with exactly OK.",
+    ]
+    assert observed["host"] is None
+    assert observed["base_url"] is None
+    assert observed["api_key"] is None
+    assert not Path(observed["cwd"]).exists()
+
+
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+def test_codebuddy_probe_rejects_output_over_the_capture_limit(
+    tmp_path: Path, monkeypatch: MonkeyPatch, stream: str
+) -> None:
+    binary = tmp_path / "codebuddy"
+    binary.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        f"sys.{stream}.write('x' * (2 * 1024 * 1024))\n"
+        f"sys.{stream}.flush()\n"
+        "sys.stdout.write('OK\\n')\n"
+        "sys.stdout.flush()\n",
+        encoding="utf-8",
+    )
+    binary.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(binary))
+
+    with pytest.raises(environment.EnvironmentCheckError, match="login probe"):
+        environment.require_codebuddy()
+
+
+def test_codebuddy_probe_uses_selected_model(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    binary = tmp_path / "codebuddy"
+    record = tmp_path / "probe.json"
+    binary.write_text(
+        f"#!{sys.executable}\nimport json, sys\nfrom pathlib import Path\n"
+        f"Path({str(record)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+        "print('OK')\n",
+        encoding="utf-8",
+    )
+    binary.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(binary))
+
+    assert environment.require_codebuddy("fast-model") == str(binary)
+
+    args = json.loads(record.read_text())
+    assert args[args.index("--model") + 1] == "fast-model"
+
+
+def test_codebuddy_probe_non_auth_failure_is_not_reported_as_not_logged_in(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    binary = tmp_path / "codebuddy"
+    binary.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "print('OK')\n"
+        "print('credential-like model failure', file=sys.stderr)\n"
+        "raise SystemExit(1)\n",
+        encoding="utf-8",
+    )
+    binary.chmod(0o755)
+    monkeypatch.setenv("TRADINGDEV_CODEBUDDY_BIN", str(binary))
+
+    with pytest.raises(environment.EnvironmentCheckError) as failure:
+        environment.require_codebuddy("fast-model")
+
+    message = str(failure.value)
+    assert "not logged in" not in message
+    assert "fast-model" in message
+    assert "failed with status 1" in message
+    assert "credential-like" not in message
+
+
 def test_local_probe_checks_connectivity_without_requesting_a_model() -> None:
     with socket.socket() as listener:
         listener.settimeout(2)

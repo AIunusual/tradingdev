@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 import yaml
 
+from tests.e2e.codebuddy_harness import run_codebuddy
 from tests.e2e.codex_harness import run_codex
 from tests.e2e.llm_client import ToolCall, codex_calls, run_local_model
 from tests.e2e.strategy_scenarios import Scenario, market_frame
@@ -310,40 +311,50 @@ async def verify_cleanup_history(workspace: MCPWorkspace, seed: CleanupSeed) -> 
         assert len(jobs) == 1 and jobs[0]["job_id"] == seed.run_id
 
 
+async def _model_cleanup(
+    workspace: MCPWorkspace, config: pytest.Config, prompt: str
+) -> list[ToolCall]:
+    provider = config.getoption("llm_provider")
+    assert provider in {"codex", "local", "codebuddy"}, (
+        "Use scripts/check-llm.sh codex|local or scripts/check-llm-codebuddy.sh"
+    )
+    if provider == "codebuddy":
+        return await run_codebuddy(
+            workspace.root,
+            prompt,
+            model=config.getoption("llm_model"),
+            timeout_seconds=config.getoption("llm_timeout"),
+        )
+    options: dict[str, Any] = {
+        "timeout_seconds": config.getoption("llm_timeout"),
+        "model": config.getoption("llm_model"),
+        "reasoning_effort": config.getoption("llm_reasoning_effort"),
+    }
+    if provider == "codex":
+        return codex_calls(await run_codex(workspace.root, prompt, **options))
+    async with workspace.connect() as client:
+        return await run_local_model(
+            client,
+            prompt,
+            base_url=config.getoption("llm_base_url"),
+            temperature=config.getoption("llm_temperature"),
+            **options,
+        )
+
+
 def test_llm_previews_then_cleans_only_authorized_drafts(
     pytestconfig: pytest.Config,
 ) -> None:
-    provider = pytestconfig.getoption("llm_provider")
-    assert provider in {"codex", "local"}, "Use scripts/check-llm.sh codex|local"
     with (
         temporary_mcp_workspace() as workspace,
         workflow_diagnostics(workspace, _SCENARIO),
     ):
         seed = asyncio.run(seed_cleanup_workspace(workspace))
-
-        async def run() -> list[ToolCall]:
-            options: dict[str, Any] = {
-                "timeout_seconds": pytestconfig.getoption("llm_timeout"),
-                "model": pytestconfig.getoption("llm_model"),
-                "reasoning_effort": pytestconfig.getoption("llm_reasoning_effort"),
-            }
-            if provider == "codex":
-                return codex_calls(
-                    await run_codex(workspace.root, seed.prompt, **options)
-                )
-            async with workspace.connect() as client:
-                return await run_local_model(
-                    client,
-                    seed.prompt,
-                    base_url=pytestconfig.getoption("llm_base_url"),
-                    temperature=pytestconfig.getoption("llm_temperature"),
-                    **options,
-                )
-
-        calls = asyncio.run(run())
+        calls = asyncio.run(_model_cleanup(workspace, pytestconfig, seed.prompt))
         try:
             assert_cleanup_workflow(calls, seed)
             assert_cleanup_files(workspace, seed)
             asyncio.run(verify_cleanup_history(workspace, seed))
         except AssertionError as error:
+            provider = pytestconfig.getoption("llm_provider")
             pytest.fail(f"Incomplete {provider}/cleanup workflow: {error}\n{calls!r}")

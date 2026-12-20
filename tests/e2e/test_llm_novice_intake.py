@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from tests.e2e.codebuddy_harness import run_codebuddy
 from tests.e2e.codex_harness import run_codex, verify_generated_strategy
 from tests.e2e.llm_client import ToolCall, codex_calls, run_local_model
 from tests.e2e.novice_diagnostics import retain_novice_failure_evidence
@@ -43,7 +44,9 @@ def _run(
     on_tool_call: Callable[[ToolCall], None] | None = None,
 ) -> list[ToolCall]:
     provider = pytestconfig.getoption("llm_provider")
-    assert provider in {"codex", "local"}
+    assert provider in {"codex", "local", "codebuddy"}, (
+        "Use scripts/check-llm.sh codex|local or scripts/check-llm-codebuddy.sh"
+    )
 
     async def run() -> list[ToolCall]:
         options: dict[str, Any] = {
@@ -63,6 +66,16 @@ def _run(
                 if tool.annotations is not None and tool.annotations.read_only_hint
             }
             options["tool_names"] = names
+            if provider == "codebuddy":
+                return await run_codebuddy(
+                    workspace.root,
+                    prompt,
+                    user_reply=user,
+                    tool_names=names,
+                    on_tool_call=on_tool_call,
+                    model=pytestconfig.getoption("llm_model"),
+                    timeout_seconds=pytestconfig.getoption("llm_timeout"),
+                )
             if provider == "local":
                 return await run_local_model(
                     client,

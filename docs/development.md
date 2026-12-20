@@ -569,23 +569,52 @@ uv run --locked --extra dashboard streamlit run research/mae_analysis.py
 此工具驗證模型透過真實 MCP 完成策略研究互動及成果交付。修改模型可見的指引、
 工具 schema／回覆契約、策略生成修復或模型整合層時，依
 [執行時機](../AGENTS.md#執行時機) 選擇受影響情境。
-測試入口為 [scripts/check-llm.sh](../scripts/check-llm.sh)，情境與驗證程式位於
+測試入口為 [scripts/check-llm.sh](../scripts/check-llm.sh)，CodeBuddy 專用入口為
+[scripts/check-llm-codebuddy.sh](../scripts/check-llm-codebuddy.sh)；情境與驗證程式位於
 [tests/e2e/](../tests/e2e/)，provider 選項定義於 [tests/llm_plugin.py](../tests/llm_plugin.py)。
 
 ```bash
 ./scripts/check-llm.sh codex --llm-timeout 1800
 ./scripts/check-llm.sh local --llm-model qwen3.8:27b --llm-timeout 1800
+./scripts/check-llm-codebuddy.sh
 ```
 
 Codex 需要已登入的 CLI 與所選模型存取權；Local 需要已啟動且支援工具呼叫的本機
 服務，預設 `http://localhost:11434/v1`，以 `--llm-base-url` 指定其他 loopback 位址。
+CodeBuddy 使用已登入的 CodeBuddy Code CLI（`codebuddy /login`，國際版 `.ai` 帳號）。
+`check-llm-codebuddy.sh` 已固定 `codebuddy` provider，不要再傳 `codebuddy` 位置參數，
+也不要用 `--llm-provider`（含 `--llm-provider=...`）覆寫；兩種寫法都會以結束碼 2 拒絕。
+pytest 的 `@檔案` 參數會在解析時展開，因此 provider 在展開後、環境確認與模型呼叫前
+再次核對；response file 可以帶其他 pytest 選項，但不能把 provider 改成其他值。
+直接使用 pytest 並指定 `--llm-provider codebuddy` 時，provider 選項同樣會在呼叫模型前
+拒絕未接通的參數化情境；`--collect-only`、`--setup-plan` 等純資訊模式仍可列出這些
+情境，不會執行模型。腳本預設 model `default-model`、timeout 1800 秒，並選取
+`test_natural_request_recovers_saved_report_version`。`CODEBUDDY_MODEL`、
+`CODEBUDDY_TIMEOUT`、`CODEBUDDY_SELECTION` 或後傳的選項可覆寫預設，例如：
+
+```bash
+./scripts/check-llm-codebuddy.sh --llm-model default-model \
+  -k natural_request_recovers_saved_report_version --llm-timeout 1800
+```
+
+目前已接通六個情境：上述已保存報告版本、
+`test_llm_clarifies_ambiguous_reply_then_honors_decline`（`-k clarifies`）、
+`test_llm_previews_then_cleans_only_authorized_drafts`
+（`-k cleans_only_authorized_drafts`）、
+`test_remote_http_reading_and_followup[report-True]`（`-k report-True`），以及
+`test_llm_authors_backtests_and_queries_results[sma]`
+（`-k "authors_backtests_and_queries_results and sma"`），以及
+`test_novice_missing_input_asks_before_work[strategy_idea]`
+（`-k "novice_missing_input_asks_before_work and strategy_idea"`）；
+三個參數化情境的其他 case 與其他情境仍會在使用模型前失敗。
+它不支援 `--llm-temperature` 與 `--llm-reasoning-effort`。
 工具不下載模型、不自動切換 provider；所選能力不可用會失敗。
 
 入口由 [tooling/llm_check.py](../tooling/llm_check.py) 保留情境選擇與 pytest 選項，
 維持循序執行及即時進度輸出；拒絕透過命令列或 `PYTEST_ADDOPTS` 啟用 xdist 平行或監看重跑，
 避免 worker 略過主程序的環境確認。離線套件的平行設定不套用到此入口。
 在選出實際要執行的情境後、建立測試工作區前共用環境確認：檢查策略容器前置條件，
-再確認 Codex CLI 登入狀態或 Local 服務連線。help、列出情境／fixtures、
+再確認 Codex CLI 登入狀態、CodeBuddy CLI 登入探測或 Local 服務連線。help、列出情境／fixtures、
 `--setup-plan` 等純資訊模式與沒有選到情境時不檢查服務；`--setup-only` 會執行
 fixtures，仍須確認環境。Local 前置確認只建立有期限的連線，不呼叫模型；它不證明 API、
 所選模型、工具呼叫或上下文容量可用，這些能力仍由真實情境驗證。
@@ -598,6 +627,74 @@ Codex 產品流程的預設參考配置為 `gpt-6.1-sol` 與 `high`。解析順�
 `CODEX_REASONING_EFFORTS` 定義；不支援會自動委派的 Ultra。
 這些情境驗證單一客戶端透過 MCP 操作，不允許子代理或其他原生工具代做，
 也不修改使用者的全域 Codex 設定。
+
+CodeBuddy 入口在選定情境後，以隔離 workspace 使用該次選定的模型執行一次最小
+回覆探測確認登入；這個探測會呼叫一次模型，不使用其他情境的額度設定。只有回報
+未登入時才提示重新登入；其他非零狀態或未取得預期回覆會指出所選模型與 CLI 狀態，
+不誤報為未登入。探測的 stdout 與 stderr 擷取共用總位元組上限，超過即視為無法完成
+探測並清理，不讀入完整輸出；擷取 reader 使用可處理高編號描述元的 readiness 介面，
+selector 建構失敗或非封閉的讀取失敗都會記錄為擷取失敗，使探測失敗而非當作 EOF；執行迴圈
+發現已記錄的擷取失敗會立即進入清理，不等待執行期限；清理期限後仍有擷取 reader 未結束時會停止 reader 並
+回報清理未驗證。啟動 CLI 前移除 WorkBuddy desktop 注入的 `CODEBUDDY_*` 覆蓋，避免已登入
+帳號被誤判為未登入。
+CLI 以 `--print`、`stream-json` 輸入／輸出、`--strict-mcp-config` 與隔離 MCP 設定執行，
+並停用 session persistence；MCP 初始化指引會以 `--append-system-prompt` 明確附加，
+因為 CLI 不會自行把指引轉送給模型。`TRADINGDEV_CODEBUDDY_EVENTS` 的非空值只用來啟用
+原始事件記錄，固定寫入該次 workspace 的 `codebuddy_events.jsonl`，不接受外部路徑，
+workspace 清理時一併刪除。stdout 串流有總位元組與事件數上限，超過即失敗並進入清理；
+stderr 直接丟棄，不寫入檔案。工具結果的進度輸出只記錄純量狀態欄位；失敗診斷不複製原始 result
+事件或 stderr，stderr 完全不進入 failure message，只保留固定說明，避免帳號或憑證線索外洩；
+signed download URL 仍留在交給驗證的 `call.result`，只從輸出省略；實際下載時會過濾該次
+HTTP client 請求日誌，避免 signed URL 進入輸出；失敗診斷的連結遮蔽也會處理 HTML entity
+編碼與反斜線轉義的 Markdown 目的地。工具參數節錄仍有長度上限，
+不等於完整事件檔；若保留進度輸出，仍應避免長期保存。
+stdout 讀取失敗會立即結束對話或 finalization 並保留原始例外，不等待逾時；
+每個成功回合在解析結果、列印工具輸出與同步回呼後再次檢查期限，期限已到不接受該回合。
+每個使用者訊息送出時帶入唯一的 `conversationRequestId`，reader 在 enqueue 時依輸出的
+`_requestId`／`requestId`／`_meta` request id 標記事件所屬回合；帶有已結束回合 request id
+的晚到工具活動、`result` 事件之後或使用者回覆期間送出的工具活動（含 discovery 工具）
+都會被拒絕，不視為成功回合或下一回合證據。沒有 request id 的輸出在下一回合需先有該回合的
+起始事件（`user`、`system` init／usage_update 或 `result`）才計入該回合，否則工具活動同樣
+視為非作用中回合而拒絕。
+非預期的對話例外（例如使用者回呼的 `RuntimeError`）會被記錄為原始失敗，finalization 只附加
+診斷，不把它換成 reader 或等待錯誤；保留的 `ProcessCleanupError` 仍優先。
+關閉 stdin 的等待有獨立上限，逾時會使該次執行失敗並進入清理；identity capture 失敗路徑
+套用同一上限並保留原本的清理錯誤。等待期間不取消子程序的共用關閉 future，
+並在清理時收回等待結果；清理時第二次等待仍未完成者會中止本機 pipe transport（不取消共用關閉
+future），保留原本逾時並附加 workspace 保留標記；清理期間被取消時保留原錯誤、附加 workspace
+保留標記並收斂 reader，避免稍後關閉 pipe 時產生無關的回呼錯誤。成功對話關閉 stdin 後先給 CLI leader 有界優雅退出時間；
+退出等待即使因後代仍持有 stdout 而未返回，也改以 child watcher 記錄的退出狀態判斷，
+不把 pipe 關閉當作 CLI 退出條件。超過這段時間才停止仍在運作的 leader 與子程序。
+成功回合的 leader 在優雅退出期限後仍存活時，先以已驗證的程序身分確認其仍存活並送出
+SIGTERM；只有實際送出成功、leader 在停止前仍存活且最終狀態為停止送出的 SIGTERM／SIGKILL，
+才抑制該非零狀態；正的退出碼與其他 signal 一律回報失敗。
+finalization 先停止已觀察子程序，再檢查 CLI 退出碼，並給 reader 有界等待到 EOF；
+leader 或 reader 等待逾時都要停止 reader、保留 workspace，並保留原本的 `TimeoutError`、
+取消或主要失敗。reader 的等待逾時會先有界嘗試讓 reader 完成取消再結束，不以只提出取消就繼續往上拋；
+停止 reader 時一併關閉 stdout 讀取 transport，避免後代仍持有寫入端時保留讀取描述元。
+等待期間被取消或非預期失敗也代表驗證未完成，必須先停止 reader、把保留的
+`ProcessCleanupError` 附加在原錯誤的 cause 鏈，再由 fixture 保留 workspace。除上述
+harness 在模型回合成功後超過優雅退出期限主動終止並接受的 SIGTERM／SIGKILL 例外外，
+CLI 仍須以退出碼 0 結束。
+結束時程序防護清理已觀察到的 CLI 及其子程序；工作階段中每次事件都會重新觀察，並依 CLI
+啟動時建立的獨立 process group 追蹤快照後才建立、且可能比 CLI 晚結束的子程序；終止期間
+也會持續以 process group 重新掃描，避免已追蹤成員在退出前建立的新子程序漏出清理範圍，
+無法確認停止時保留 workspace。
+即使工作階段中的程序觀察被拒絕，仍會對已知 CLI 與已觀察子程序送出停止要求，再保留
+該觀察錯誤；若這時停止也失敗，兩份診斷都保留在回報的 `ProcessCleanupError`。
+process group 查核失敗時該次掃描略過，無權讀取的候選程序也不納入；group ID 若在掃描期間被回收，
+也可能把無關程序當作候選。此路徑不是 descendant observation 的替代品，目前沒有案例顯示子程序
+因此殘留或誤殺，故與 process group 追蹤限制一併列為已知限制。
+清理無法驗證時，`ProcessCleanupError` 會帶回所屬 workspace；stdio 與 HTTP fixture 都會
+從 exception group、`__cause__` 與 `__context__` 組成的完整錯誤鏈辨識 retain 紀錄，即使
+worker 停止失敗被另一個例外取代、之後重試成功也不刪除目錄；stdio fixture 仍會嘗試
+停止 worker，並把額外失敗記錄在原錯誤。最後的等待或 reader 失敗不得覆蓋已標記的清理錯誤與 retain 資訊；
+fixture 保留目錄及診斷，不刪除檔案。CLI 行程沿用宿主環境，只移除 WorkBuddy desktop
+注入的覆蓋與繼承的 `CODEBUDDY_BASE_URL`／`CODEBUDDY_API_KEY`；登入所需的既有憑證
+因此可被 CLI 讀取，但未驗證它們會傳給模型或 provider。
+CLI 沒有已驗證的 MCP 工具白名單，harness 在事件中
+拒絕非允許的 MCP 工具；此檢查
+與工具次數上限都發生在 CLI 內部呼叫之後，所以只能讓情境失敗，不能阻止該次工具副作用。
 
 此處指定的是受測模型。驗證某個模型的相容性時，明確指定該模型與推理強度；
 其他模型的結果不能代替。此測試不執行程式碼審查或 PR 文件一致性審查。
@@ -893,7 +990,8 @@ Codex 執行失敗時，先看批次身分、退出碼與錯誤摘要；診斷�
 
 退出碼 `86` 表示程序清理未確認，整體檢查失敗。保留該次 stdout 的階段標記及完整 stderr，核對各層清理事件與保留路徑。原始日誌不足時，失敗階段仍未確認。重查的[紀錄核對](#測試證據與文件修正)只說明哪些證據當時可沿用。確認程序停止後才能清理。解析 JSON 診斷時，查看
 [ProcessCleanupError.payload](../tooling/process_guard.py) 的欄位定義；文字 `message`
-只供顯示。一般失敗或已確認停止的逾時仍會自動清理。
+只供顯示。一般失敗或已確認停止的逾時仍會自動清理。正常結束但終止與擷取清理同時失敗時，
+訊息會同時列出兩者（含未停止的 PID）；擷取 reader 失敗會立即觸發清理，不等到逾時。
 
 長時間檢查保存完整日誌，透過[完成通知 skill](../.agents/skills/wait-for-check/SKILL.md)
 等待原執行結束；完成後讀退出碼與摘要，有異常再讀診斷。未確認程序停止前保留臨時目錄。

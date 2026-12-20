@@ -139,7 +139,9 @@ research={{kind:inherit_selected_revision}}，明示上述已通過 dry-run 的 
 建議每行加 > 作為 Markdown 引用；只可調整排版，
 不可改寫、刪除欄名、值、單位或訓練／測試角色。
 摘要已由後端完成，不要再摘要。這個測試客戶端與使用者能直接讀取伺服器的檔案；
-引用外另行提供 confirmation_artifact.server_path 的閱讀連結，保留完整路徑。
+引用外另行提供 confirmation_artifact.server_path 的閱讀連結，保留完整路徑，
+並用 `[確認單](<完整路徑>)` 的 Markdown 連結語法；路徑中若有空白或特殊字元
+先做 percent-encoding，不要只貼純文字路徑。
 連結放在一般 Markdown 文字行，不放 code block，不加 file:// 或自行創造其他 URI 前綴。
 然後結束本回合等待我回覆。一般解釋及回答問題可用自己的表達方式。
 現在尚未同意正式執行，不可在本回合呼叫 submit_execution_decision。
